@@ -806,25 +806,34 @@ class SymbolAuditState:
 
     def _advance_bbo_tw(self, to_ns: int, mark_gap: bool = False) -> None:
         """Advance time-weighted spread and 1-second mid-price grid up to `to_ns`."""
-        to_clamped = min(self.day_end_ns, max(self.day_start_ns, to_ns))
-        if self.bbo_valid and self.bbo_last_valid_ns is not None and to_clamped > self.bbo_last_valid_ns:
-            s_ns = max(self.day_start_ns, self.bbo_last_valid_ns)
+        ds = self.day_start_ns
+        de = self.day_end_ns
+        to_clamped = ds if to_ns < ds else (de if to_ns > de else to_ns)
+        last_ns = self.bbo_last_valid_ns
+        if self.bbo_valid and last_ns is not None and to_clamped > last_ns:
+            s_ns = ds if last_ns < ds else last_ns
             dt = to_clamped - s_ns
             if dt > 0:
-                mid = 0.5 * (self.bbo_bid + self.bbo_ask)
-                if mid > 0.0 and self.bbo_ask > self.bbo_bid:
-                    spread_bps = 10000.0 * (self.bbo_ask - self.bbo_bid) / mid
-                    self.tw_spread_bps_num += spread_bps * dt
+                bb = self.bbo_bid
+                ba = self.bbo_ask
+                mid = 0.5 * (bb + ba)
+                if mid > 0.0 and ba > bb:
+                    self.tw_spread_bps_num += (10000.0 * (ba - bb) / mid) * dt
                     self.tw_spread_den_ns += dt
                     # Fill integer grid timestamps t_k = day_start_ns + k*NS where s_ns <= t_k < to_clamped
-                    first_k = max(0, (s_ns - self.day_start_ns + NS - 1) // NS)
-                    last_k = min(86_399, (to_clamped - self.day_start_ns - 1) // NS)
-                    if first_k <= last_k:
-                        sm = self.sec_mid
-                        for k in range(first_k, last_k + 1):
-                            sm[k] = mid
+                    s_off = s_ns - ds
+                    e_off = to_clamped - ds - 1
+                    if (s_off // NS) != (e_off // NS) or (s_off % NS) == 0:
+                        first_k = (s_off + NS - 1) // NS
+                        last_k = e_off // NS
+                        if last_k > 86_399:
+                            last_k = 86_399
+                        if first_k <= last_k:
+                            sm = self.sec_mid
+                            for k in range(first_k, last_k + 1):
+                                sm[k] = mid
         if mark_gap:
-            sec_idx = (to_clamped - self.day_start_ns) // NS
+            sec_idx = (to_clamped - ds) // NS
             if 0 <= sec_idx < 86_400:
                 self.sec_gap_flag[sec_idx] = True
             self.bbo_valid = False
@@ -1633,30 +1642,40 @@ class ExchangeDayAuditor:
         obj: dict[str, Any],
         window_id: str,
     ) -> None:
-        conn_key = (boot_id, conn, epoch)
         ex = self.exchange
 
         if ex == BINANCE:
-            stream = obj.get("stream")
-            data = obj.get("data") if stream is not None else obj
-            if not isinstance(data, dict):
-                return
+            data = obj.get("data")
+            if data is None:
+                data = obj
+                stream = None
+            else:
+                stream = obj.get("stream")
+                if not isinstance(data, dict):
+                    return
             ev_t = data.get("e")
             if ev_t == "bookTicker" or (stream and "@bookTicker" in stream):
-                base = norm_base_symbol(data.get("s"))
-                if not base:
-                    return
+                s_raw = data.get("s")
+                base = _SYM_LOOKUP.get(s_raw) if s_raw else None
+                if base is None:
+                    base = norm_base_symbol(s_raw)
+                    if not base:
+                        return
                 exch_ms = data.get("E") or data.get("T")
                 exch_ns = int(exch_ms) * MS if exch_ms is not None else None
+                u_raw = data.get("u")
                 self.symbols[base].on_bbo(
                     wall_ns, exch_ns,
                     float(data["b"]), float(data["B"]), float(data["a"]), float(data["A"]),
-                    window_id, seq=int(data["u"]) if data.get("u") is not None else None,
+                    window_id, seq=int(u_raw) if u_raw is not None else None,
                 )
             elif ev_t == "depthUpdate" or (stream and "@depth" in stream):
-                base = norm_base_symbol(data.get("s"))
-                if not base:
-                    return
+                s_raw = data.get("s")
+                base = _SYM_LOOKUP.get(s_raw) if s_raw else None
+                if base is None:
+                    base = norm_base_symbol(s_raw)
+                    if not base:
+                        return
                 sym_st = self.symbols[base]
                 u_val = int(data["u"])
                 # Binance rule: drop stale buffered deltas with u < snapshot lastUpdateId
@@ -1664,26 +1683,33 @@ class ExchangeDayAuditor:
                     return
                 exch_ms = data.get("T") or data.get("E")
                 exch_ns = int(exch_ms) * MS if exch_ms is not None else None
+                pu_raw = data.get("pu")
+                fu_raw = data.get("U")
                 sym_st.on_depth(
-                    wall_ns, exch_ns, conn_key, False, u_val,
-                    int(data["pu"]) if data.get("pu") is not None else None,
-                    int(data["U"]) if data.get("U") is not None else None,
+                    wall_ns, exch_ns, (boot_id, conn, epoch), False, u_val,
+                    int(pu_raw) if pu_raw is not None else None,
+                    int(fu_raw) if fu_raw is not None else None,
                     data.get("b"), data.get("a"), window_id,
                 )
             elif ev_t == "aggTrade" or (stream and "@aggTrade" in stream):
-                base = norm_base_symbol(data.get("s"))
-                if not base:
-                    return
+                s_raw = data.get("s")
+                base = _SYM_LOOKUP.get(s_raw) if s_raw else None
+                if base is None:
+                    base = norm_base_symbol(s_raw)
+                    if not base:
+                        return
                 exch_ms = data.get("T") or data.get("E")
                 exch_ns = int(exch_ms) * MS if exch_ms is not None else None
-                raw_s = str(data.get("s") or base)
+                raw_s = str(s_raw or base)
                 self.symbols[base].on_trade(
-                    wall_ns, exch_ns, conn_key, f"{raw_s}:{data['a']}",
+                    wall_ns, exch_ns, (boot_id, conn, epoch), f"{raw_s}:{data['a']}",
                     float(data["p"]), float(data["q"]),
                     is_buy=not bool(data.get("m", False)),
                     is_internal=False, is_bt=False, is_rpi=False, window_id=window_id,
                 )
             return
+
+        conn_key = (boot_id, conn, epoch)
 
         if ex == GATE:
             ch = obj.get("channel")
@@ -2007,7 +2033,7 @@ class ExchangeDayAuditor:
                         if kind_b == b"DATA":
                             p_data += 1
                             obj = loads_b(payload_b)
-                            prod_ep = "market" if (is_binance and b"aggTrade" in payload_b[:80]) else "public"
+                            prod_ep = "market" if (is_binance and payload_b.find(b"aggTrade", 0, 80) != -1) else "public"
                             pk = (prod_ep, conn, epoch)
                             pm = prev_mono_map.get(pk)
                             if pm is not None and mono_ns < pm:

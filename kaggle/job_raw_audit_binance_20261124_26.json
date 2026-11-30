@@ -1,0 +1,27 @@
+{
+  "task": "kaggle/tasks/raw_data_audit.py",
+  "args": [
+    "--dates",
+    "2026-11-24",
+    "2026-11-25",
+    "2026-11-26",
+    "--exchanges",
+    "binance_futures",
+    "--exchange-workers",
+    "3",
+    "--batch-windows",
+    "4",
+    "--download-workers",
+    "2"
+  ],
+  "files": [
+    "scripts/tokyo_l2_raw_audit.py",
+    "scripts/tokyo_l2_exchange_adapters.py",
+    "scripts/tokyo_l2_bt_fetch.py",
+    "scripts/tokyo_l2_bt_cache.py",
+    "scripts/tokyo_l2_gdrive_cache.py",
+    "scripts/tokyo_l2_experiment_config.py"
+  ],
+  "timeout_minutes": 300,
+  "note": "Binance Days 2-4 (2026-11-24..26, 288 partitions including QA-001 2026-11-26T12:00Z) independent full-EOF raw audit on 3 parallel workers."
+}

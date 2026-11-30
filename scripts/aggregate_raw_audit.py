@@ -501,10 +501,34 @@ def aggregate_all(
             for ev in cs.get("connection_events") or ():
                 gap_interval_rows.append({"date_utc": d, **ev})
 
+            from tokyo_l2_raw_audit import compute_effective_coverage, day_bounds_ns
+            ds_day, de_day = day_bounds_ns(d)
+            chrony_ivs = [
+                (int(iv[0]), int(iv[1]))
+                for iv in (ch_chrony.get("uncertified_intervals") or ())
+            ]
+
             for sym in ALL_SYMBOLS:
                 srep = a["symbols"][sym]
-                scov = srep["strategy_coverage"]
                 spec = (a.get("contract_specs") or {}).get(sym) or {}
+                ch_cov_recomp: dict[str, dict[str, Any]] = {}
+                for role in ("bbo", "l2", "trade"):
+                    crep = srep["channels"][role]
+                    ivs = [
+                        (int(iv["start_wall_ns"]), int(iv["end_wall_ns"]))
+                        for iv in (crep.get("detail_intervals") or ())
+                        if iv.get("start_wall_ns") is not None and iv.get("end_wall_ns") is not None
+                    ] + chrony_ivs
+                    ch_cov_recomp[role] = compute_effective_coverage(ivs, ds_day, de_day)
+
+                strat_roles = ("bbo",) if ex == BINANCE else ("bbo", "l2", "trade")
+                strat_ivs = list(chrony_ivs)
+                for r in strat_roles:
+                    for iv in (srep["channels"][r].get("detail_intervals") or ()):
+                        if iv.get("start_wall_ns") is not None and iv.get("end_wall_ns") is not None:
+                            strat_ivs.append((int(iv["start_wall_ns"]), int(iv["end_wall_ns"])))
+                scov = compute_effective_coverage(strat_ivs, ds_day, de_day)
+
                 market_quality_rows.append({
                     "date_utc": d,
                     "exchange": ex,
@@ -553,7 +577,9 @@ def aggregate_all(
                 # Channel rows + per-channel detail intervals
                 for role in ("bbo", "l2", "trade"):
                     crep = srep["channels"][role]
-                    ccov = crep["coverage"]
+                    ccov = ch_cov_recomp[role]
+                    eff_s = ccov["effective_valid_seconds_full"]
+                    rate_hz = round(crep["msg_count"] / eff_s, 4) if eff_s > 0 else None
                     ia = crep["interarrival"]
                     lat = crep["latency"]
                     channel_quality_rows.append({
@@ -566,7 +592,7 @@ def aggregate_all(
                         "msg_count": crep["msg_count"],
                         "first_wall_ns": crep["first_wall_ns"],
                         "last_wall_ns": crep["last_wall_ns"],
-                        "update_rate_hz": crep["update_rate_hz"],
+                        "update_rate_hz": rate_hz,
                         "invalid_ts_count": crep["invalid_ts_count"],
                         "interarrival_p50_ms": ia["p50_ms"],
                         "interarrival_p95_ms": ia["p95_ms"],
@@ -611,12 +637,17 @@ def aggregate_all(
                 bbo_c = srep["channels"]["bbo"]
                 l2_c = srep["channels"]["l2"]
                 tr_c = srep["channels"]["trade"]
+                bbo_cov = ch_cov_recomp["bbo"]
+                l2_cov = ch_cov_recomp["l2"]
+                tr_cov = ch_cov_recomp["trade"]
+                bbo_rate = round(bbo_c["msg_count"] / bbo_cov["effective_valid_seconds_full"], 4) if bbo_cov["effective_valid_seconds_full"] > 0 else None
+                l2_rate = round(l2_c["msg_count"] / l2_cov["effective_valid_seconds_full"], 4) if l2_cov["effective_valid_seconds_full"] > 0 else None
                 market_stat_rows.append({
                     "date_utc": d,
                     "exchange": ex,
                     "symbol": sym,
                     "bbo_msg_count": bbo_c["msg_count"],
-                    "bbo_update_rate_hz": bbo_c["update_rate_hz"],
+                    "bbo_update_rate_hz": bbo_rate,
                     "bbo_interarrival_p50_ms": bbo_c["interarrival"]["p50_ms"],
                     "bbo_interarrival_p95_ms": bbo_c["interarrival"]["p95_ms"],
                     "bbo_interarrival_p99_ms": bbo_c["interarrival"]["p99_ms"],
@@ -628,7 +659,7 @@ def aggregate_all(
                     "bbo_neg_latency_count": bbo_c["latency"]["neg_count"],
                     "bbo_neg_latency_ratio": bbo_c["latency"]["neg_ratio"],
                     "l2_msg_count": l2_c["msg_count"],
-                    "l2_update_rate_hz": l2_c["update_rate_hz"],
+                    "l2_update_rate_hz": l2_rate,
                     "l2_latency_p50_ms": l2_c["latency"]["p50_ms"],
                     "l2_latency_p99_ms": l2_c["latency"]["p99_ms"],
                     "trade_is_agg_trade": srep["trade_quality"]["is_agg_trade"],
@@ -651,9 +682,9 @@ def aggregate_all(
                     "vol_1s_log_return_std_bps": srep["volatility_1s"]["log_return_std_bps"],
                     "vol_1s_valid_returns": srep["volatility_1s"]["valid_return_count"],
                     "vol_1s_valid_second_coverage": srep["volatility_1s"]["valid_second_coverage"],
-                    "bbo_effective_coverage_full": bbo_c["coverage"]["effective_coverage_full"],
-                    "l2_effective_coverage_full": l2_c["coverage"]["effective_coverage_full"],
-                    "trade_effective_coverage_full": tr_c["coverage"]["effective_coverage_full"],
+                    "bbo_effective_coverage_full": bbo_cov["effective_coverage_full"],
+                    "l2_effective_coverage_full": l2_cov["effective_coverage_full"],
+                    "trade_effective_coverage_full": tr_cov["effective_coverage_full"],
                 })
 
     # 2. Build market_eligibility.csv (126 candidate target market-days: 3 makers x 6 symbols x 7 days)

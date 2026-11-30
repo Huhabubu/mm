@@ -139,7 +139,7 @@ def _resolve_exchange_specs(
         native = to_native_symbol(exchange, sym)
         live = load_live_contract_from_meta(remote, meta_dir, exchange, native, day_start_ns)
         c = live["contract"]
-        ctval = float(c.get("contract_size") or 1.0)
+        ctval = float(c.get("contract_value") or c.get("contract_size") or 1.0)
         multipliers[sym] = ctval
         specs[sym] = {
             "native_symbol": native,
@@ -211,16 +211,20 @@ def _audit_one_exchange_day(task_spec: dict[str, Any]) -> dict[str, Any]:
         multipliers, specs = _resolve_exchange_specs(REMOTE, meta_dir, exchange, day_start_ns)
 
         raw_spec_iso = load_spec_change_isolations(meta_dir)
+        spec_change_events = list(raw_spec_iso.get((exchange, date_utc), ()))
         spec_iso_by_sym: dict[str, list[tuple[int, int]]] = {s: [] for s in ALL_SYMBOLS}
-        for ev in raw_spec_iso.get((exchange, date_utc), ()):
-            s_ns = int(ev.get("start_wall_ns") or ev.get("wall_ns") or day_start_ns)
-            e_ns = int(ev.get("end_wall_ns") or min(day_end_ns, s_ns + 60_000_000_000))
-            b = norm_base_symbol(ev.get("symbol"))
-            if b:
-                spec_iso_by_sym[b].append((s_ns, e_ns))
-            else:
-                for sym in ALL_SYMBOLS:
-                    spec_iso_by_sym[sym].append((s_ns, e_ns))
+        for ev in spec_change_events:
+            # Only apply an unavailable interval when an explicit isolation_required span is present;
+            # never fabricate a synthetic 60s outage from routine utc_midnight spec poll diffs.
+            if ev.get("isolation_required") is True and ev.get("start_wall_ns") and ev.get("end_wall_ns"):
+                s_ns = int(ev["start_wall_ns"])
+                e_ns = int(ev["end_wall_ns"])
+                b = norm_base_symbol(ev.get("symbol"))
+                if b:
+                    spec_iso_by_sym[b].append((s_ns, e_ns))
+                else:
+                    for sym in ALL_SYMBOLS:
+                        spec_iso_by_sym[sym].append((s_ns, e_ns))
 
         auditor = ExchangeDayAuditor(
             exchange,
@@ -280,6 +284,8 @@ def _audit_one_exchange_day(task_spec: dict[str, Any]) -> dict[str, Any]:
         report = auditor.finalize()
         report["run_id"] = run_id or index_run_id
         report["index_effective_run_id"] = index_run_id
+        report["spec_change_events_count"] = len(spec_change_events)
+        report["spec_change_events"] = spec_change_events[:20]
         report["timing"] = {
             "download_elapsed_s": round(download_s, 2),
             "scan_elapsed_s": round(scan_s, 2),
