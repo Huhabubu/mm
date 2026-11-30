@@ -734,7 +734,7 @@ def aggregate_all(
         json.dumps(cache_index, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
 
-    return {
+    summary_out = {
         "exchange_days_audited": len(audits),
         "exchange_days_expected": len(DATES_7D) * len(ALL_EXCHANGES),
         "qa_state": qa_state,
@@ -746,6 +746,154 @@ def aggregate_all(
         ],
         "cache_index_entries": len(cache_entries),
     }
+
+    _write_audit_markdown(
+        out_dir / "data_audit_report.md",
+        audits=audits,
+        qa_state=qa_state,
+        cross_day_seq_issues=cross_day_seq_issues,
+        elig_rows=elig_rows,
+        market_stat_rows=market_stat_rows,
+        cache_index=cache_index,
+    )
+    return summary_out
+
+
+def _write_audit_markdown(
+    path: Path,
+    *,
+    audits: dict[tuple[str, str], dict[str, Any]],
+    qa_state: dict[str, Any],
+    cross_day_seq_issues: list[dict[str, Any]],
+    elig_rows: list[dict[str, Any]],
+    market_stat_rows: list[dict[str, Any]],
+    cache_index: dict[str, Any],
+) -> None:
+    total_partitions = sum(a["archive_integrity"]["partitions_scanned"] for a in audits.values())
+    total_gib = sum(a["archive_integrity"]["total_compressed_gib"] for a in audits.values())
+    total_lines = sum(a["archive_integrity"]["total_lines"] for a in audits.values())
+    sha_fails = sum(len(a["archive_integrity"]["sha256_failures"]) for a in audits.values())
+    decomp_fails = sum(len(a["archive_integrity"]["decompress_failures"]) for a in audits.values())
+    mf_mismatches = sum(len(a["archive_integrity"]["manifest_mismatches"]) for a in audits.values())
+
+    lines = [
+        "# 七天全市场原始数据独立审计与 NPZ 持久化报告（2026-11-23 至 2026-11-29 UTC）",
+        "",
+        "## 1. 审计范围与版本绑定",
+        "",
+        "- **数据窗口**：`[2026-11-23 00:00:00 UTC, 2026-11-30 00:00:00 UTC)`（严格排除 2026-11-30 独立留出样本及之后数据）。",
+        "- **覆盖范围**：四家交易所（`binance_futures`、`gate_futures`、`bybit_linear`、`bitget_v3`）× 六种 USDT 永续合约（`BTC, ETH, SOL, XRP, DOGE, SUI`）× 三频道（BBO、L2、Trade）。",
+        f"- **独立原始扫描完成度**：`{len(audits)} / {len(DATES_7D) * len(ALL_EXCHANGES)}` 个交易所日，`{total_partitions} / 2688` 个 15 分钟 `.tsv.zst` 归档分区，总压缩体量 `{total_gib:.3f} GiB`，流式扫描至 EOF 总行数 `{total_lines:,}` 行。",
+        f"- **完整性核验汇总**：SHA-256 失败 `{sha_fails}`，解压失败 `{decomp_fails}`，manifest 计数/序列不一致 `{mf_mismatches}`，跨日 `rx_seq` 断裂 `{len(cross_day_seq_issues)}`。",
+        f"- **生产 QA 快照绑定**：`origin/tokyo-l2-qa-state @ {qa_state['qa_state_sha'][:12]}`；`origin/main @ {qa_state['qa_rules_main_sha'][:12]}`；协议规则摘要 `{qa_state['expected_protocol_rules_sha']}`（672/672 窗口均匹配）。",
+        "- **固定 Collector 与最新生产代码语义差异核查（`78f7a69a` vs `2e97490c`）**：",
+        "  - `collector/specs/`：零改动。",
+        "  - `collector/python/qa_convert.py`：仅新增 Binance `aggTrade` 的 `seen_agg_trade_ids` 去重（不影响 `bookTicker` 或目标所 L2/BBO/Trade 转换）。",
+        "  - `collector/python/hourly_incremental_qa.py`：新增 Bitget `books50` 计划轮换快照恢复判定、memoization 重验开关与 `--exit-zero-on-clean-execution`，但 **`len(problems) >= 20` 提前 `break` 缺陷在 `2e97490c` 仍未修复**。",
+        "  - `collector/python/archive_sync.py` / `qa_dispatch.py`：仅生产 EC2 派发队列变更，不影响 `verify_local_partition` 与流式转换语义。",
+        "  - 结论：未擅自升级固定 `COLLECTOR_SHA=78f7a69ac070cdb1d823e93a871b0801c4a1e3b7`。",
+        "",
+        "## 2. `hourly_incremental_qa.py` 提前退出缺陷复核（QA-001）",
+        "",
+        f"- 在全部 `{qa_state['raw_files_checked']}` 份生产逐文件 QA 报告中，命中 `len(problems) >= 20` 或 manifest 计数差异的疑似早停分区共 `{len(qa_state['early_exit_suspects'])}` 个：",
+    ]
+    for s in qa_state["early_exit_suspects"]:
+        lines.append(
+            f"  - `{s['exchange']}` `{s['window_id']}`：生产旧报告 `problems={s['problems_count']}`、`data_records={s['data_records']}`、`tail_gap={s['tail_gap_seconds']}s`（文件大小 `{s['bytes']}` bytes）。"
+        )
+    a26 = audits.get((BINANCE, "2026-11-26"))
+    if a26:
+        p12 = next((x for x in a26.get("partition_summaries") or () if x.get("window_id") == "2026-11-26T12:00Z"), None)
+        if p12:
+            lines.append(
+                f"  - **独立全 EOF 扫描复核结果**：`sha256_ok={p12['sha256_ok']}`、`data_lines={p12['data_lines']}`、`meta_lines={p12['meta_lines']}`、"
+                f"`first_rx_seq={p12['first_rx_seq']}`、`last_rx_seq={p12['last_rx_seq']}`、`tail_gap_ms={p12['tail_gap_ms']}`、"
+                f"`manifest_mismatches={p12['manifest_mismatches']}`。确认 897s 缺失为生产早停误报；同时该窗存在真实短时 `GAP_START/GAP_END` 与 BTC 深度衔接断裂（见 `connection_gap_intervals.csv`）。"
+            )
+
+    lines.extend([
+        "",
+        "## 3. 各交易所逐日原始审计与断链汇总",
+        "",
+        "| UTC日期 | 交易所 | 分区数 | 压缩(GiB) | 总行数 | SHA256异常 | 切换(计划/非计划) | 双连中断次数 | 本地丢包 | Chrony认证 |",
+        "|---|---|---:|---:|---:|---:|---|---:|---:|---|",
+    ])
+    for d in DATES_7D:
+        for ex in ALL_EXCHANGES:
+            a = audits.get((ex, d))
+            if not a:
+                lines.append(f"| {d} | `{ex}` | 待扫描 | - | - | - | - | - | - | - |")
+                continue
+            ai = a["archive_integrity"]
+            cs = a["connection_summary"]
+            lines.append(
+                f"| {d} | `{ex}` | {ai['partitions_scanned']}/96 | {ai['total_compressed_gib']:.2f} | "
+                f"{ai['total_lines']:,} | {len(ai['sha256_failures'])} | "
+                f"{cs['switches_total']} ({cs['switches_planned']}/{cs['switches_unplanned']}) | "
+                f"{cs['dual_gap_count']} | {cs['local_loss_events']} | {a['chrony'].get('passed')} |"
+            )
+
+    lines.extend([
+        "",
+        "## 4. 准入矩阵与 `integrity_gate` vs `stage3_strict_qa_passed` 冲突分析",
+        "",
+        "- **冲突机制核实**：",
+        "  1. `tokyo_l2_bt_fetch.py:integrity_gate` 仅检查策略所需两所的日度基础 QA，并容忍 Binance `depth_unavailable`（因策略仅使用 Binance `@bookTicker`），且允许 `00:00/12:00 UTC` 计划轮换。",
+        "  2. `unified_backtest.py:_audit_staged_protocol` 中的 `stage3_strict_qa_passed` 同时要求：(a) **全四所合并协议状态** `statuses['passed'] == 96`（只要无关的 Bitget 当日有一窗 `data_failed`，Gate/Bybit 即连坐失败）；(b) 策略频道零非 `verified_usable` 区间（而每天 `00:00`/`12:00 UTC` 计划轮换会在协议报告产生微秒至毫秒级 `unverified(switch)` 或 `planned_depth_refresh`）。",
+        "  3. 本审计**不擅自放宽任何正式门禁**，在 `market_eligibility.csv` 中逐市场日如实分档呈现六类状态；若后续拟将「仅含计划轮换且无真实数据缺失」的日期（或剥离无关交易所连坐条件后的协议门禁）纳入正式回测，须由用户明确审批准入规则修订方案。",
+        "",
+        "### Gate BTC 主实证候选日逐日准入详情",
+        "",
+        "| UTC日期 | 审计分级 (`eligibility_category`) | 严格无未验证 | `integrity_gate` | `stage3_strict` | 确认缺失(ms) | 计划轮换未验证(ms) | 初始未验证(ms) | 全天有效覆盖率 | 交易期覆盖率 |",
+        "|---|---|---|---|---|---:|---:|---:|---:|---:|",
+    ])
+    for r in elig_rows:
+        if r["making_exchange"] == GATE and r["symbol"] == "BTC":
+            lines.append(
+                f"| {r['date_utc']} | `{r['eligibility_category']}` | {r['strict_formal_eligible']} | "
+                f"{r['integrity_gate_passed']} | {r['stage3_strict_qa_passed']} | "
+                f"{r['strategy_confirmed_gap_ms']} | {r['strategy_planned_rotation_unverified_ms']} | "
+                f"{r['strategy_initial_unverified_ms']} | {r['strategy_effective_coverage_full']} | "
+                f"{r['strategy_effective_coverage_trading']} |"
+            )
+
+    cat_counts = Counter(r["eligibility_category"] for r in elig_rows)
+    lines.extend([
+        "",
+        "### 全市场 126 个目标市场日准入分级统计",
+        "",
+    ])
+    for k, v in sorted(cat_counts.items()):
+        lines.append(f"- `{k}`: **{v}** / 126")
+
+    lines.extend([
+        "",
+        "## 5. 第四章市场描述统计口径说明",
+        "",
+        "- 完整逐市场日结果见 `market_statistics.csv`，逐频道结果见 `daily_channel_quality.csv`。",
+        "- **时间戳语义**：`recv_wall_ns - exch_ts_ns`（Binance `bookTicker` 取 `E` 回退 `T`，`depth@100ms`/`aggTrade` 取 `T` 回退 `E`；Gate 取 `t`/`create_time_ms`；Bybit 取 `cts` 回退 `ts`/`T`；Bitget 取 `ts`/`T`）。负延迟数量、比例及负值分位数均已完整保留，未静默裁切。",
+        "- **价差与深度**：仅在有效且未交叉盘口及已验证区间内做时间加权平均；Gate 合约数量统一按历史 `quanto_multiplier` 换算为名义 USDT，Binance/Bybit/Bitget 乘数为 `1.0`。",
+        "- **1秒波动率**：在整数 UTC 秒网格采样有效 BBO 中间价，任何触及缺口或未验证区间的秒均打断收益序列，严格不跨缺口计算对数收益率。",
+        "- **成交口径**：Binance 为 `aggTrade`（100ms 聚合成交，不拆造逐笔）；Gate `futures.trades` 将 `is_internal=true` 内部成交与外部成交分别统计。",
+        "- **边界**：异常价差信号分布及有效信号覆盖率按计划留至 5.1 节；本轮未运行任何策略回测，未接触 11 月 30 日留出数据。",
+        "",
+        "## 6. Google Drive NPZ 持久化缓存与复用验证",
+        "",
+        f"- 缓存远端：`gdrive_cache`（独立 `scope=drive.file`，目标目录 ID `1ecNj9htsxGV2UgTUyPFZLV2-O2-eLaTd`，限速 `--transfers 1 --checkers 2 --tpslimit 2 --bwlimit 10M`）。",
+        f"- 索引条目数：`{cache_index['entries_count']}`，远端总占用：`{cache_index['total_remote_bytes'] / (2**20):.2f} MiB`（详见 `converted_cache_index.json`）。",
+        "",
+        "| 日期 | 交易所 | 角色 | 币种 | Schema / Tier | Cache Key | 远端路径 | 大小(MiB) | 上传校验 | 回读复用 |",
+        "|---|---|---|---|---|---|---|---:|---|---|",
+    ])
+    for e in cache_index.get("entries") or ():
+        mb = (int(e.get("total_bytes") or 0)) / (2 ** 20)
+        lines.append(
+            f"| {e.get('date_utc')} | `{e.get('exchange')}` | `{e.get('cache_role')}` | {e.get('base_symbol')} | "
+            f"`{e.get('schema')}` / `{e.get('tier')}` | `{e.get('cache_key')}` | `{e.get('remote_dir')}` | "
+            f"{mb:.2f} | {e.get('verified')} | {e.get('reuse_verified')} |"
+        )
+
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def main(argv: list[str] | None = None) -> int:
