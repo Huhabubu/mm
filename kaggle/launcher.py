@@ -110,10 +110,8 @@ def main() -> int:
     ap.add_argument("--git-sha", required=True)
     ap.add_argument("--collector-sha", required=True)
     ap.add_argument("--cred-dataset", default="",
-                    help="private Kaggle dataset slug (owner/slug) holding the read-only raw Drive credential files; "
+                    help="private Kaggle dataset slug (owner/slug) holding the Drive credential files; "
                          "attached via dataset_sources because API-pushed runs cannot read User Secrets")
-    ap.add_argument("--cache-cred-dataset", default="",
-                    help="optional private Kaggle dataset slug (owner/slug) holding isolated gdrive_cache.rclone.conf")
     args = ap.parse_args()
 
     job = json.loads(args.job.read_text(encoding="utf-8"))
@@ -141,11 +139,10 @@ def main() -> int:
     (args.nb_dir / code_file).write_text(json.dumps(nb), encoding="utf-8")
     meta.update(code_file=code_file, language="python", kernel_type="notebook", is_private=True,
                 enable_gpu=False, enable_tpu=False, enable_internet=True)
-    sources = list(meta.get("dataset_sources") or [])
-    for ds in (args.cred_dataset, args.cache_cred_dataset):
-        if ds and ds not in sources:
-            sources.append(ds)
-    if sources:
+    if args.cred_dataset:
+        sources = list(meta.get("dataset_sources") or [])
+        if args.cred_dataset not in sources:
+            sources.append(args.cred_dataset)
         meta["dataset_sources"] = sources
     meta_path.write_text(json.dumps(meta, indent=2), encoding="utf-8")
     print("NOTEBOOK_BUILT", json.dumps({k: run_job[k] for k in ("task", "args", "git_sha", "collector_sha",

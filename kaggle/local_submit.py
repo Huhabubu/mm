@@ -34,47 +34,13 @@ def write_json(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 
-ALLOWED_TASKS = frozenset({
-    "kaggle/tasks/unified_backtest.py",
-    "kaggle/tasks/gdrive_cache_probe.py",
-    "kaggle/tasks/convert_and_cache.py",
-})
-
-
-def _collect_flag_values(args_list, flag):
-    out = []
-    i = 0
-    while i < len(args_list):
-        if args_list[i] == flag and i + 1 < len(args_list):
-            out.append(args_list[i + 1])
-            i += 2
-        else:
-            i += 1
-    return out
-
-
-def _collect_multi_flag_values(args_list, flag):
-    if flag not in args_list:
-        return []
-    idx = args_list.index(flag) + 1
-    out = []
-    while idx < len(args_list) and not str(args_list[idx]).startswith("--"):
-        out.append(str(args_list[idx]))
-        idx += 1
-    return out
-
-
 def selected_dates(repo, job):
     args = list(job.get("args", []))
-    explicit_dates = _collect_multi_flag_values(args, "--dates")
-    if explicit_dates:
-        return sorted(set(explicit_dates))
     if "--batch-config" in args:
         batch = read_json(repo / args[args.index("--batch-config") + 1])
         paths = [x["config"] for x in batch["experiments"]]
     else:
-        cfgs = _collect_flag_values(args, "--config")
-        paths = cfgs if cfgs else ["configs/tokyo_l2_20261123_gate_btc.json"]
+        paths = [args[args.index("--config") + 1] if "--config" in args else "configs/tokyo_l2_20261123_gate_btc.json"]
     dates = set()
     for p in paths:
         cfg = read_json(repo / p)
@@ -83,16 +49,6 @@ def selected_dates(repo, job):
     if not dates:
         raise ValueError("Explicit experiment dates required")
     return sorted(dates)
-
-
-def _verify_private_dataset(api, dataset_ref: str, label: str) -> None:
-    if "/" not in dataset_ref:
-        raise ValueError(f"{label} must use exact owner/slug identifier")
-    hits = [d for d in api.dataset_list(mine=True, search=dataset_ref.split("/", 1)[1])
-            if str(getattr(d, "ref", "")) == dataset_ref]
-    if len(hits) != 1 or getattr(hits[0], "is_private", getattr(hits[0], "isPrivate", None)) is not True:
-        raise RuntimeError(f"cannot confirm {label} ({dataset_ref}) is private")
-
 
 def stage_qa(root, qa_ref, rules_ref, repo, scratch, dates):
     qa_sha = git(root, "rev-parse", qa_ref).decode().strip()
@@ -141,15 +97,11 @@ def stage_qa(root, qa_ref, rules_ref, repo, scratch, dates):
     write_json(repo / "kaggle/qa_protocol/provenance.json", provenance)
     return provenance
 
-
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--job", type=Path, default=Path("kaggle/job.json"))
     p.add_argument("--notebook", required=True)
-    p.add_argument("--cred-dataset", default="",
-                   help="private Kaggle dataset (owner/slug) with read-only raw Drive credentials")
-    p.add_argument("--cache-cred-dataset", default="",
-                   help="optional private Kaggle dataset (owner/slug) with isolated gdrive_cache.rclone.conf")
+    p.add_argument("--cred-dataset", required=True)
     p.add_argument("--nb-dir", type=Path, required=True)
     p.add_argument("--qa-ref", default="origin/tokyo-l2-qa-state")
     p.add_argument("--rules-ref", default="origin/main")
@@ -158,16 +110,8 @@ def main():
     root = Path(git(Path.cwd(), "rev-parse", "--show-toplevel").decode().strip())
     head = git(root, "rev-parse", "HEAD").decode().strip()
     job = read_json(args.job.resolve())
-    task = str(job.get("task") or "")
-    if task not in ALLOWED_TASKS:
-        raise ValueError(f"unsupported task {task!r}; allowed: {sorted(ALLOWED_TASKS)}")
-    is_cache_probe = task == "kaggle/tasks/gdrive_cache_probe.py"
-    if not is_cache_probe and not args.cred_dataset:
-        raise ValueError(f"--cred-dataset is required for {task}")
-    if is_cache_probe and not args.cache_cred_dataset:
-        raise ValueError("--cache-cred-dataset is required for kaggle/tasks/gdrive_cache_probe.py")
-    if task == "kaggle/tasks/convert_and_cache.py" and not args.cache_cred_dataset:
-        raise ValueError("--cache-cred-dataset is required for kaggle/tasks/convert_and_cache.py")
+    if job.get("task") != "kaggle/tasks/unified_backtest.py":
+        raise ValueError("only unified research task supported")
     if args.nb_dir.exists() and any(args.nb_dir.iterdir()):
         raise ValueError("--nb-dir must be empty")
     args.nb_dir.mkdir(parents=True, exist_ok=True)
@@ -175,12 +119,12 @@ def main():
     from kaggle.api.kaggle_api_extended import KaggleApi
     api = KaggleApi()
     api.authenticate()
-    if "/" not in args.notebook:
-        raise ValueError("use exact owner/slug identifier for --notebook")
-    if args.cred_dataset:
-        _verify_private_dataset(api, args.cred_dataset, "--cred-dataset")
-    if args.cache_cred_dataset:
-        _verify_private_dataset(api, args.cache_cred_dataset, "--cache-cred-dataset")
+    if "/" not in args.cred_dataset or "/" not in args.notebook:
+        raise ValueError("use exact owner/slug identifiers")
+    hits = [d for d in api.dataset_list(mine=True, search=args.cred_dataset.split("/",1)[1])
+            if str(getattr(d, "ref", "")) == args.cred_dataset]
+    if len(hits) != 1 or getattr(hits[0], "is_private", getattr(hits[0], "isPrivate", None)) is not True:
+        raise RuntimeError("cannot confirm credential dataset is private")
     subprocess.run(["kaggle", "kernels", "pull", args.notebook, "-p", str(nb_dir), "-m"], check=True)
     meta = read_json(nb_dir / "kernel-metadata.json")
     if meta.get("is_private") is not True or meta.get("id") != args.notebook:
@@ -195,22 +139,15 @@ def main():
             path = (repo / f).resolve()
             if not path.is_relative_to(repo.resolve()) or not path.is_file():
                 raise ValueError(f"invalid/uncommitted job input: {f}")
-        if not is_cache_probe:
-            dates = selected_dates(repo, job)
-            prov = stage_qa(root, args.qa_ref, args.rules_ref, repo, scratch, dates)
-            print("QA snapshot:", prov["qa_state_sha"], "missing protocol windows:", len(prov["missing_protocol_windows"]))
+        dates = selected_dates(repo, job)
+        prov = stage_qa(root, args.qa_ref, args.rules_ref, repo, scratch, dates)
+        print("QA snapshot:", prov["qa_state_sha"], "missing protocol windows:", len(prov["missing_protocol_windows"]))
         local_job = scratch / "job.json"
         write_json(local_job, job)
-        launcher_cmd = [
-            sys.executable, str(repo / "kaggle/launcher.py"), "--job", str(local_job),
-            "--nb-dir", str(nb_dir), "--repo", str(repo), "--collector", str(collector),
-            "--git-sha", head, "--collector-sha", COLLECTOR_SHA,
-        ]
-        if args.cred_dataset:
-            launcher_cmd.extend(["--cred-dataset", args.cred_dataset])
-        if args.cache_cred_dataset:
-            launcher_cmd.extend(["--cache-cred-dataset", args.cache_cred_dataset])
-        subprocess.run(launcher_cmd, check=True)
+        subprocess.run([sys.executable, str(repo / "kaggle/launcher.py"), "--job", str(local_job),
+                        "--nb-dir", str(nb_dir), "--repo", str(repo), "--collector", str(collector),
+                        "--git-sha", head, "--collector-sha", COLLECTOR_SHA,
+                        "--cred-dataset", args.cred_dataset], check=True)
     if args.submit:
         status = subprocess.check_output(["kaggle", "kernels", "status", args.notebook], text=True).lower()
         if "running" in status or "queued" in status:
@@ -219,7 +156,6 @@ def main():
     else:
         print("Prepared only; no Kaggle job submitted.")
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())
