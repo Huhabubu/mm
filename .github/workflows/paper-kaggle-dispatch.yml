@@ -1,0 +1,100 @@
+name: Paper Research v1 Kaggle Dispatch (Audit & Cache)
+
+# Explicitly triggered ONLY when kaggle/dispatch.json is updated on paper/research-v1.
+# Never triggers on ordinary code/test/report pushes. Never runs strategy backtests.
+on:
+  push:
+    branches:
+      - paper/research-v1
+    paths:
+      - "kaggle/dispatch.json"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: paper-research-v1-kaggle
+  cancel-in-progress: false
+
+env:
+  COLLECTOR_SHA: 78f7a69ac070cdb1d823e93a871b0801c4a1e3b7
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - name: Check out paper/research-v1
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Fetch QA state, main rules, and frozen collector commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin \
+            tokyo-l2-qa-state:refs/remotes/origin/tokyo-l2-qa-state \
+            main:refs/remotes/origin/main
+          git fetch --no-tags --depth=1 origin "$COLLECTOR_SHA"
+          git rev-parse HEAD origin/tokyo-l2-qa-state origin/main "$COLLECTOR_SHA"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Kaggle CLI
+        run: |
+          python -m pip install -q -U kaggle six
+          kaggle --version
+
+      - name: Run dispatch helper unit tests
+        run: python -m unittest -v scripts/test_kaggle_dispatch_helper.py
+
+      - name: Configure Kaggle auth (token never printed)
+        env:
+          KAGGLE_SECRET: ${{ secrets.KAGGLE_API_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ -n "$KAGGLE_SECRET" ]] || { echo "::error::KAGGLE_API_TOKEN secret missing"; exit 2; }
+          umask 077
+          mkdir -p ~/.kaggle
+          if [[ "$KAGGLE_SECRET" == \{* ]]; then
+            printf '%s' "$KAGGLE_SECRET" > ~/.kaggle/kaggle.json
+            chmod 600 ~/.kaggle/kaggle.json
+            echo "auth_mode=kaggle.json"
+          else
+            printf '%s' "$KAGGLE_SECRET" > ~/.kaggle/access_token
+            chmod 600 ~/.kaggle/access_token
+            echo "KAGGLE_API_TOKEN=$KAGGLE_SECRET" >> "$GITHUB_ENV"
+            echo "auth_mode=api_token"
+          fi
+
+      - name: Execute Kaggle dispatch
+        id: run_dispatch
+        env:
+          TOKYO_L2_QA_GDRIVE_FOLDER_ID: ${{ secrets.TOKYO_L2_QA_GDRIVE_FOLDER_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          DISPATCH_ID="$(python -c "import json; print(json.load(open('kaggle/dispatch.json'))['dispatch_id'])")"
+          echo "DISPATCH_ID=$DISPATCH_ID" >> "$GITHUB_ENV"
+          mkdir -p kaggle_out
+          python -u scripts/kaggle_dispatch_helper.py \
+            --dispatch kaggle/dispatch.json \
+            --repo-root "$PWD" \
+            --out-dir "$PWD/kaggle_out" \
+            --nb-dir "$RUNNER_TEMP/paper_kaggle_nb" \
+            --qa-ref origin/tokyo-l2-qa-state \
+            --rules-ref origin/main
+
+      - name: Upload sanitized outputs artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: paper-kaggle-${{ env.DISPATCH_ID || 'run' }}-${{ github.run_id }}
+          path: kaggle_out
+          retention-days: 30
+          if-no-files-found: warn
