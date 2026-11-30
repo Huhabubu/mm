@@ -345,7 +345,7 @@ def main(argv: list[str] | None = None) -> int:
             summary["setup"] = setup_audit_env()
         save_summary()
 
-        # Order heaviest exchange (binance_futures) first per date so multi-worker scheduling balances well
+        # Order heaviest exchange (binance_futures) first across all dates for optimal multi-core load balance
         ex_order = {"binance_futures": 0, "bitget_v3": 1, "bybit_linear": 2, "gate_futures": 3}
         ordered_exchanges = sorted(args.exchanges, key=lambda x: ex_order.get(x, 9))
         tasks = [
@@ -358,8 +358,8 @@ def main(argv: list[str] | None = None) -> int:
                 "batch_windows": args.batch_windows,
                 "download_workers": args.download_workers,
             }
-            for d in args.dates
             for ex in ordered_exchanges
+            for d in args.dates
         ]
 
         workers = max(1, min(int(args.exchange_workers), len(tasks)))

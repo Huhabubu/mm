@@ -12,6 +12,7 @@ streaming accumulators; no raw message payloads are retained in outputs.
 """
 from __future__ import annotations
 
+from bisect import bisect_right as _bisect_right
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -34,8 +35,10 @@ try:
 
     JSON_BACKEND = "orjson"
 except ImportError:
+    _json_loads = json.loads
+
     def _loads_bytes(raw: bytes) -> Any:
-        return json.loads(raw)
+        return _json_loads(raw.decode("utf-8"))
 
     JSON_BACKEND = "json"
 
@@ -51,6 +54,15 @@ BITGET = "bitget_v3"
 
 ALL_EXCHANGES = (BINANCE, GATE, BYBIT, BITGET)
 ALL_SYMBOLS = ("BTC", "ETH", "SOL", "XRP", "DOGE", "SUI")
+
+_SYM_LOOKUP: dict[str, str] = {}
+for _b in ALL_SYMBOLS:
+    _SYM_LOOKUP[_b] = _b
+    _SYM_LOOKUP[f"{_b}USDT"] = _b
+    _SYM_LOOKUP[f"{_b.lower()}usdt"] = _b
+    _SYM_LOOKUP[f"{_b}_USDT"] = _b
+    _SYM_LOOKUP[f"ob.{_b}_USDT.50"] = _b
+    _SYM_LOOKUP[f"OB.{_b}_USDT.50"] = _b
 
 CHANNELS_BY_EXCHANGE: dict[str, tuple[str, str, str]] = {
     BINANCE: ("bookTicker", "depth@100ms", "aggTrade"),
@@ -99,7 +111,13 @@ def day_bounds_ns(date_utc: str) -> tuple[int, int]:
 def norm_base_symbol(raw: str | None) -> str | None:
     if not raw:
         return None
+    hit = _SYM_LOOKUP.get(raw)
+    if hit is not None:
+        return hit
     s = str(raw).strip().upper()
+    hit = _SYM_LOOKUP.get(s)
+    if hit is not None:
+        return hit
     if s.startswith("OB."):
         parts = s.split(".")
         if len(parts) >= 2:
@@ -166,18 +184,6 @@ def _build_signed_edges_ms() -> tuple[float, ...]:
 
 POS_EDGES_MS = _build_positive_edges_ms()
 SIGNED_EDGES_MS = _build_signed_edges_ms()
-
-
-def _bisect_right(arr: tuple[float, ...], x: float) -> int:
-    lo = 0
-    hi = len(arr)
-    while lo < hi:
-        mid = (lo + hi) >> 1
-        if x < arr[mid]:
-            hi = mid
-        else:
-            lo = mid + 1
-    return lo
 
 
 class FastHistogram:
@@ -1020,8 +1026,7 @@ class SymbolAuditState:
             return
 
         cidx = self._conn_idx(conn_key, wall_ns)
-        # Compact 64-bit hashes for low memory
-        key_h = int.from_bytes(hashlib.blake2b(dedup_key.encode("utf-8"), digest_size=8).digest(), "little")
+        key_h = hash(dedup_key)
         val_sig = hash((round(price, 10), round(qty, 10), is_buy, is_internal, exch_ts_ns))
         prev = self.seen_trades.get(key_h)
         if prev is not None:
@@ -1902,6 +1907,13 @@ class ExchangeDayAuditor:
         p_outside_ts = 0
         p_malformed = 0
 
+        conn_map = {b"A": "A", b"B": "B", b"a": "a", b"b": "b"}
+        loads_b = _loads_bytes
+        dispatch_data = self._dispatch_data
+        handle_meta = self._handle_meta
+        prev_mono_map = self._prev_mono
+        is_binance = self.exchange == BINANCE
+
         try:
             with data_path.open("rb") as raw_fh:
                 hreader = _HashReader(raw_fh)
@@ -1918,7 +1930,11 @@ class ExchangeDayAuditor:
                             continue
                         wall_ns = int(parts[0])
                         mono_ns = int(parts[1])
-                        conn = parts[2].decode("ascii")
+                        cb = parts[2]
+                        conn = conn_map.get(cb)
+                        if conn is None:
+                            conn = cb.decode("ascii")
+                            conn_map[cb] = conn
                         epoch = int(parts[3])
                         rx_seq = int(parts[4])
                         kind_b = parts[5]
@@ -1955,27 +1971,27 @@ class ExchangeDayAuditor:
 
                         if kind_b == b"DATA":
                             p_data += 1
-                            obj = _loads_bytes(payload_b)
-                            prod_ep = "market" if (self.exchange == BINANCE and b"aggTrade" in payload_b[:80]) else "public"
+                            obj = loads_b(payload_b)
+                            prod_ep = "market" if (is_binance and b"aggTrade" in payload_b[:80]) else "public"
                             pk = (prod_ep, conn, epoch)
-                            pm = self._prev_mono.get(pk)
+                            pm = prev_mono_map.get(pk)
                             if pm is not None and mono_ns < pm:
                                 self.mono_regressions += 1
-                            self._prev_mono[pk] = mono_ns
+                            prev_mono_map[pk] = mono_ns
                             if isinstance(obj, dict):
-                                self._dispatch_data(wall_ns, boot_id, conn, epoch, obj, window_id)
+                                dispatch_data(wall_ns, boot_id, conn, epoch, obj, window_id)
                         elif kind_b == b"DATA_ESCAPED":
                             p_data_escaped += 1
-                            obj = _loads_bytes(payload_b)
+                            obj = loads_b(payload_b)
                             if isinstance(obj, str):
-                                obj = _loads_bytes(obj.encode("utf-8"))
+                                obj = loads_b(obj.encode("utf-8"))
                             if isinstance(obj, dict):
-                                self._dispatch_data(wall_ns, boot_id, conn, epoch, obj, window_id)
+                                dispatch_data(wall_ns, boot_id, conn, epoch, obj, window_id)
                         elif kind_b == b"META":
                             p_meta += 1
-                            obj = _loads_bytes(payload_b)
+                            obj = loads_b(payload_b)
                             if isinstance(obj, dict):
-                                self._handle_meta(wall_ns, boot_id, conn, epoch, obj, window_id)
+                                handle_meta(wall_ns, boot_id, conn, epoch, obj, window_id)
                         else:
                             p_malformed += 1
                     # Drain any trailing bytes through hreader so full compressed file is hashed
