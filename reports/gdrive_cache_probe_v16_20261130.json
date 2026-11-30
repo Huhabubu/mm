@@ -1,0 +1,88 @@
+{
+  "notebook": "asgx1224/tokyo-l2-glft",
+  "kernel_version": 16,
+  "git_sha": "339d43b901fffced58a19a82c63f7ca917842dff",
+  "collector_sha": "78f7a69ac070cdb1d823e93a871b0801c4a1e3b7",
+  "bundle_sha256": "f4b7b3bd4b27ef1f9766c70d2a64826ed4e99b5c1d619df0e44f4e15a06a5334",
+  "bundle_files": 25,
+  "dataset_sources": [
+    "asgx1224/tokyo-l2-gdrive-cred",
+    "asgx1224/tokyo-l2-gdrive-cache-cred"
+  ],
+  "job_status": {
+    "returncode": 0,
+    "elapsed_s": 14.9,
+    "finished_utc": "2026-11-30T15:18:00Z",
+    "task": "kaggle/tasks/gdrive_cache_probe.py"
+  },
+  "probe_report": {
+    "task": "tokyo_l2_gdrive_cache_probe",
+    "started_utc": "2026-11-30T15:17:46Z",
+    "finished_utc": "2026-11-30T15:18:00Z",
+    "readonly_raw_config_touched": false,
+    "gdrive_main_touched": false,
+    "backtest_executed": false,
+    "rclone_version": "rclone v1.68.2",
+    "remote_name": "gdrive_cache",
+    "upload_throttle_flags": [
+      "--transfers",
+      "1",
+      "--checkers",
+      "2",
+      "--tpslimit",
+      "2",
+      "--bwlimit",
+      "10M"
+    ],
+    "credential_meta": {
+      "remote_name": "gdrive_cache",
+      "type": "drive",
+      "scope": "drive.file",
+      "root_folder_id": "1ecNj9htsxGV2UgTUyPFZLV2-O2-eLaTd",
+      "root_folder_id_injected": false,
+      "has_client_id": true,
+      "has_client_secret": true,
+      "has_access_token": true,
+      "has_refresh_token": true,
+      "token_expiry_utc": "2026-11-30T23:30:45.3891267+08:00",
+      "single_section_verified": true,
+      "credential_source": "private_dataset",
+      "dataset_dir": "tokyo-l2-gdrive-cache-cred"
+    },
+    "token_refresh_test": {
+      "ok": true,
+      "rclone_rc": 0,
+      "elapsed_s": 0.88,
+      "forced_initial_expiry": "2000-01-01T00:00:00Z",
+      "access_token_changed": true,
+      "expiry_refreshed_to_future": true,
+      "refreshed_expiry_utc": "2026-11-30T16:17:47.192975404Z",
+      "root_entries_count": 1
+    },
+    "upload_test": {
+      "ok": true,
+      "remote_path": "probe/kaggle_cache_probe_20261130T151748Z_9ccd373b3894.txt",
+      "bytes": 112,
+      "local_sha256": "945d11f79fa39956b4868cea70b819b8520597eec9db948dc90a2872812ef0f0",
+      "local_md5": "3009759b26b7f17492ffeb8e6e264467",
+      "remote_size": 112,
+      "remote_md5": "3009759b26b7f17492ffeb8e6e264467",
+      "md5_match": true,
+      "elapsed_s": 4.73
+    },
+    "download_verify": {
+      "ok": true,
+      "bytes": 112,
+      "downloaded_sha256": "945d11f79fa39956b4868cea70b819b8520597eec9db948dc90a2872812ef0f0",
+      "downloaded_md5": "3009759b26b7f17492ffeb8e6e264467",
+      "content_exact_match": true,
+      "elapsed_s": 3.16
+    },
+    "remote_cleanup": {
+      "attempted": true,
+      "ok": true,
+      "rclone_rc": 0
+    },
+    "all_ok": true
+  }
+}
