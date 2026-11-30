@@ -673,3 +673,16 @@
   - **Stage 1 / 2 / 3 / 5B 完整闭环**：Stage 1 四模型 Conventions A & B 会计残差均为 `0.000000 USDT`；Stage 3 只读影子回放与 `glft` 基准逐笔成交集合及账本完全一致（`20,146` 笔中仅 3 对同纳秒买卖成交受 Rust `HashMap` 迭代顺序重排，已由规范排序严格核验），分类为 `threatened=2,112`（10.48%，500ms Total Markout `-0.8755 bps`）、`inactive_or_no_effect=17,846`（88.58%，`-0.4214 bps`）、`opposite=188`（0.93%，`+3.6276 bps`），当前 1ms 延迟 + 0ms 冷却下 `threatened` 理论成交前可撤比例达 `96.02%`（`2,028/2,112`），挂单价格一致率 `100.00%`，三个信号模型实际规避 `threatened` 成交比例分别为 `96.59%`（`both_1p0`）、`98.53%`（`defensive_1p0`）、`99.91%`（`risk_side_pause`）；Stage 5B 同成交口径完整分离点差捕获与方向漂移；四个模型在全天 3 次极短中断区间内成交均为 `0` 笔。
   - **汇总报告已入库（无原始行情/逐笔数据）**：[reports/tokyo_l2_20261123_unified/research_report.md](reports/tokyo_l2_20261123_unified/research_report.md)、[unified_report.json](reports/tokyo_l2_20261123_unified/unified_report.json) 及 6 份 CSV 表。
 - [ ] **Stage 4 与 Stage 5C 治理状态**：Stage 4（`pending_independent_training_date`）与 Stage 5C（`pending_authorized_holdout_date`）代码、防泄漏锁定及单元测试均已就绪；因尚未指定独立非重叠训练日与经授权未触碰盲测日，均诚实标记为待执行，未在 `2026-11-23` 评价日反推参数或复用旧 Tardis 参数，亦未批量扩张多日/多币种实盘回测。
+
+## 2026-11-30 T2：Google Drive 缓存写入权限独立测试（确认 `HTTP 403 storageQuotaExceeded` 阻塞）
+
+- [x] **独立写权限探测脚本与单元测试**：基线 SHA `f04912e9bb888b33754ee1944fded75817e5c2e5`，新增 [kaggle/tasks/gdrive_cache_write_test.py](kaggle/tasks/gdrive_cache_write_test.py) 与单元测试 [scripts/test_gdrive_cache_write_test.py](scripts/test_gdrive_cache_write_test.py)（3/3 通过），仅在 Kaggle 上读取既有私有 Dataset（`tokyo-l2-gdrive-cred`）中的 `tokyo_l2_gdrive_sa.json`，不读取 `tokyo_l2_gdrive_folder_id.txt`，不修改任何原始行情只读配置、不运行回测、不上传其他数据、不输出凭据。
+- [x] **Kaggle 实测结果（[Actions #46434647392](https://github.com/Huhabubu/mm/actions/runs/46434647392)，commit `fe2f4f2a8b2fc0513564250db9e4aec9e836f8f9`，Artifact `kaggle-46434647392`，Kaggle 内核 `returncode=0`、耗时 `2.5s`）**：
+  - 独立 OAuth2 令牌交换（`scope=https://www.googleapis.com/auth/drive`）：**HTTP 200**，服务账号前缀匹配 `tokyo-l2-backtest@`。
+  - 服务账号配额检查（`GET /drive/v3/about?fields=storageQuota,user(kind,me)`）：**HTTP 200**，`storageQuota={"limit": "0", "usage": "0", "usageInDrive": "0", "usageInDriveTrash": "0"}`。
+  - 目标文件夹元数据（`GET /drive/v3/files/1ecNj9htsxGV2UgTUyPFZLV2-O2-eLaTd?supportsAllDrives=true`）：**HTTP 200**，文件夹名 `converted_hbt`，`shared=true`，`capabilities.canAddChildren=true`、`canEdit=true`，但 `driveId=null`（`in_shared_drive=false`，即该文件夹位于个人 My Drive 而非 Shared Drive）。
+  - 小型测试 TXT 文件上传（`POST /upload/drive/v3/files?uploadType=multipart&supportsAllDrives=true`，128 bytes）：**实际 HTTP 状态码 `403`**，错误域 `usageLimits`，错误原因 **`storageQuotaExceeded`**（`storage_quota_exceeded=true`），原文：`Service Accounts do not have storage quota. Leverage shared drives (https://developers.google.com/workspace/drive/api/guides/about-shareddrives), or use OAuth delegation (http://support.google.com/a/answer/7281227) instead.`。
+  - 下载校验：因上传 403 失败而跳过（`skipped=true`，`reason=upload_failed`）。
+  - 注：遵循协作规范未改动 `.github/workflows/tokyo-l2-kaggle.yml` 且未伪造回测/Stage 3 报告，故工作流最后一步 `Fail unless Kaggle job succeeded` 因未找到 `two_partition_report.json` 返回失败，不影响 Kaggle 内核 `returncode=0` 及 `kaggle-46434647392` 附件的完整性。
+- [ ] **阻塞与下一步**：当前服务账号（个人配额为 `0`）无法向个人 My Drive 共享文件夹 `1ecNj9htsxGV2UgTUyPFZLV2-O2-eLaTd` 写入缓存对象（`HTTP 403 storageQuotaExceeded`）。若要启用远程持久化转换缓存，需由用户决策改用：(1) Google Workspace Shared Drive 文件夹、(2) 用户 OAuth refresh token / 域内委派凭据、或 (3) Kaggle 私有 Dataset / 对象存储作为缓存后端。
+
