@@ -1,0 +1,21 @@
+{
+  "task": "kaggle/tasks/gdrive_cache_probe.py",
+  "args": [
+    "--expected-folder-id",
+    "1ecNj9htsxGV2UgTUyPFZLV2-O2-eLaTd",
+    "--transfers",
+    "1",
+    "--checkers",
+    "2",
+    "--tpslimit",
+    "2",
+    "--bwlimit",
+    "10M"
+  ],
+  "files": [
+    "scripts/tokyo_l2_bt_cache.py",
+    "scripts/tokyo_l2_gdrive_cache.py"
+  ],
+  "timeout_minutes": 15,
+  "note": "Standalone Kaggle probe for isolated gdrive_cache (scope=drive.file): forced OAuth2 token auto-refresh test + throttled small-file upload/download/SHA-256/MD5 integrity verification + cleanup. No raw-data config touched, no backtest executed."
+}

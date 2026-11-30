@@ -1,0 +1,30 @@
+{
+  "task": "kaggle/tasks/convert_and_cache.py",
+  "args": [
+    "--config",
+    "configs/tokyo_l2_20261123_gate_btc.json",
+    "--verify-reuse-after-upload",
+    "--transfers",
+    "1",
+    "--checkers",
+    "2",
+    "--tpslimit",
+    "2",
+    "--bwlimit",
+    "10M"
+  ],
+  "files": [
+    "configs/tokyo_l2_20261123_gate_btc.json",
+    "scripts/tokyo_l2_exchange_adapters.py",
+    "scripts/tokyo_l2_experiment_config.py",
+    "scripts/tokyo_l2_bt_cache.py",
+    "scripts/tokyo_l2_gdrive_cache.py",
+    "scripts/tokyo_l2_bt_fetch.py",
+    "scripts/tokyo_l2_bt_convert.py",
+    "scripts/tokyo_l2_bt_stream_convert.py",
+    "scripts/tokyo_l2_report_writer.py",
+    "scripts/tokyo_l2_research_stages.py"
+  ],
+  "timeout_minutes": 180,
+  "note": "Example only (previously explored 2026-11-23 Gate BTC): daily NPZ conversion, throttled upload to gdrive_cache (--transfers 1 --checkers 2 --tpslimit 2 --bwlimit 10M), remote MD5/SHA-256 verification, clean-dir cache reuse verification, and temporary file cleanup. No strategy backtest executed."
+}
