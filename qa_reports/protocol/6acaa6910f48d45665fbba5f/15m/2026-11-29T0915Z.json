@@ -1,10 +1,1683 @@
 {
-  "protocol_qa_version": 2,
-  "status": "pending",
-  "protocol_status": "pending",
-  "reason": "protocol_inputs_changed",
+  "status": "passed",
   "run_id": "trial15_20261122T0745Z",
   "window_id": "2026-11-29T09:15Z",
+  "warmup_windows": 0,
+  "replay_sample_seconds": 0,
+  "warmup_inputs": [],
+  "target_inputs": [
+    {
+      "exchange": "binance_futures",
+      "manifest_sha256": "712ba8093409edacc225306c750ab422a786e1e27927f0bc2e99d9f69a6d5673",
+      "data_sha256": "6f7e82e58684118226c619b968c39e685bc563d601aced0ad237ec6981d914e2"
+    },
+    {
+      "exchange": "bitget_v3",
+      "manifest_sha256": "428d6ce2f278dbde7abfbbb41160ef14c4c15107a09a57723b390965ac37a6cb",
+      "data_sha256": "999ba284d9368454c8fd32e6994499fc973aa433842ac95f5b4cc3424ccdb1ac"
+    },
+    {
+      "exchange": "bybit_linear",
+      "manifest_sha256": "3f10f629c86991249eec3b8f5de9fc7a72b55826c913671793186625660342b0",
+      "data_sha256": "fc7ed55c1491dca11235bf63894d0af6b9569aa5a459f8931982b0a7e2b2f795"
+    },
+    {
+      "exchange": "gate_futures",
+      "manifest_sha256": "e6d80a503c9671fdcd07d6e82cbdb470286372ce12e1f9535ac57c8c00c9baa2",
+      "data_sha256": "d956d22968959eb432453bd4ee878173b4f8f321ed1ad5ee106623229f1d1f30"
+    }
+  ],
+  "boundary_checkpoint_markets": 24,
+  "boundary_book_anchored_markets": 24,
+  "connection_overlap_trades": [],
+  "replay_trade_rows": [
+    {
+      "exchange": "gate_futures",
+      "trade_rows": 0,
+      "dedup_trades_dropped": 0
+    },
+    {
+      "exchange": "bybit_linear",
+      "trade_rows": 0,
+      "dedup_trades_dropped": 0
+    },
+    {
+      "exchange": "bitget_v3",
+      "trade_rows": 0,
+      "dedup_trades_dropped": 0
+    }
+  ],
+  "observed_snapshot_markets": [
+    {
+      "exchange": "bitget_v3",
+      "symbol": "BTCUSDT",
+      "phase": "target",
+      "connection": "A",
+      "epoch": 76
+    },
+    {
+      "exchange": "bitget_v3",
+      "symbol": "DOGEUSDT",
+      "phase": "target",
+      "connection": "A",
+      "epoch": 76
+    },
+    {
+      "exchange": "bitget_v3",
+      "symbol": "ETHUSDT",
+      "phase": "target",
+      "connection": "A",
+      "epoch": 76
+    },
+    {
+      "exchange": "bitget_v3",
+      "symbol": "SOLUSDT",
+      "phase": "target",
+      "connection": "A",
+      "epoch": 76
+    },
+    {
+      "exchange": "bitget_v3",
+      "symbol": "SUIUSDT",
+      "phase": "target",
+      "connection": "A",
+      "epoch": 76
+    },
+    {
+      "exchange": "bitget_v3",
+      "symbol": "XRPUSDT",
+      "phase": "target",
+      "connection": "A",
+      "epoch": 76
+    }
+  ],
+  "missing_anchor_sources": [],
+  "unanchored_lookback_markets": [],
+  "boundary_events": [],
+  "archive_file_checks": [
+    {
+      "exchange": "binance_futures",
+      "qa_status": "passed",
+      "problem_count": 0
+    },
+    {
+      "exchange": "bitget_v3",
+      "qa_status": "passed",
+      "problem_count": 0
+    },
+    {
+      "exchange": "bybit_linear",
+      "qa_status": "passed",
+      "problem_count": 0
+    },
+    {
+      "exchange": "gate_futures",
+      "qa_status": "passed",
+      "problem_count": 0
+    }
+  ],
+  "depth_frames_by_mode": [
+    {
+      "exchange": "binance_futures",
+      "mode": "delta",
+      "count": 49356
+    },
+    {
+      "exchange": "bitget_v3",
+      "mode": "snapshot",
+      "count": 166863
+    },
+    {
+      "exchange": "bybit_linear",
+      "mode": "delta",
+      "count": 183294
+    },
+    {
+      "exchange": "gate_futures",
+      "mode": "delta",
+      "count": 144750
+    }
+  ],
+  "protocol": {
+    "frames": [
+      {
+        "exchange": "binance_futures",
+        "symbol": "BTCUSDT",
+        "count": 8823
+      },
+      {
+        "exchange": "binance_futures",
+        "symbol": "DOGEUSDT",
+        "count": 7618
+      },
+      {
+        "exchange": "binance_futures",
+        "symbol": "ETHUSDT",
+        "count": 8805
+      },
+      {
+        "exchange": "binance_futures",
+        "symbol": "SOLUSDT",
+        "count": 8476
+      },
+      {
+        "exchange": "binance_futures",
+        "symbol": "SUIUSDT",
+        "count": 7128
+      },
+      {
+        "exchange": "binance_futures",
+        "symbol": "XRPUSDT",
+        "count": 8506
+      },
+      {
+        "exchange": "bitget_v3",
+        "symbol": "BTCUSDT",
+        "count": 40622
+      },
+      {
+        "exchange": "bitget_v3",
+        "symbol": "DOGEUSDT",
+        "count": 17283
+      },
+      {
+        "exchange": "bitget_v3",
+        "symbol": "ETHUSDT",
+        "count": 40059
+      },
+      {
+        "exchange": "bitget_v3",
+        "symbol": "SOLUSDT",
+        "count": 29692
+      },
+      {
+        "exchange": "bitget_v3",
+        "symbol": "SUIUSDT",
+        "count": 15445
+      },
+      {
+        "exchange": "bitget_v3",
+        "symbol": "XRPUSDT",
+        "count": 23762
+      },
+      {
+        "exchange": "bybit_linear",
+        "symbol": "BTCUSDT",
+        "count": 36260
+      },
+      {
+        "exchange": "bybit_linear",
+        "symbol": "DOGEUSDT",
+        "count": 23895
+      },
+      {
+        "exchange": "bybit_linear",
+        "symbol": "ETHUSDT",
+        "count": 40538
+      },
+      {
+        "exchange": "bybit_linear",
+        "symbol": "SOLUSDT",
+        "count": 25596
+      },
+      {
+        "exchange": "bybit_linear",
+        "symbol": "SUIUSDT",
+        "count": 24655
+      },
+      {
+        "exchange": "bybit_linear",
+        "symbol": "XRPUSDT",
+        "count": 32350
+      },
+      {
+        "exchange": "gate_futures",
+        "symbol": "BTCUSDT",
+        "count": 45417
+      },
+      {
+        "exchange": "gate_futures",
+        "symbol": "DOGEUSDT",
+        "count": 11599
+      },
+      {
+        "exchange": "gate_futures",
+        "symbol": "ETHUSDT",
+        "count": 34938
+      },
+      {
+        "exchange": "gate_futures",
+        "symbol": "SOLUSDT",
+        "count": 20329
+      },
+      {
+        "exchange": "gate_futures",
+        "symbol": "SUIUSDT",
+        "count": 11594
+      },
+      {
+        "exchange": "gate_futures",
+        "symbol": "XRPUSDT",
+        "count": 20873
+      }
+    ],
+    "issues": []
+  },
+  "proven_protocol_issues": [],
+  "protocol_status": "passed",
+  "market_availability": [
+    {
+      "exchange": "binance_futures",
+      "symbol": "BTCUSDT",
+      "channel": "aggTrade",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "binance_futures",
+      "symbol": "BTCUSDT",
+      "channel": "bookTicker",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "binance_futures",
+      "symbol": "BTCUSDT",
+      "channel": "depth@100ms",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "verified_depth_sequence"
+        }
+      ]
+    },
+    {
+      "exchange": "binance_futures",
+      "symbol": "DOGEUSDT",
+      "channel": "aggTrade",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "binance_futures",
+      "symbol": "DOGEUSDT",
+      "channel": "bookTicker",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "binance_futures",
+      "symbol": "DOGEUSDT",
+      "channel": "depth@100ms",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "verified_depth_sequence"
+        }
+      ]
+    },
+    {
+      "exchange": "binance_futures",
+      "symbol": "ETHUSDT",
+      "channel": "aggTrade",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "binance_futures",
+      "symbol": "ETHUSDT",
+      "channel": "bookTicker",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "binance_futures",
+      "symbol": "ETHUSDT",
+      "channel": "depth@100ms",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "verified_depth_sequence"
+        }
+      ]
+    },
+    {
+      "exchange": "binance_futures",
+      "symbol": "SOLUSDT",
+      "channel": "aggTrade",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "binance_futures",
+      "symbol": "SOLUSDT",
+      "channel": "bookTicker",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "binance_futures",
+      "symbol": "SOLUSDT",
+      "channel": "depth@100ms",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "verified_depth_sequence"
+        }
+      ]
+    },
+    {
+      "exchange": "binance_futures",
+      "symbol": "SUIUSDT",
+      "channel": "aggTrade",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "binance_futures",
+      "symbol": "SUIUSDT",
+      "channel": "bookTicker",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "binance_futures",
+      "symbol": "SUIUSDT",
+      "channel": "depth@100ms",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "verified_depth_sequence"
+        }
+      ]
+    },
+    {
+      "exchange": "binance_futures",
+      "symbol": "XRPUSDT",
+      "channel": "aggTrade",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "binance_futures",
+      "symbol": "XRPUSDT",
+      "channel": "bookTicker",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "binance_futures",
+      "symbol": "XRPUSDT",
+      "channel": "depth@100ms",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "verified_depth_sequence"
+        }
+      ]
+    },
+    {
+      "exchange": "bitget_v3",
+      "symbol": "BTCUSDT",
+      "channel": "books1",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "bitget_v3",
+      "symbol": "BTCUSDT",
+      "channel": "books50",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795943700007464184,
+          "status": "unverified",
+          "reason": "initial_state_unverified"
+        },
+        {
+          "start_wall_ns": 1795943700007464184,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "verified_depth_sequence"
+        }
+      ]
+    },
+    {
+      "exchange": "bitget_v3",
+      "symbol": "BTCUSDT",
+      "channel": "publicTrade",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "bitget_v3",
+      "symbol": "DOGEUSDT",
+      "channel": "books1",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "bitget_v3",
+      "symbol": "DOGEUSDT",
+      "channel": "books50",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795943700001412736,
+          "status": "unverified",
+          "reason": "initial_state_unverified"
+        },
+        {
+          "start_wall_ns": 1795943700001412736,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "verified_depth_sequence"
+        }
+      ]
+    },
+    {
+      "exchange": "bitget_v3",
+      "symbol": "DOGEUSDT",
+      "channel": "publicTrade",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "bitget_v3",
+      "symbol": "ETHUSDT",
+      "channel": "books1",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "bitget_v3",
+      "symbol": "ETHUSDT",
+      "channel": "books50",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795943700007467275,
+          "status": "unverified",
+          "reason": "initial_state_unverified"
+        },
+        {
+          "start_wall_ns": 1795943700007467275,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "verified_depth_sequence"
+        }
+      ]
+    },
+    {
+      "exchange": "bitget_v3",
+      "symbol": "ETHUSDT",
+      "channel": "publicTrade",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "bitget_v3",
+      "symbol": "SOLUSDT",
+      "channel": "books1",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "bitget_v3",
+      "symbol": "SOLUSDT",
+      "channel": "books50",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795943700009710082,
+          "status": "unverified",
+          "reason": "initial_state_unverified"
+        },
+        {
+          "start_wall_ns": 1795943700009710082,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "verified_depth_sequence"
+        }
+      ]
+    },
+    {
+      "exchange": "bitget_v3",
+      "symbol": "SOLUSDT",
+      "channel": "publicTrade",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "bitget_v3",
+      "symbol": "SUIUSDT",
+      "channel": "books1",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "bitget_v3",
+      "symbol": "SUIUSDT",
+      "channel": "books50",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795943700033848109,
+          "status": "unverified",
+          "reason": "initial_state_unverified"
+        },
+        {
+          "start_wall_ns": 1795943700033848109,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "verified_depth_sequence"
+        }
+      ]
+    },
+    {
+      "exchange": "bitget_v3",
+      "symbol": "SUIUSDT",
+      "channel": "publicTrade",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "bitget_v3",
+      "symbol": "XRPUSDT",
+      "channel": "books1",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "bitget_v3",
+      "symbol": "XRPUSDT",
+      "channel": "books50",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795943700014351595,
+          "status": "unverified",
+          "reason": "initial_state_unverified"
+        },
+        {
+          "start_wall_ns": 1795943700014351595,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "verified_depth_sequence"
+        }
+      ]
+    },
+    {
+      "exchange": "bitget_v3",
+      "symbol": "XRPUSDT",
+      "channel": "publicTrade",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "bybit_linear",
+      "symbol": "BTCUSDT",
+      "channel": "orderbook.1",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "bybit_linear",
+      "symbol": "BTCUSDT",
+      "channel": "orderbook.50",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "verified_depth_sequence"
+        }
+      ]
+    },
+    {
+      "exchange": "bybit_linear",
+      "symbol": "BTCUSDT",
+      "channel": "publicTrade",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "bybit_linear",
+      "symbol": "DOGEUSDT",
+      "channel": "orderbook.1",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "bybit_linear",
+      "symbol": "DOGEUSDT",
+      "channel": "orderbook.50",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "verified_depth_sequence"
+        }
+      ]
+    },
+    {
+      "exchange": "bybit_linear",
+      "symbol": "DOGEUSDT",
+      "channel": "publicTrade",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "bybit_linear",
+      "symbol": "ETHUSDT",
+      "channel": "orderbook.1",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "bybit_linear",
+      "symbol": "ETHUSDT",
+      "channel": "orderbook.50",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "verified_depth_sequence"
+        }
+      ]
+    },
+    {
+      "exchange": "bybit_linear",
+      "symbol": "ETHUSDT",
+      "channel": "publicTrade",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "bybit_linear",
+      "symbol": "SOLUSDT",
+      "channel": "orderbook.1",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "bybit_linear",
+      "symbol": "SOLUSDT",
+      "channel": "orderbook.50",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "verified_depth_sequence"
+        }
+      ]
+    },
+    {
+      "exchange": "bybit_linear",
+      "symbol": "SOLUSDT",
+      "channel": "publicTrade",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "bybit_linear",
+      "symbol": "SUIUSDT",
+      "channel": "orderbook.1",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "bybit_linear",
+      "symbol": "SUIUSDT",
+      "channel": "orderbook.50",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "verified_depth_sequence"
+        }
+      ]
+    },
+    {
+      "exchange": "bybit_linear",
+      "symbol": "SUIUSDT",
+      "channel": "publicTrade",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "bybit_linear",
+      "symbol": "XRPUSDT",
+      "channel": "orderbook.1",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "bybit_linear",
+      "symbol": "XRPUSDT",
+      "channel": "orderbook.50",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "verified_depth_sequence"
+        }
+      ]
+    },
+    {
+      "exchange": "bybit_linear",
+      "symbol": "XRPUSDT",
+      "channel": "publicTrade",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "gate_futures",
+      "symbol": "BTCUSDT",
+      "channel": "futures.book_ticker",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "gate_futures",
+      "symbol": "BTCUSDT",
+      "channel": "futures.obu",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "verified_depth_sequence"
+        }
+      ]
+    },
+    {
+      "exchange": "gate_futures",
+      "symbol": "BTCUSDT",
+      "channel": "futures.trades",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "gate_futures",
+      "symbol": "DOGEUSDT",
+      "channel": "futures.book_ticker",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "gate_futures",
+      "symbol": "DOGEUSDT",
+      "channel": "futures.obu",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "verified_depth_sequence"
+        }
+      ]
+    },
+    {
+      "exchange": "gate_futures",
+      "symbol": "DOGEUSDT",
+      "channel": "futures.trades",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "gate_futures",
+      "symbol": "ETHUSDT",
+      "channel": "futures.book_ticker",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "gate_futures",
+      "symbol": "ETHUSDT",
+      "channel": "futures.obu",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "verified_depth_sequence"
+        }
+      ]
+    },
+    {
+      "exchange": "gate_futures",
+      "symbol": "ETHUSDT",
+      "channel": "futures.trades",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "gate_futures",
+      "symbol": "SOLUSDT",
+      "channel": "futures.book_ticker",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "gate_futures",
+      "symbol": "SOLUSDT",
+      "channel": "futures.obu",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "verified_depth_sequence"
+        }
+      ]
+    },
+    {
+      "exchange": "gate_futures",
+      "symbol": "SOLUSDT",
+      "channel": "futures.trades",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "gate_futures",
+      "symbol": "SUIUSDT",
+      "channel": "futures.book_ticker",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "gate_futures",
+      "symbol": "SUIUSDT",
+      "channel": "futures.obu",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "verified_depth_sequence"
+        }
+      ]
+    },
+    {
+      "exchange": "gate_futures",
+      "symbol": "SUIUSDT",
+      "channel": "futures.trades",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "gate_futures",
+      "symbol": "XRPUSDT",
+      "channel": "futures.book_ticker",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    },
+    {
+      "exchange": "gate_futures",
+      "symbol": "XRPUSDT",
+      "channel": "futures.obu",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "verified_depth_sequence"
+        }
+      ]
+    },
+    {
+      "exchange": "gate_futures",
+      "symbol": "XRPUSDT",
+      "channel": "futures.trades",
+      "intervals": [
+        {
+          "start_wall_ns": 1795943700000000000,
+          "end_wall_ns": 1795944600000000000,
+          "status": "verified_usable",
+          "reason": "observed_stream"
+        }
+      ]
+    }
+  ],
+  "end_sequence_checkpoint": [
+    {
+      "exchange": "binance_futures",
+      "symbol": "BTCUSDT",
+      "connection": [
+        "trial15_20261122T0745Z_1795333473410706867",
+        "B",
+        11
+      ],
+      "seq": 12272925981581,
+      "awaiting_delta": false,
+      "last_wall_ns": 1795944599951851375,
+      "book_anchored": true,
+      "book_sha256": "db06272ef7db7f42f3b0534093eafb992e1ff649554db4b1a0c5b5c36fbccc28",
+      "last_exchange_ns": 1795944599950000000,
+      "bid_levels": 15810,
+      "ask_levels": 14687
+    },
+    {
+      "exchange": "binance_futures",
+      "symbol": "DOGEUSDT",
+      "connection": [
+        "trial15_20261122T0745Z_1795333473410706867",
+        "B",
+        11
+      ],
+      "seq": 12272925979042,
+      "awaiting_delta": false,
+      "last_wall_ns": 1795944599947813513,
+      "book_anchored": true,
+      "book_sha256": "3a9bb88767f808450e9861f83fe773318a8190a39c3c3507e85b3357606aa17c",
+      "last_exchange_ns": 1795944599906000000,
+      "bid_levels": 1184,
+      "ask_levels": 1364
+    },
+    {
+      "exchange": "binance_futures",
+      "symbol": "ETHUSDT",
+      "connection": [
+        "trial15_20261122T0745Z_1795333473410706867",
+        "B",
+        11
+      ],
+      "seq": 12272925979034,
+      "awaiting_delta": false,
+      "last_wall_ns": 1795944599908897947,
+      "book_anchored": true,
+      "book_sha256": "5b641ca000264d166459ececd87b058978638fb22a4778f65a8a3f9b6e39cab3",
+      "last_exchange_ns": 1795944599906000000,
+      "bid_levels": 10591,
+      "ask_levels": 12874
+    },
+    {
+      "exchange": "binance_futures",
+      "symbol": "SOLUSDT",
+      "connection": [
+        "trial15_20261122T0745Z_1795333473410706867",
+        "B",
+        11
+      ],
+      "seq": 12272925981303,
+      "awaiting_delta": false,
+      "last_wall_ns": 1795944599948860276,
+      "book_anchored": true,
+      "book_sha256": "dd0dec246fadd6f560eed87f78af5fe005a097c85138b00d5e5eab0b1e42bb9a",
+      "last_exchange_ns": 1795944599945000000,
+      "bid_levels": 2670,
+      "ask_levels": 2714
+    },
+    {
+      "exchange": "binance_futures",
+      "symbol": "SUIUSDT",
+      "connection": [
+        "trial15_20261122T0745Z_1795333473410706867",
+        "B",
+        11
+      ],
+      "seq": 12272925979462,
+      "awaiting_delta": false,
+      "last_wall_ns": 1795944599936040448,
+      "book_anchored": true,
+      "book_sha256": "34b7a1661e47d3d724efa258455de00f5a241c01ee8c700de7ee1e2e6570de62",
+      "last_exchange_ns": 1795944599914000000,
+      "bid_levels": 1065,
+      "ask_levels": 1410
+    },
+    {
+      "exchange": "binance_futures",
+      "symbol": "XRPUSDT",
+      "connection": [
+        "trial15_20261122T0745Z_1795333473410706867",
+        "B",
+        11
+      ],
+      "seq": 12272925983017,
+      "awaiting_delta": false,
+      "last_wall_ns": 1795944599970670482,
+      "book_anchored": true,
+      "book_sha256": "e71840f100657b68b829f68cca81da0d260c5cf2b9b1ceda9a604b270a9ff674",
+      "last_exchange_ns": 1795944599969000000,
+      "bid_levels": 1819,
+      "ask_levels": 1833
+    },
+    {
+      "exchange": "bitget_v3",
+      "symbol": "BTCUSDT",
+      "connection": [
+        "trial15_20261122T0745Z_1795333473410706867",
+        "A",
+        76
+      ],
+      "seq": 1327583661408,
+      "awaiting_delta": true,
+      "last_wall_ns": 1795944599986585610,
+      "book_anchored": true,
+      "book_sha256": "74b5761060571f50f6e16b4bd6e56d3e71308e3ab82620cc6af484980a4726b8",
+      "last_exchange_ns": 1795944599981000000,
+      "bid_levels": 50,
+      "ask_levels": 50
+    },
+    {
+      "exchange": "bitget_v3",
+      "symbol": "DOGEUSDT",
+      "connection": [
+        "trial15_20261122T0745Z_1795333473410706867",
+        "A",
+        76
+      ],
+      "seq": 535638228647,
+      "awaiting_delta": true,
+      "last_wall_ns": 1795944599989991900,
+      "book_anchored": true,
+      "book_sha256": "b66453da10dcd5c9ebf4512e45558a1df43ecbbce26ce7f80d79e691c04284da",
+      "last_exchange_ns": 1795944599985000000,
+      "bid_levels": 50,
+      "ask_levels": 50
+    },
+    {
+      "exchange": "bitget_v3",
+      "symbol": "ETHUSDT",
+      "connection": [
+        "trial15_20261122T0745Z_1795333473410706867",
+        "A",
+        76
+      ],
+      "seq": 1086657006555,
+      "awaiting_delta": true,
+      "last_wall_ns": 1795944599986376193,
+      "book_anchored": true,
+      "book_sha256": "e1bd3574cdf5e5ca663127f263604016af9d55c10a9850eb142d7e96a48295c3",
+      "last_exchange_ns": 1795944599981000000,
+      "bid_levels": 50,
+      "ask_levels": 50
+    },
+    {
+      "exchange": "bitget_v3",
+      "symbol": "SOLUSDT",
+      "connection": [
+        "trial15_20261122T0745Z_1795333473410706867",
+        "A",
+        76
+      ],
+      "seq": 227656003404,
+      "awaiting_delta": true,
+      "last_wall_ns": 1795944599986372348,
+      "book_anchored": true,
+      "book_sha256": "fedafa77754b45acc0e65c647ea2e46cde09a02a195db09039cc688b9256b6d1",
+      "last_exchange_ns": 1795944599980000000,
+      "bid_levels": 50,
+      "ask_levels": 50
+    },
+    {
+      "exchange": "bitget_v3",
+      "symbol": "SUIUSDT",
+      "connection": [
+        "trial15_20261122T0745Z_1795333473410706867",
+        "A",
+        76
+      ],
+      "seq": 535638228572,
+      "awaiting_delta": true,
+      "last_wall_ns": 1795944599986584094,
+      "book_anchored": true,
+      "book_sha256": "9adc06f5473501d7a9aa10ade6ce4b206d6c257660b6af5e404d62ffc35b119e",
+      "last_exchange_ns": 1795944599979000000,
+      "bid_levels": 50,
+      "ask_levels": 50
+    },
+    {
+      "exchange": "bitget_v3",
+      "symbol": "XRPUSDT",
+      "connection": [
+        "trial15_20261122T0745Z_1795333473410706867",
+        "A",
+        76
+      ],
+      "seq": 227656003406,
+      "awaiting_delta": true,
+      "last_wall_ns": 1795944599986374283,
+      "book_anchored": true,
+      "book_sha256": "dd2ef89980ed8fc5240c08c7aaecc83c0c58f6f7fcdbb1d0ad7efca9770ae086",
+      "last_exchange_ns": 1795944599980000000,
+      "bid_levels": 50,
+      "ask_levels": 50
+    },
+    {
+      "exchange": "bybit_linear",
+      "symbol": "BTCUSDT",
+      "connection": [
+        "trial15_20261122T0745Z_1795333473410706867",
+        "B",
+        11
+      ],
+      "seq": 34284886,
+      "awaiting_delta": false,
+      "last_wall_ns": 1795944599998284524,
+      "book_anchored": true,
+      "book_sha256": "237ccc81c41f52b21ae5075189d36e8243cabdc9af4cc9b79339670f46967fac",
+      "last_exchange_ns": 1795944599992000000,
+      "bid_levels": 50,
+      "ask_levels": 50
+    },
+    {
+      "exchange": "bybit_linear",
+      "symbol": "DOGEUSDT",
+      "connection": [
+        "trial15_20261122T0745Z_1795333473410706867",
+        "B",
+        11
+      ],
+      "seq": 24654895,
+      "awaiting_delta": false,
+      "last_wall_ns": 1795944599988588742,
+      "book_anchored": true,
+      "book_sha256": "b4010072dad896f74eea57e5a66ca5db02249a5193ff47fb9eb8e4042d0f6cbf",
+      "last_exchange_ns": 1795944599964000000,
+      "bid_levels": 50,
+      "ask_levels": 50
+    },
+    {
+      "exchange": "bybit_linear",
+      "symbol": "ETHUSDT",
+      "connection": [
+        "trial15_20261122T0745Z_1795333473410706867",
+        "B",
+        11
+      ],
+      "seq": 37116536,
+      "awaiting_delta": false,
+      "last_wall_ns": 1795944599998282339,
+      "book_anchored": true,
+      "book_sha256": "9f1ab2e9c94d75c6061bf9e4c10311a76d9c417318b1ea11f9539c174a8ecd93",
+      "last_exchange_ns": 1795944599986000000,
+      "bid_levels": 50,
+      "ask_levels": 50
+    },
+    {
+      "exchange": "bybit_linear",
+      "symbol": "SOLUSDT",
+      "connection": [
+        "trial15_20261122T0745Z_1795333473410706867",
+        "B",
+        11
+      ],
+      "seq": 29197967,
+      "awaiting_delta": false,
+      "last_wall_ns": 1795944599993583781,
+      "book_anchored": true,
+      "book_sha256": "a6aab31cccd7290742efb0c7aef8b8f01994fb11f97c44ad95fdb7c060574be0",
+      "last_exchange_ns": 1795944599970000000,
+      "bid_levels": 50,
+      "ask_levels": 50
+    },
+    {
+      "exchange": "bybit_linear",
+      "symbol": "SUIUSDT",
+      "connection": [
+        "trial15_20261122T0745Z_1795333473410706867",
+        "B",
+        11
+      ],
+      "seq": 22822412,
+      "awaiting_delta": false,
+      "last_wall_ns": 1795944599996956050,
+      "book_anchored": true,
+      "book_sha256": "05b9d2057b28dc4e3f7d86d74e77e2b01dc59f437d0cc22ea69320cf2e84e2ff",
+      "last_exchange_ns": 1795944599979000000,
+      "bid_levels": 50,
+      "ask_levels": 50
+    },
+    {
+      "exchange": "bybit_linear",
+      "symbol": "XRPUSDT",
+      "connection": [
+        "trial15_20261122T0745Z_1795333473410706867",
+        "B",
+        11
+      ],
+      "seq": 33421915,
+      "awaiting_delta": false,
+      "last_wall_ns": 1795944599993582243,
+      "book_anchored": true,
+      "book_sha256": "a68b63562c22fec67c30e04253573e131caa4bc69b4fc6961f457f21aed7826f",
+      "last_exchange_ns": 1795944599978000000,
+      "bid_levels": 50,
+      "ask_levels": 50
+    },
+    {
+      "exchange": "gate_futures",
+      "symbol": "BTCUSDT",
+      "connection": [
+        "trial15_20261122T0745Z_1795333473410706867",
+        "B",
+        12
+      ],
+      "seq": 135472872319,
+      "awaiting_delta": false,
+      "last_wall_ns": 1795944599991460610,
+      "book_anchored": true,
+      "book_sha256": "39d52c3328a010774e3f0a1402bb0d1a4743a4ce739ce50dfda74b9c479f422a",
+      "last_exchange_ns": 1795944599988000000,
+      "bid_levels": 50,
+      "ask_levels": 50
+    },
+    {
+      "exchange": "gate_futures",
+      "symbol": "DOGEUSDT",
+      "connection": [
+        "trial15_20261122T0745Z_1795333473410706867",
+        "B",
+        12
+      ],
+      "seq": 40087150873,
+      "awaiting_delta": false,
+      "last_wall_ns": 1795944599988331884,
+      "book_anchored": true,
+      "book_sha256": "e17a699038a532be95a734d159261dfdadfb5a53efa16c47ad3d6a79083712f6",
+      "last_exchange_ns": 1795944599985000000,
+      "bid_levels": 50,
+      "ask_levels": 50
+    },
+    {
+      "exchange": "gate_futures",
+      "symbol": "ETHUSDT",
+      "connection": [
+        "trial15_20261122T0745Z_1795333473410706867",
+        "B",
+        12
+      ],
+      "seq": 117228254633,
+      "awaiting_delta": false,
+      "last_wall_ns": 1795944599984135938,
+      "book_anchored": true,
+      "book_sha256": "8f96620ba8d449985e5247c3938ddef41510967ad24f8d5ffae32843888be350",
+      "last_exchange_ns": 1795944599981000000,
+      "bid_levels": 50,
+      "ask_levels": 50
+    },
+    {
+      "exchange": "gate_futures",
+      "symbol": "SOLUSDT",
+      "connection": [
+        "trial15_20261122T0745Z_1795333473410706867",
+        "B",
+        12
+      ],
+      "seq": 44982728568,
+      "awaiting_delta": false,
+      "last_wall_ns": 1795944599968457055,
+      "book_anchored": true,
+      "book_sha256": "e73b1988d4421198579cd22b9beeeddc3fab8cc3a05e9c0f62314530ace58de8",
+      "last_exchange_ns": 1795944599964000000,
+      "bid_levels": 50,
+      "ask_levels": 50
+    },
+    {
+      "exchange": "gate_futures",
+      "symbol": "SUIUSDT",
+      "connection": [
+        "trial15_20261122T0745Z_1795333473410706867",
+        "B",
+        12
+      ],
+      "seq": 15719101983,
+      "awaiting_delta": false,
+      "last_wall_ns": 1795944599957382637,
+      "book_anchored": true,
+      "book_sha256": "30465ada0952c5a895f5705e04c8b505021d7d89eca98d18c3bab166ed3cf408",
+      "last_exchange_ns": 1795944599953000000,
+      "bid_levels": 50,
+      "ask_levels": 50
+    },
+    {
+      "exchange": "gate_futures",
+      "symbol": "XRPUSDT",
+      "connection": [
+        "trial15_20261122T0745Z_1795333473410706867",
+        "B",
+        12
+      ],
+      "seq": 28937364860,
+      "awaiting_delta": false,
+      "last_wall_ns": 1795944599974918631,
+      "book_anchored": true,
+      "book_sha256": "c50fc3d8f815ee125564fba7093f719b45a2ece652b8ed5561f36ab52cbef604",
+      "last_exchange_ns": 1795944599972000000,
+      "bid_levels": 50,
+      "ask_levels": 50
+    }
+  ],
+  "replay": {},
+  "protocol_qa_version": 2,
+  "checker": "2e97490cf62fa80029a19c5eb0e38fc0e14f9d56/9e9dfb0f32482e3d0cc93fb66a05ff08963aed0f9d3d06ba889554f3bd1f9274",
   "archive_revision": "sha256:d14504d7804f8b12030a4c838f56d4c35dd4707acbb35f695f620d02dfa858d3",
-  "checker": "2e97490cf62fa80029a19c5eb0e38fc0e14f9d56/9e9dfb0f32482e3d0cc93fb66a05ff08963aed0f9d3d06ba889554f3bd1f9274"
+  "previous_inputs": [
+    {
+      "exchange": "binance_futures",
+      "manifest_sha256": "7da5b1212657df63c27ef17ef04434334eb2b71b7cd2b31aa3326719f96f0eb7",
+      "data_sha256": "eaa039a40ee988c346e424d31feb56f6b52fee1bdf0ee12207832df0dda3d10c"
+    },
+    {
+      "exchange": "bitget_v3",
+      "manifest_sha256": "acd5a8b65cde95c3881dc53857c2a687c9ba9bf56746263c82b0bdd35d27e3e8",
+      "data_sha256": "3bc411034c0248487bb27db62c52f586f204c3840591c35b210e523d451e12b1"
+    },
+    {
+      "exchange": "bybit_linear",
+      "manifest_sha256": "97162a9fa87db95b54ef748ca8a4c56aaee8a19765298991650e7caf7f2317b0",
+      "data_sha256": "adfd2f3e31d156c3c7308ef7894fbe69aaa4e93109ef7e154b50afb989c9bd02"
+    },
+    {
+      "exchange": "gate_futures",
+      "manifest_sha256": "9265f2e79631835387b707cdca539f1d7f66340937828201214085750d5ef071",
+      "data_sha256": "6de45a1aa7ea51e06215a8daf241bccfc65959adf68677893551aeea32a7d620"
+    }
+  ],
+  "anchor_lookback_windows": 0,
+  "anchor_lookback_inputs": [],
+  "source_restrictions": {},
+  "input_checkpoint_digest": "a3998c1d18d14ac039113139586c72f01b42edd1aeea5df8d453c9597b06edcf",
+  "completed_at_utc": "2026-11-30T04:03:23Z"
 }
