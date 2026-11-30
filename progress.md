@@ -25,13 +25,16 @@
     - 限速小文件上传与远端校验：使用 `--transfers 1 --checkers 2 --tpslimit 2 --bwlimit 10M` 上传 `112 bytes` 探针文件（`4.73s`），远端 `remote_size = 112`，`local_md5 == remote_md5 == 3009759b26b7f17492ffeb8e6e264467`。
     - 下载与完整性校验：回读至新本地路径（`3.16s`），`downloaded_sha256 == local_sha256 == 945d11f79fa39956b4868cea70b819b8520597eec9db948dc90a2872812ef0f0`，`content_exact_match = true`。
     - 远端探针清理：`remote_cleanup.ok = true`（`rclone_rc = 0`）。
-- **Kaggle v17 逐日 NPZ 转换、限速上传、校验、清理及复用验证（运行中，移交云端接管）**：
+- **Kaggle v17 逐日 NPZ 转换、限速上传、校验、清理及复用验证（已由云端接管并验收通过）**：
   - Notebook：`asgx1224/tokyo-l2-glft` **v17**；任务：`kaggle/tasks/convert_and_cache.py`（仅处理 `configs/tokyo_l2_20261123_gate_btc.json`，即 `2026-11-23` Binance BTC + Gate BTC，附带 `--verify-reuse-after-upload --transfers 1 --checkers 2 --tpslimit 2 --bwlimit 10M`，**不运行策略回测**）。
   - 代码提交：`339d43b901fffced58a19a82c63f7ca917842dff`；`collector_sha`：`78f7a69ac070cdb1d823e93a871b0801c4a1e3b7`；`bundle_sha256`：`b6fb61fb2de9b2d7c84da6dca2e40152da905f1e89a6d5b2bd100a553ec101f1`（131 files）；QA 快照：`origin/tokyo-l2-qa-state @ 7f76f1dfcb51a521743cd1a0d1e3c29e90c6b5a7`（`missing_protocol_windows = 0`）。
-  - 挂载 Dataset：`asgx1224/tokyo-l2-gdrive-cred`、`asgx1224/tokyo-l2-gdrive-cache-cred`。
-  - 交接时状态：截至 `2026-11-30T15:48:20Z` 为 `KernelWorkerStatus.RUNNING`（未中断，持续在 Kaggle 云端运行）。
-- **后续云端（Gemini）接管步骤**：
-  1. 轮询状态（勿覆盖或重推）：`kaggle kernels status asgx1224/tokyo-l2-glft`
-  2. 待状态为 `COMPLETE`（或异常终止）后取回产物：`kaggle kernels output asgx1224/tokyo-l2-glft -p /tmp/v17_out`
-  3. 核验 `job_status.json`（`returncode == 0`）及 `convert_and_cache_report.json` 关键字段：`backtest_executed == false`、`summary.converted_and_uploaded == 1`、`summary.reuse_verifications_passed == 1`、`items[0].remote_upload.verified == true`、`items[0].remote_upload.manifest_roundtrip_sha256_verified == true`、`items[0].local_temp_cleaned == true`、`items[0].reuse_verification.ok == true`（`cache_reason == "remote_cache_hit_verified"`、`raw_download_elapsed_s == 0.0`、`convert_elapsed_s == 0.0`、`reuse_temp_cleaned == true`）。
-  4. 如 v17 成功，将脱敏后的安全汇总 JSON 归档至 `reports/` 并更新本 `progress.md` 记录实际耗时、字节数、远端路径与校验结果；严禁提交凭据、Token、完整 `rclone.conf`、原始行情或大型 `.npz` 文件，且未经明确指令不运行策略回测。
+  - 云端只读接管拉取：[Actions #46455976435](https://github.com/Huhabubu/mm/actions/runs/46455976435)；安全汇总已归档至 [reports/convert_and_cache_v17_20261123_gate_btc.json](reports/convert_and_cache_v17_20261123_gate_btc.json)。
+  - **实测结果**（完成于 `2026-11-30T16:35:01Z`，`returncode = 0`，总耗时 `4423.2s`）：
+    - `backtest_executed = false`、`readonly_raw_config_modified = false`、`all_items_complete = true`、`converted_and_uploaded = 1`、`reuse_verifications_passed = 1`、`failed_items = 0`。
+    - 原始下载 `192` 分区 / `9.112 GiB` 耗时 `404.3s`，流式转换耗时 `3540.7s`，`stream_status = ok`，峰值内存 `13676.5 MB`（流式阶段 `763.2 MB`，`finalize` 阶段峰值 `13.36 GiB`）。
+    - 限速上传至 `npz_cache/2026-11-23/gate_futures/BTC/e756e240b9dd47835bf99879`（v1 双所耦合架构，6 文件共 `956,089,655 bytes` / `911.80 MiB`），上传耗时 `132.4s`，远端 MD5/大小与 manifest 回读 SHA-256 校验耗时 `10.07s`（`verified = true`、`manifest_roundtrip_sha256_verified = true`、`local_temp_cleaned = true`）。
+    - 复用回读验证：`reuse_verification.ok = true`、`cache_reason = remote_cache_hit_verified`、`raw_download_elapsed_s = 0.0`、`convert_elapsed_s = 0.0`、远端缓存下载耗时 `61.15s`、总复用校验 `187.0s`、`reuse_temp_cleaned = true`。
+    - **准入边界说明**：v17 为工程验收且采用 v1 双所耦合缓存目录；其 `protocol_audit` 显示 `2026-11-23` 存在 `integrity_gate = passed` 与 `stage3_strict_qa_passed = false` 冲突（`00:00Z`/`12:00Z` 计划轮换 + `14:15Z` Binance `bookTicker` `0.569ms` 切换，且全四所协议仅 `79/96` 窗通过），不得将 v17 上传成功直接等同于正式研究准入通过。
+- **云端安全调度、全市场独立审计与解耦 v2 缓存推进中**：
+  - 新增路径隔离调度工作流 `.github/workflows/paper-kaggle-dispatch.yml`、`scripts/kaggle_dispatch_helper.py`、`scripts/tokyo_l2_raw_audit.py`、`kaggle/tasks/raw_data_audit.py`、`scripts/aggregate_raw_audit.py` 及解耦 v2 缓存扩展（`tokyo_l2_bt_cache.py` / `tokyo_l2_gdrive_cache.py` / `convert_and_cache.py --decoupled-v2`），本地 `21/21` 单元测试全部通过。
+  - 已启动单日试跑（`2026-11-23` 四所全市场 384 分区独立 EOF 扫描），后续分批完成 `2026-11-24..29` 全市场审计与 Gate BTC 合格日解耦持久化。

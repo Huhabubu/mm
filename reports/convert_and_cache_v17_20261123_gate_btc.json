@@ -1,0 +1,344 @@
+{
+  "task": "tokyo_l2_convert_and_cache",
+  "status": "complete",
+  "started_utc": "2026-11-30T15:21:18Z",
+  "backtest_executed": false,
+  "readonly_raw_config_modified": false,
+  "setup": {
+    "hftbacktest": "2.4.4",
+    "numpy": "2.1.3",
+    "zstandard": "0.23.0",
+    "rclone_version": "rclone v1.68.2",
+    "remote_gdrive_cache": {
+      "enabled": true,
+      "status": "ready",
+      "upload_on_miss": true,
+      "remote_prefix": "npz_cache",
+      "upload_throttle_flags": [
+        "--transfers",
+        "1",
+        "--checkers",
+        "2",
+        "--tpslimit",
+        "2",
+        "--bwlimit",
+        "10M"
+      ],
+      "credential_meta": {
+        "remote_name": "gdrive_cache",
+        "type": "drive",
+        "scope": "drive.file",
+        "root_folder_id": "1ecNj9htsxGV2UgTUyPFZLV2-O2-eLaTd",
+        "root_folder_id_injected": false,
+        "has_client_id": true,
+        "has_client_secret": true,
+        "has_access_token": true,
+        "has_refresh_token": true,
+        "token_expiry_utc": "2026-11-30T23:30:45.3891267+08:00",
+        "single_section_verified": true,
+        "credential_source": "private_dataset",
+        "dataset_dir": "tokyo-l2-gdrive-cache-cred"
+      }
+    }
+  },
+  "items": [
+    {
+      "config_path": "/tmp/tokyo_l2_code/repo/configs/tokyo_l2_20261123_gate_btc.json",
+      "date_utc": "2026-11-23",
+      "signal_exchange": "binance_futures",
+      "making_exchange": "gate_futures",
+      "base_symbol": "BTC",
+      "status": "complete",
+      "elapsed_s": 4223.0,
+      "peak_rss_mb": 13676.5,
+      "cache_hit": false,
+      "cache_reason": "remote_cache_miss",
+      "cache_key": "e756e240b9dd47835bf99879",
+      "remote_fetch": {
+        "remote_dir": "npz_cache/2026-11-23/gate_futures/BTC/e756e240b9dd47835bf99879",
+        "cache_key": "e756e240b9dd47835bf99879",
+        "download_elapsed_s": 2.31,
+        "downloaded_bytes": 0,
+        "files_downloaded": []
+      },
+      "remote_upload": {
+        "uploaded": true,
+        "verified": true,
+        "remote_dir": "npz_cache/2026-11-23/gate_futures/BTC/e756e240b9dd47835bf99879",
+        "cache_key": "e756e240b9dd47835bf99879",
+        "upload_throttle_flags": [
+          "--transfers",
+          "1",
+          "--checkers",
+          "2",
+          "--tpslimit",
+          "2",
+          "--bwlimit",
+          "10M"
+        ],
+        "upload_elapsed_s": 132.4,
+        "verify_elapsed_s": 10.07,
+        "total_bytes": 956089655,
+        "files": {
+          "binance_bbo_BTC_20261123.npz": {
+            "bytes": 591338434,
+            "md5": "db432d07f52c4b31ceaec1e41754d949",
+            "sha256": "f490f70a07969fb4e31b551beb4f889f3a7152c1eece1392e8f1ab4b5f548ff3",
+            "verified": true
+          },
+          "gate_futures_l1_BTC_20261123.npz": {
+            "bytes": 45585389,
+            "md5": "d78ec667b310710cb549efcbd40b0788",
+            "sha256": "462d9bf4cf821fdf5360d9881cd6988c45e9a6744d8d5c115bdd1cfb1e84b327",
+            "verified": true
+          },
+          "gate_futures_l2_edges_BTC_20261123.npz": {
+            "bytes": 30748793,
+            "md5": "22e57d5e4e38b3d3d10db45a361c7a60",
+            "sha256": "ce07c8fe891be9ed42452f972ffcd8987861be2b835666eb381469e9eb3114ec",
+            "verified": true
+          },
+          "gate_futures_l2_BTC_20261123.npz": {
+            "bytes": 288095748,
+            "md5": "f3a8971261437d31ef7e5ac59f144797",
+            "sha256": "73f941e47b274bc9ef99b1c594f81cbd3e7d5372a6efc8762422113dadb68e4f",
+            "verified": true
+          },
+          "stream_report.json": {
+            "bytes": 319958,
+            "md5": "fd1a25661696d8b9e380dce1eedd0caf",
+            "sha256": "9e594f5826a6dd314478330c495dab6a3a1715dc08d4ac456627c46a19261381",
+            "verified": true
+          },
+          "cache_manifest.json": {
+            "bytes": 1333,
+            "md5": "7c114a42f40d5826771e407cfb8b59e6",
+            "sha256": "3ef5662cc414425ecf2200b39a3f7c4025684e8df3b80488804c944cc64c404a",
+            "verified": true
+          }
+        },
+        "manifest_roundtrip_sha256_verified": true
+      },
+      "qa_and_data": {
+        "index_effective_run_id": "trial15_20261122T0745Z",
+        "partitions_verified": 192,
+        "compressed_bytes_total": 9784181827,
+        "compressed_gib": 9.112,
+        "download_elapsed_s": 404.3,
+        "convert_elapsed_s": 3540.7,
+        "meta_files_count": 36,
+        "qa_day_report": {
+          "present": true,
+          "report_file": "2026-11-23_p15m.day.qa.json",
+          "run_id": "trial15_20261122T0745Z",
+          "production_qa_status_all_exchanges": "failed",
+          "strategy_exchanges_gate": {
+            "status": "passed",
+            "exchanges": [
+              "binance_futures",
+              "gate_futures"
+            ],
+            "problems": [],
+            "tolerated_partitions": [
+              {
+                "exchange": "binance_futures",
+                "window_id": "2026-11-23T00:00Z",
+                "problems": [
+                  "depth unavailable events recorded: 1"
+                ],
+                "reason": "Binance depth not used; leader input is @bookTicker only"
+              },
+              {
+                "exchange": "binance_futures",
+                "window_id": "2026-11-23T14:15Z",
+                "problems": [
+                  "depth unavailable events recorded: 6"
+                ],
+                "reason": "Binance depth not used; leader input is @bookTicker only"
+              }
+            ],
+            "day_run_id": "trial15_20261122T0745Z",
+            "day_qa_status_all_exchanges": "failed",
+            "checker_commit_sha": "2e97490cf62fa80029a19c5eb0e38fc0e14f9d56"
+          }
+        },
+        "protocol_audit": {
+          "present": true,
+          "windows_checked": 96,
+          "expected_windows": 96,
+          "missing_reports": [],
+          "expected_protocol_rules_sha": "9e9dfb0f32482e3d0cc93fb66a05ff08963aed0f9d3d06ba889554f3bd1f9274",
+          "observed_checker_commits": [
+            "31590e1ab0f58436b0967a969384994aabfc6b82"
+          ],
+          "observed_rules_digests": [
+            "9e9dfb0f32482e3d0cc93fb66a05ff08963aed0f9d3d06ba889554f3bd1f9274"
+          ],
+          "rules_digest_mismatches": [],
+          "archive_revision_mismatches": [],
+          "input_hash_mismatches": [],
+          "evidence_binding_verified": true,
+          "production_qa_window_statuses_all_exchanges": {
+            "data_failed": 17,
+            "passed": 79
+          },
+          "strategy_channels_affected_windows": [
+            "2026-11-23T00:00Z",
+            "2026-11-23T12:00Z",
+            "2026-11-23T14:15Z"
+          ],
+          "strategy_channel_intervals": [
+            {
+              "window_id": "2026-11-23T00:00Z",
+              "exchange": "binance_futures",
+              "channel": "bookTicker",
+              "qa_status": "unverified",
+              "reason": "switch",
+              "category": "continuity_unverified",
+              "start_wall_ns": 1795392000411483058,
+              "end_wall_ns": 1795392000411494049,
+              "duration_ms": 0.011
+            },
+            {
+              "window_id": "2026-11-23T00:00Z",
+              "exchange": "gate_futures",
+              "channel": "futures.book_ticker",
+              "qa_status": "unverified",
+              "reason": "switch",
+              "category": "continuity_unverified",
+              "start_wall_ns": 1795392000411483058,
+              "end_wall_ns": 1795392000463605991,
+              "duration_ms": 52.123
+            },
+            {
+              "window_id": "2026-11-23T00:00Z",
+              "exchange": "gate_futures",
+              "channel": "futures.obu",
+              "qa_status": "known_gap",
+              "reason": "depth_unavailable",
+              "category": "confirmed_data_gap",
+              "start_wall_ns": 1795392000411483058,
+              "end_wall_ns": 1795392000427894177,
+              "duration_ms": 16.411
+            },
+            {
+              "window_id": "2026-11-23T00:00Z",
+              "exchange": "gate_futures",
+              "channel": "futures.trades",
+              "qa_status": "unverified",
+              "reason": "switch",
+              "category": "continuity_unverified",
+              "start_wall_ns": 1795392000411483058,
+              "end_wall_ns": 1795392000462879904,
+              "duration_ms": 51.397
+            },
+            {
+              "window_id": "2026-11-23T12:00Z",
+              "exchange": "binance_futures",
+              "channel": "bookTicker",
+              "qa_status": "unverified",
+              "reason": "switch",
+              "category": "continuity_unverified",
+              "start_wall_ns": 1795435200411439592,
+              "end_wall_ns": 1795435200411911509,
+              "duration_ms": 0.472
+            },
+            {
+              "window_id": "2026-11-23T12:00Z",
+              "exchange": "gate_futures",
+              "channel": "futures.book_ticker",
+              "qa_status": "unverified",
+              "reason": "switch",
+              "category": "continuity_unverified",
+              "start_wall_ns": 1795435200411439592,
+              "end_wall_ns": 1795435200417452866,
+              "duration_ms": 6.013
+            },
+            {
+              "window_id": "2026-11-23T12:00Z",
+              "exchange": "gate_futures",
+              "channel": "futures.obu",
+              "qa_status": "known_gap",
+              "reason": "depth_unavailable",
+              "category": "confirmed_data_gap",
+              "start_wall_ns": 1795435200411439592,
+              "end_wall_ns": 1795435200428035208,
+              "duration_ms": 16.596
+            },
+            {
+              "window_id": "2026-11-23T12:00Z",
+              "exchange": "gate_futures",
+              "channel": "futures.trades",
+              "qa_status": "unverified",
+              "reason": "switch",
+              "category": "continuity_unverified",
+              "start_wall_ns": 1795435200411439592,
+              "end_wall_ns": 1795435200782154977,
+              "duration_ms": 370.715
+            },
+            {
+              "window_id": "2026-11-23T14:15Z",
+              "exchange": "binance_futures",
+              "channel": "bookTicker",
+              "qa_status": "unverified",
+              "reason": "switch",
+              "category": "continuity_unverified",
+              "start_wall_ns": 1795444033764064617,
+              "end_wall_ns": 1795444033764633495,
+              "duration_ms": 0.569
+            }
+          ],
+          "stage3_strict_qa_passed": false
+        },
+        "stream_status": "ok",
+        "stream_failed_items": [],
+        "stream_peak_rss_mb": 13676.5
+      },
+      "contract_provenance": {
+        "mode": "auto_live",
+        "meta_file": "gate_futures_20261122T074437Z_utc_midnight.meta.json",
+        "reply_wall_ns": 1795333477944311627,
+        "raw_sha256": "4d94f40a0f7dc071925adae1019151dd9bca1df4a7df0dc6c4ccb358fde00d37",
+        "spec_sha256": "39da43037d1393b76916f841c86fdc90b3bd7d8702523004350f89f61424fa64"
+      },
+      "local_temp_cleaned": true,
+      "reuse_verification": {
+        "ok": true,
+        "elapsed_s": 187.0,
+        "cache_hit": true,
+        "cache_reason": "remote_cache_hit_verified",
+        "cache_key": "e756e240b9dd47835bf99879",
+        "raw_download_elapsed_s": 0.0,
+        "convert_elapsed_s": 0.0,
+        "remote_fetch": {
+          "remote_dir": "npz_cache/2026-11-23/gate_futures/BTC/e756e240b9dd47835bf99879",
+          "cache_key": "e756e240b9dd47835bf99879",
+          "download_elapsed_s": 61.15,
+          "downloaded_bytes": 956088322,
+          "files_downloaded": [
+            "stream_report.json",
+            "binance_bbo_BTC_20261123.npz",
+            "gate_futures_l1_BTC_20261123.npz",
+            "gate_futures_l2_edges_BTC_20261123.npz",
+            "gate_futures_l2_BTC_20261123.npz"
+          ]
+        },
+        "reuse_temp_cleaned": true
+      }
+    }
+  ],
+  "summary": {
+    "total_items": 1,
+    "completed_items": 1,
+    "cache_hits": 0,
+    "converted_and_uploaded": 1,
+    "reuse_verifications_passed": 1,
+    "failed_items": 0,
+    "all_items_complete": true,
+    "disk_free_gib": {
+      "/kaggle/working": 19.5,
+      "/tmp": 2512.96
+    }
+  },
+  "finished_utc": "2026-11-30T16:35:01Z"
+}
