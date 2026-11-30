@@ -10,9 +10,8 @@
     "trial15_20261122T0745Z"
   ],
   "expected_windows_count": 96,
-  "observed_windows_count": 65,
+  "observed_windows_count": 66,
   "missing_windows": [
-    "2026-11-30T16:15Z",
     "2026-11-30T16:30Z",
     "2026-11-30T16:45Z",
     "2026-11-30T17:00Z",
@@ -47,11 +46,12 @@
   "failed_windows": [
     "2026-11-30T05:00Z",
     "2026-11-30T12:45Z",
-    "2026-11-30T14:45Z"
+    "2026-11-30T14:45Z",
+    "2026-11-30T16:00Z"
   ],
   "overdue_windows": [],
   "pending_windows": [
-    "2026-11-30T16:00Z"
+    "2026-11-30T16:15Z"
   ],
   "archived_pending_qa_windows": [],
   "review_windows": [],
@@ -70,7 +70,7 @@
       "trial15_20261122T0745Z_1795333473410706867"
     ]
   },
-  "clock_certified_minutes": 965,
+  "clock_certified_minutes": 995,
   "clock_certification_passed": false,
   "startup_stub_segments": [],
   "damaged_partitions": [
@@ -115,6 +115,20 @@
       "gap_start_events": 0,
       "problems": [
         "depth unavailable events recorded: 12"
+      ]
+    },
+    {
+      "exchange": "bitget_v3",
+      "window_id": "2026-11-30T16:00Z",
+      "window_span_id": "2026-11-30T16:00Z__2026-11-30T16:15Z_15m",
+      "run_id": "trial15_20261122T0745Z",
+      "file_name": "bitget_v3_20261130_1600_p15m_trial15_20261122_da93ae54.tsv.zst",
+      "source_manifest": "raw/bitget_v3/2026-11-30/bitget_v3_20261130_1600_p15m_trial15_20261122_da93ae54.manifest.json",
+      "qa_status": "failed",
+      "local_loss_events": 0,
+      "gap_start_events": 0,
+      "problems": [
+        "depth unavailable events recorded: 6"
       ]
     }
   ],
