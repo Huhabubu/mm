@@ -105,6 +105,16 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "reuse_converted": True,
         "cache_input_dir": None,
         "converter_version": "stream_convert_v3",
+        "remote_gdrive_cache": {
+            "enabled": "auto",
+            "remote_prefix": "npz_cache",
+            "expected_folder_id": "1ecNj9htsxGV2UgTUyPFZLV2-O2-eLaTd",
+            "upload_on_miss": True,
+            "transfers": 1,
+            "checkers": 2,
+            "tpslimit": 2,
+            "bwlimit": "10M",
+        },
     },
     "execution": {
         "batch_windows": 8,

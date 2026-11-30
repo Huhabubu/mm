@@ -36,6 +36,7 @@ REMOTE = "qa:"
 RCLONE_VERSION = "v1.68.2"
 RCLONE_DIR = Path("/tmp/rclone_bin")
 AUTH = Path("/tmp/tokyo_l2_auth_unified")
+CACHE_AUTH = Path("/tmp/tokyo_l2_cache_auth_unified")
 SCRATCH = Path("/tmp/tokyo_l2_unified")
 CODE = Path(os.environ.get("TOKYO_L2_CODE_ROOT", "/tmp/tokyo_l2_code"))
 DEFAULT_COLLECTOR_CONFIG = CODE / "collector" / "specs" / "config.trial_15m.json"
@@ -138,6 +139,68 @@ def setup_kaggle_env() -> dict[str, Any]:
         "numpy": np.__version__,
         "zstandard": zstd.__version__,
         "rclone_version": subprocess.check_output(["rclone", "version"], text=True).splitlines()[0],
+    }
+
+
+def setup_remote_gdrive_cache(
+    cache_cfg: dict[str, Any],
+    *,
+    input_root: Path = Path("/kaggle/input"),
+    explicit_conf: Path | None = None,
+    disable: bool = False,
+) -> tuple[Any | None, dict[str, Any]]:
+    """Initialize isolated `gdrive_cache` client without touching `[qa]` read-only config."""
+    remote_cfg = dict(cache_cfg.get("remote_gdrive_cache") or {})
+    mode = remote_cfg.get("enabled", "auto")
+    if disable or mode is False or str(mode).lower() == "false":
+        return None, {"enabled": False, "status": "disabled"}
+
+    from tokyo_l2_gdrive_cache import (
+        DEFAULT_CACHE_FOLDER_ID,
+        DEFAULT_REMOTE_PREFIX,
+        DEFAULT_UPLOAD_BWLIMIT,
+        DEFAULT_UPLOAD_CHECKERS,
+        DEFAULT_UPLOAD_TPSLIMIT,
+        DEFAULT_UPLOAD_TRANSFERS,
+        GDriveCacheClient,
+        find_cache_config_file,
+        stage_writable_cache_config,
+    )
+
+    found, found_kind = find_cache_config_file(input_root=input_root, explicit_conf=explicit_conf)
+    if found is None:
+        if mode is True or str(mode).lower() == "true":
+            raise FileNotFoundError(
+                f"remote_gdrive_cache required (enabled=True) but gdrive_cache.rclone.conf not found ({found_kind})"
+            )
+        return None, {"enabled": False, "status": f"auto_skipped:{found_kind}"}
+
+    expected_folder = remote_cfg.get("expected_folder_id", DEFAULT_CACHE_FOLDER_ID)
+    conf_path, meta, forbidden, _owns = stage_writable_cache_config(
+        input_root=input_root,
+        explicit_conf=explicit_conf,
+        auth_dir=CACHE_AUTH,
+        expected_folder_id=expected_folder or None,
+    )
+    rclone_exe = str(RCLONE_DIR / "rclone") if (RCLONE_DIR / "rclone").exists() else (shutil.which("rclone") or "rclone")
+    client = GDriveCacheClient(
+        conf_path,
+        rclone_bin=rclone_exe,
+        remote_prefix=str(remote_cfg.get("remote_prefix") or DEFAULT_REMOTE_PREFIX),
+        transfers=int(remote_cfg.get("transfers", DEFAULT_UPLOAD_TRANSFERS)),
+        checkers=int(remote_cfg.get("checkers", DEFAULT_UPLOAD_CHECKERS)),
+        tpslimit=int(remote_cfg.get("tpslimit", DEFAULT_UPLOAD_TPSLIMIT)),
+        bwlimit=str(remote_cfg.get("bwlimit", DEFAULT_UPLOAD_BWLIMIT)),
+        forbidden_secrets=forbidden,
+        credential_meta=meta,
+    )
+    return client, {
+        "enabled": True,
+        "status": "ready",
+        "upload_on_miss": bool(remote_cfg.get("upload_on_miss", True)),
+        "remote_prefix": client.remote_prefix,
+        "upload_throttle_flags": client.upload_throttle_flags(),
+        "credential_meta": meta,
     }
 
 
@@ -349,6 +412,9 @@ def _fetch_and_convert_drive_day(
     collector_config_path: Path,
     cache_input_dir: Path | None,
     day_scratch: Path,
+    remote_cache: Any | None = None,
+    upload_to_remote_cache: bool = True,
+    force_reconvert: bool = False,
 ) -> dict[str, Any]:
     """Discover, verify QA/spec, check conversion cache, or download + stream-convert ONCE."""
     import hourly_incremental_qa as archive
@@ -467,12 +533,14 @@ def _fetch_and_convert_drive_day(
         converter_version=conv_ver, contract_spec_sha256=spec_sha,
     )
 
-    # Try verified cache reuse first (fail-closed)
+    # Try verified cache reuse first (fail-closed: local cache -> remote gdrive_cache)
     converted_dir = day_scratch / "converted" / cache_key
     cache_hit = False
     cache_reason = "cache_disabled"
     cache_manifest: dict[str, Any] | None = None
-    if cfg["cache"].get("reuse_converted", True):
+    remote_fetch_stats: dict[str, Any] | None = None
+    remote_upload_stats: dict[str, Any] | None = None
+    if cfg["cache"].get("reuse_converted", True) and not force_reconvert:
         probe_dirs = []
         if cache_input_dir is not None:
             probe_dirs.extend([Path(cache_input_dir) / cache_key, Path(cache_input_dir)])
@@ -497,6 +565,24 @@ def _fetch_and_convert_drive_day(
                 break
             if reason != "missing_cache_manifest":
                 cache_reason = reason
+
+        if not cache_hit and remote_cache is not None:
+            r_ok, r_reason, r_man, r_stats = remote_cache.try_fetch_verified_cache(
+                converted_dir,
+                signal_exchange=sig_ex, making_exchange=mak_ex, base_symbol=base_sym,
+                date_utc=date_utc, source_sha256=src_sha, converter_sha256=conv_sha,
+                converter_version=conv_ver, contract_spec_sha256=spec_sha,
+            )
+            remote_fetch_stats = r_stats
+            if r_ok and r_man is not None:
+                cache_hit = True
+                cache_reason = r_reason
+                cache_manifest = r_man
+                print("REMOTE_CACHE_HIT", date_utc, cache_key, r_stats.get("remote_dir"), flush=True)
+            else:
+                cache_reason = r_reason
+    elif force_reconvert:
+        cache_reason = "forced_reconvert"
 
     download_s = 0.0
     convert_s = 0.0
@@ -586,6 +672,18 @@ def _fetch_and_convert_drive_day(
         shutil.rmtree(raw_stage, ignore_errors=True)
         gc.collect()
 
+        if remote_cache is not None and upload_to_remote_cache:
+            remote_upload_stats = remote_cache.upload_and_verify_cache_dir(
+                converted_dir, manifest=cache_manifest
+            )
+            print(
+                "REMOTE_CACHE_UPLOADED", date_utc, cache_key,
+                f"bytes={remote_upload_stats['total_bytes']}",
+                f"up_s={remote_upload_stats['upload_elapsed_s']}",
+                f"ver_s={remote_upload_stats['verify_elapsed_s']}",
+                flush=True,
+            )
+
     arts = {a["kind"]: converted_dir / a["path"] for a in stream_report.get("artifacts", [])}
     return {
         "date_utc": date_utc,
@@ -604,6 +702,8 @@ def _fetch_and_convert_drive_day(
             "converter_sha256": conv_sha,
             "contract_spec_sha256": spec_sha,
             "manifest": cache_manifest,
+            "remote_fetch": remote_fetch_stats,
+            "remote_upload": remote_upload_stats,
         },
         "qa_and_data": {
             "index_effective_run_id": index_run_id,
@@ -647,6 +747,8 @@ def run_unified_experiment(
     *,
     out_dir: Path = WORK,
     cache_input_dir: Path | None = None,
+    cache_rclone_conf: Path | None = None,
+    disable_remote_cache: bool = False,
     collector_config_path: Path = DEFAULT_COLLECTOR_CONFIG,
     skip_kaggle_setup: bool = False,
 ) -> dict[str, Any]:
@@ -674,6 +776,14 @@ def run_unified_experiment(
         if cfg["data_source"] == "google_drive_tokyo_l2" and not skip_kaggle_setup:
             report["setup"] = setup_kaggle_env()
 
+        remote_cache, remote_cache_info = setup_remote_gdrive_cache(
+            cfg["cache"],
+            explicit_conf=cache_rclone_conf,
+            disable=disable_remote_cache,
+        )
+        report["setup"]["remote_gdrive_cache"] = remote_cache_info
+        upload_on_miss = bool((cfg["cache"].get("remote_gdrive_cache") or {}).get("upload_on_miss", True))
+
         stage4_lock = None
         if cfg["stage4"].get("lock_file"):
             stage4_lock = json.loads(_resolve_config_path(cfg["stage4"]["lock_file"]).read_text(encoding="utf-8"))
@@ -698,6 +808,8 @@ def run_unified_experiment(
                     collector_config_path=collector_config_path,
                     cache_input_dir=cache_input_dir,
                     day_scratch=day_scratch,
+                    remote_cache=remote_cache,
+                    upload_to_remote_cache=upload_on_miss,
                 )
                 anom_diag, episodes, roi_low, roi_high = _inspect_anomalies_and_book(
                     prep["artifacts"]["follower_l2_hbt"],
@@ -773,6 +885,7 @@ def run_unified_experiment(
         raise
     finally:
         shutil.rmtree(AUTH, ignore_errors=True)
+        shutil.rmtree(CACHE_AUTH, ignore_errors=True)
         shutil.rmtree(SCRATCH, ignore_errors=True)
 
 
@@ -804,16 +917,17 @@ def run_batch_experiments(
     batch_config_path: Path,
     *,
     out_dir: Path = WORK,
+    cache_rclone_conf: Path | None = None,
+    disable_remote_cache: bool = False,
     collector_config_path: Path = DEFAULT_COLLECTOR_CONFIG,
     skip_kaggle_setup: bool = False,
 ) -> dict[str, Any]:
     """Run multiple same-day exchange/symbol experiments sequentially in ONE Kaggle job.
 
-    Downloads & scans the signal exchange (Binance) 96 partitions ONCE via
-    `MultiSymbolBinanceBBOExtractor` to produce shared per-symbol BBO files,
-    then sequentially runs follower-only conversion (`StreamConverter(..., include_leader=False)`)
-    + full model/stage research pipeline for each experiment, writing flat prefixed
-    outputs (`{slug}__*`) and updating `batch_summary.json` after each pair.
+    Reuses verified per-pair NPZ caches from `gdrive_cache` when available, lazily
+    running single-pass shared Binance @bookTicker extraction only for pairs that
+    miss remote cache, uploading and verifying newly converted bundles with throttled
+    rclone flags, and cleaning up temporary scratch files per pair.
     """
     _ensure_sys_path()
     from tokyo_l2_experiment_config import load_experiment_config
@@ -882,8 +996,25 @@ def run_batch_experiments(
         if not skip_kaggle_setup:
             batch_report["setup"] = setup_kaggle_env()
 
+        merged_cache_cfg = dict(loaded_entries[0][2]["cache"])
+        if isinstance(batch_spec.get("cache"), dict):
+            merged_cache_cfg.update(batch_spec["cache"])
+        remote_cache, remote_cache_info = setup_remote_gdrive_cache(
+            merged_cache_cfg,
+            explicit_conf=cache_rclone_conf,
+            disable=disable_remote_cache,
+        )
+        batch_report["setup"]["remote_gdrive_cache"] = remote_cache_info
+        upload_on_miss = bool((merged_cache_cfg.get("remote_gdrive_cache") or {}).get("upload_on_miss", True))
+
         import hourly_incremental_qa as archive
         from data_coverage import effective_config_hash
+        from tokyo_l2_bt_cache import (
+            compute_cache_key,
+            converter_code_sha256,
+            source_partitions_digest,
+            write_cache_manifest,
+        )
         from tokyo_l2_bt_fetch import (
             WINDOWS_PER_DAY_15M,
             _safe_rel,
@@ -909,6 +1040,13 @@ def run_batch_experiments(
         day_start_sec = day_start_s(date_utc)
         day_start_ns = day_start_sec * NS
         day_end_ns = day_start_ns + DAY_NS
+
+        scripts_dir = Path(sys.modules["tokyo_l2_bt_stream_convert"].__file__).resolve().parent
+        conv_sha = converter_code_sha256([
+            scripts_dir / "tokyo_l2_bt_stream_convert.py",
+            scripts_dir / "tokyo_l2_bt_convert.py",
+            scripts_dir / "tokyo_l2_exchange_adapters.py",
+        ])
 
         # Load staged QA day report ONCE
         qa_day_doc: dict[str, Any] | None = None
@@ -950,7 +1088,7 @@ def run_batch_experiments(
             )
             return str(c["exchange"]), dpath, mpath, frozen_sort_key(mf, dpath)
 
-        # ---- Phase 1: Single-pass shared Binance @bookTicker extraction ----
+        # ---- Phase 1: Lazy single-pass shared Binance @bookTicker extraction ----
         leader_cands = [c for c in candidates if c["exchange"] == sig_ex and c["date_utc"] == date_utc]
         lwin_counts = Counter(c["window_id"] for c in leader_cands)
         if any(n != 1 for n in lwin_counts.values()) or len(leader_cands) != WINDOWS_PER_DAY_15M:
@@ -958,70 +1096,77 @@ def run_batch_experiments(
                 f"{sig_ex}: expected {WINDOWS_PER_DAY_15M} unique verified windows for {date_utc}, found {len(leader_cands)}"
             )
         leader_cands.sort(key=lambda c: str(c["window_id"]))
-        leader_raw_stage = SCRATCH / "leader_raw_stage"
-        leader_parts_dir = SCRATCH / "leader_parts"
         shared_leader_out = SCRATCH / "shared_leader_out"
-        leader_raw_stage.mkdir(parents=True, exist_ok=True)
-        leader_parts_dir.mkdir(parents=True, exist_ok=True)
-        shared_leader_out.mkdir(parents=True, exist_ok=True)
-
-        extractor = MultiSymbolBinanceBBOExtractor(
-            shared_symbols, config=collector_cfg, coverage_date=date_utc
-        )
+        leader_report: dict[str, Any] | None = None
         l_dl_s = 0.0
         l_cv_s = 0.0
-        for b_start in range(0, len(leader_cands), batch_windows):
-            batch_items = leader_cands[b_start : b_start + batch_windows]
-            t_dl = time.time()
-            with ThreadPoolExecutor(max_workers=dl_workers) as pool:
-                downloaded = list(pool.map(lambda c: download_one(c, leader_raw_stage), batch_items))
-            l_dl_s += time.time() - t_dl
-            downloaded.sort(key=lambda x: x[3])
-            t_cv = time.time()
-            for _ex, dpath, mpath, _sk in downloaded:
-                extractor.process_partition(dpath, mpath, leader_parts_dir)
-                if dpath.exists():
-                    dpath.unlink()
-            l_cv_s += time.time() - t_cv
-            print(
-                "SHARED_LEADER_BATCH", date_utc,
-                f"windows={b_start + len(batch_items)}/{len(leader_cands)}",
-                f"dl_s={l_dl_s:.1f}", f"cv_s={l_cv_s:.1f}",
-                f"rss_mb={peak_rss_mb()}",
-                flush=True,
-            )
 
-        t_fin = time.time()
-        leader_report = extractor.finalize(
-            leader_parts_dir, shared_leader_out, shared_meta_root / "meta", date_utc,
-            diagnostic_allow_known_gaps=allow_gaps,
-        )
-        l_cv_s += time.time() - t_fin
-        shutil.rmtree(leader_parts_dir, ignore_errors=True)
-        shutil.rmtree(leader_raw_stage, ignore_errors=True)
-        gc.collect()
-        if leader_report["status"] not in ("ok", "ok_with_known_gaps"):
-            raise RuntimeError(
-                f"shared leader extraction blocked ({leader_report['status']}): {leader_report.get('failed_items')}"
+        def ensure_shared_leader() -> dict[str, Any]:
+            nonlocal leader_report, l_dl_s, l_cv_s
+            if leader_report is not None:
+                return leader_report
+            leader_raw_stage = SCRATCH / "leader_raw_stage"
+            leader_parts_dir = SCRATCH / "leader_parts"
+            leader_raw_stage.mkdir(parents=True, exist_ok=True)
+            leader_parts_dir.mkdir(parents=True, exist_ok=True)
+            shared_leader_out.mkdir(parents=True, exist_ok=True)
+
+            extractor = MultiSymbolBinanceBBOExtractor(
+                shared_symbols, config=collector_cfg, coverage_date=date_utc
             )
-        batch_report["shared_leader"] = {
-            "status": leader_report["status"],
-            "failed_items": leader_report.get("failed_items"),
-            "partitions_verified": len(leader_cands),
-            "compressed_gib": round(sum(int(c.get("data_bytes") or 0) for c in leader_cands) / (2 ** 30), 3),
-            "download_elapsed_s": round(l_dl_s, 1),
-            "convert_elapsed_s": round(l_cv_s, 1),
-            "artifacts": leader_report["artifacts"],
-            "switches": leader_report.get("switches"),
-            "gaps": leader_report.get("gaps"),
-            "meta_files_count": len(meta_files),
-        }
-        _write_batch_summary(batch_report, out_dir)
-        print("SHARED_LEADER_DONE", json.dumps({
-            "status": leader_report["status"],
-            "dl_s": round(l_dl_s, 1), "cv_s": round(l_cv_s, 1),
-            "rows": {s: a["rows"] for s, a in leader_report["artifacts"].items()},
-        }), flush=True)
+            for b_start in range(0, len(leader_cands), batch_windows):
+                batch_items = leader_cands[b_start : b_start + batch_windows]
+                t_dl = time.time()
+                with ThreadPoolExecutor(max_workers=dl_workers) as pool:
+                    downloaded = list(pool.map(lambda c: download_one(c, leader_raw_stage), batch_items))
+                l_dl_s += time.time() - t_dl
+                downloaded.sort(key=lambda x: x[3])
+                t_cv = time.time()
+                for _ex, dpath, mpath, _sk in downloaded:
+                    extractor.process_partition(dpath, mpath, leader_parts_dir)
+                    if dpath.exists():
+                        dpath.unlink()
+                l_cv_s += time.time() - t_cv
+                print(
+                    "SHARED_LEADER_BATCH", date_utc,
+                    f"windows={b_start + len(batch_items)}/{len(leader_cands)}",
+                    f"dl_s={l_dl_s:.1f}", f"cv_s={l_cv_s:.1f}",
+                    f"rss_mb={peak_rss_mb()}",
+                    flush=True,
+                )
+
+            t_fin = time.time()
+            leader_report = extractor.finalize(
+                leader_parts_dir, shared_leader_out, shared_meta_root / "meta", date_utc,
+                diagnostic_allow_known_gaps=allow_gaps,
+            )
+            l_cv_s += time.time() - t_fin
+            shutil.rmtree(leader_parts_dir, ignore_errors=True)
+            shutil.rmtree(leader_raw_stage, ignore_errors=True)
+            gc.collect()
+            if leader_report["status"] not in ("ok", "ok_with_known_gaps"):
+                raise RuntimeError(
+                    f"shared leader extraction blocked ({leader_report['status']}): {leader_report.get('failed_items')}"
+                )
+            batch_report["shared_leader"] = {
+                "status": leader_report["status"],
+                "failed_items": leader_report.get("failed_items"),
+                "partitions_verified": len(leader_cands),
+                "compressed_gib": round(sum(int(c.get("data_bytes") or 0) for c in leader_cands) / (2 ** 30), 3),
+                "download_elapsed_s": round(l_dl_s, 1),
+                "convert_elapsed_s": round(l_cv_s, 1),
+                "artifacts": leader_report["artifacts"],
+                "switches": leader_report.get("switches"),
+                "gaps": leader_report.get("gaps"),
+                "meta_files_count": len(meta_files),
+            }
+            _write_batch_summary(batch_report, out_dir)
+            print("SHARED_LEADER_DONE", json.dumps({
+                "status": leader_report["status"],
+                "dl_s": round(l_dl_s, 1), "cv_s": round(l_cv_s, 1),
+                "rows": {s: a["rows"] for s, a in leader_report["artifacts"].items()},
+            }), flush=True)
+            return leader_report
 
         # ---- Phase 2: Sequential per-pair follower-only convert + research ----
         for slug, cpath, cfg in loaded_entries:
@@ -1079,83 +1224,151 @@ def run_batch_experiments(
                         "spec_sha256": live["spec_sha256"],
                     }
 
-                # Download & convert follower partitions ONLY (reuse shared Binance BBO)
-                f_raw_stage = pair_scratch / "raw_stage"
-                f_state_dir = pair_scratch / "state"
-                f_parts_dir = f_state_dir / "parts"
-                f_converted_dir = pair_scratch / "converted"
-                for d in (f_raw_stage, f_state_dir, f_parts_dir, f_converted_dir):
-                    d.mkdir(parents=True, exist_ok=True)
-
-                conv = StreamConverter(
-                    mak_native, config=collector_cfg, coverage_date=date_utc,
-                    making_exchange=mak_ex, include_leader=False,
+                # Download & convert follower partitions ONLY (or reuse verified remote gdrive_cache)
+                pair_all_cands = leader_cands + follower_cands
+                src_sha = source_partitions_digest(pair_all_cands)
+                conv_ver = str(cfg["cache"]["converter_version"])
+                spec_sha = contract_spec_digest(contract_spec)
+                cache_key = compute_cache_key(
+                    signal_exchange=sig_ex, making_exchange=mak_ex, base_symbol=base_sym,
+                    date_utc=date_utc, source_sha256=src_sha, converter_sha256=conv_sha,
+                    converter_version=conv_ver, contract_spec_sha256=spec_sha,
                 )
-                p_batch_win = int(cfg["execution"].get("batch_windows", batch_windows))
-                p_dl_workers = int(cfg["execution"].get("download_workers", dl_workers))
-                p_allow_gaps = bool(cfg["execution"].get("diagnostic_allow_known_gaps", allow_gaps))
+
+                f_converted_dir = pair_scratch / "converted" / cache_key
+                cache_hit = False
+                cache_reason = "shared_leader_batch_mode"
+                cache_manifest: dict[str, Any] | None = None
+                remote_fetch_stats: dict[str, Any] | None = None
+                remote_upload_stats: dict[str, Any] | None = None
                 f_dl_s = 0.0
                 f_cv_s = 0.0
-                for b_start in range(0, len(follower_cands), p_batch_win):
-                    batch_items = follower_cands[b_start : b_start + p_batch_win]
-                    t_dl = time.time()
-                    with ThreadPoolExecutor(max_workers=p_dl_workers) as pool:
-                        downloaded = list(pool.map(lambda c: download_one(c, f_raw_stage), batch_items))
-                    f_dl_s += time.time() - t_dl
-                    downloaded.sort(key=lambda x: x[3])
-                    t_cv = time.time()
-                    for _ex, dpath, mpath, _sk in downloaded:
-                        conv.process_partition(dpath, mpath, f_parts_dir, progress_every=0)
-                        if dpath.exists():
-                            dpath.unlink()
-                    conv.checkpoint(f_state_dir)
-                    f_cv_s += time.time() - t_cv
-                    print(
-                        "PAIR_BATCH_DONE", slug,
-                        f"windows={b_start + len(batch_items)}/{len(follower_cands)}",
-                        f"dl_s={f_dl_s:.1f}", f"cv_s={f_cv_s:.1f}",
-                        f"rss_mb={peak_rss_mb()}",
-                        flush=True,
+
+                if remote_cache is not None and cfg["cache"].get("reuse_converted", True):
+                    r_ok, r_reason, r_man, r_stats = remote_cache.try_fetch_verified_cache(
+                        f_converted_dir,
+                        signal_exchange=sig_ex, making_exchange=mak_ex, base_symbol=base_sym,
+                        date_utc=date_utc, source_sha256=src_sha, converter_sha256=conv_sha,
+                        converter_version=conv_ver, contract_spec_sha256=spec_sha,
                     )
+                    remote_fetch_stats = r_stats
+                    if r_ok and r_man is not None:
+                        cache_hit = True
+                        cache_reason = r_reason
+                        cache_manifest = r_man
+                        print("PAIR_REMOTE_CACHE_HIT", slug, date_utc, cache_key, flush=True)
+                    else:
+                        cache_reason = r_reason
 
-                t_fin = time.time()
-                follower_stream_report = conv.finalize(
-                    f_parts_dir, f_converted_dir, shared_meta_root / "meta", date_utc,
-                    diagnostic_allow_known_gaps=p_allow_gaps,
-                )
-                f_cv_s += time.time() - t_fin
-                shutil.rmtree(f_state_dir, ignore_errors=True)
-                shutil.rmtree(f_raw_stage, ignore_errors=True)
-                gc.collect()
-                if follower_stream_report["status"] not in ("ok", "ok_with_known_gaps"):
-                    raise RuntimeError(
-                        f"{slug}: follower conversion blocked ({follower_stream_report['status']}): "
-                        f"{follower_stream_report.get('failed_items')}"
+                if cache_hit:
+                    merged_stream_report = json.loads((f_converted_dir / "stream_report.json").read_text(encoding="utf-8"))
+                    arts = {a["kind"]: f_converted_dir / a["path"] for a in merged_stream_report.get("artifacts", [])}
+                else:
+                    lrep = ensure_shared_leader()
+                    f_raw_stage = pair_scratch / "raw_stage"
+                    f_state_dir = pair_scratch / "state"
+                    f_parts_dir = f_state_dir / "parts"
+                    for d in (f_raw_stage, f_state_dir, f_parts_dir, f_converted_dir):
+                        d.mkdir(parents=True, exist_ok=True)
+
+                    conv = StreamConverter(
+                        mak_native, config=collector_cfg, coverage_date=date_utc,
+                        making_exchange=mak_ex, include_leader=False,
                     )
+                    p_batch_win = int(cfg["execution"].get("batch_windows", batch_windows))
+                    p_dl_workers = int(cfg["execution"].get("download_workers", dl_workers))
+                    p_allow_gaps = bool(cfg["execution"].get("diagnostic_allow_known_gaps", allow_gaps))
+                    for b_start in range(0, len(follower_cands), p_batch_win):
+                        batch_items = follower_cands[b_start : b_start + p_batch_win]
+                        t_dl = time.time()
+                        with ThreadPoolExecutor(max_workers=p_dl_workers) as pool:
+                            downloaded = list(pool.map(lambda c: download_one(c, f_raw_stage), batch_items))
+                        f_dl_s += time.time() - t_dl
+                        downloaded.sort(key=lambda x: x[3])
+                        t_cv = time.time()
+                        for _ex, dpath, mpath, _sk in downloaded:
+                            conv.process_partition(dpath, mpath, f_parts_dir, progress_every=0)
+                            if dpath.exists():
+                                dpath.unlink()
+                        conv.checkpoint(f_state_dir)
+                        f_cv_s += time.time() - t_cv
+                        print(
+                            "PAIR_BATCH_DONE", slug,
+                            f"windows={b_start + len(batch_items)}/{len(follower_cands)}",
+                            f"dl_s={f_dl_s:.1f}", f"cv_s={f_cv_s:.1f}",
+                            f"rss_mb={peak_rss_mb()}",
+                            flush=True,
+                        )
 
-                merged_stream_report = {
-                    **follower_stream_report,
-                    "gaps": {
-                        **(leader_report.get("gaps") or {}),
-                        **(follower_stream_report.get("gaps") or {}),
-                    },
-                    "switches": {
-                        **(leader_report.get("switches") or {}),
-                        **(follower_stream_report.get("switches") or {}),
-                    },
-                    "exch_ahead_of_local": {
-                        **(follower_stream_report.get("exch_ahead_of_local") or {}),
-                        "binance_bbo": int((leader_report.get("exch_ahead_of_local") or {}).get(base_sym, 0)),
-                    },
-                    "shared_leader": {
-                        "status": leader_report["status"],
-                        "failed_items": leader_report.get("failed_items"),
-                        "artifact": leader_report["artifacts"][base_sym],
-                    },
-                }
+                    t_fin = time.time()
+                    follower_stream_report = conv.finalize(
+                        f_parts_dir, f_converted_dir, shared_meta_root / "meta", date_utc,
+                        diagnostic_allow_known_gaps=p_allow_gaps,
+                    )
+                    f_cv_s += time.time() - t_fin
+                    shutil.rmtree(f_state_dir, ignore_errors=True)
+                    shutil.rmtree(f_raw_stage, ignore_errors=True)
+                    gc.collect()
+                    if follower_stream_report["status"] not in ("ok", "ok_with_known_gaps"):
+                        raise RuntimeError(
+                            f"{slug}: follower conversion blocked ({follower_stream_report['status']}): "
+                            f"{follower_stream_report.get('failed_items')}"
+                        )
 
-                arts = {a["kind"]: f_converted_dir / a["path"] for a in follower_stream_report.get("artifacts", [])}
-                arts["binance_bbo"] = shared_leader_out / leader_report["artifacts"][base_sym]["path"]
+                    leader_art = dict(lrep["artifacts"][base_sym])
+                    leader_src = shared_leader_out / leader_art["path"]
+                    leader_dst = f_converted_dir / leader_art["path"]
+                    shutil.copy2(leader_src, leader_dst)
+                    merged_artifacts = list(follower_stream_report.get("artifacts", []))
+                    merged_artifacts.append({
+                        "kind": "binance_bbo",
+                        "path": leader_art["path"],
+                        "rows": int(leader_art["rows"]),
+                        "sha256": leader_art["sha256"],
+                    })
+                    merged_stream_report = {
+                        **follower_stream_report,
+                        "artifacts": merged_artifacts,
+                        "gaps": {
+                            **(lrep.get("gaps") or {}),
+                            **(follower_stream_report.get("gaps") or {}),
+                        },
+                        "switches": {
+                            **(lrep.get("switches") or {}),
+                            **(follower_stream_report.get("switches") or {}),
+                        },
+                        "exch_ahead_of_local": {
+                            **(follower_stream_report.get("exch_ahead_of_local") or {}),
+                            "binance_bbo": int((lrep.get("exch_ahead_of_local") or {}).get(base_sym, 0)),
+                        },
+                        "shared_leader": {
+                            "status": lrep["status"],
+                            "failed_items": lrep.get("failed_items"),
+                            "artifact": leader_art,
+                        },
+                    }
+                    (f_converted_dir / "stream_report.json").write_text(
+                        json.dumps(merged_stream_report, indent=2, sort_keys=True) + "\n",
+                        encoding="utf-8",
+                    )
+                    cache_manifest = write_cache_manifest(
+                        f_converted_dir,
+                        signal_exchange=sig_ex, making_exchange=mak_ex, base_symbol=base_sym,
+                        date_utc=date_utc, source_sha256=src_sha, converter_sha256=conv_sha,
+                        converter_version=conv_ver, contract_spec_sha256=spec_sha,
+                        stream_report=merged_stream_report,
+                    )
+                    if remote_cache is not None and upload_on_miss:
+                        remote_upload_stats = remote_cache.upload_and_verify_cache_dir(
+                            f_converted_dir, manifest=cache_manifest
+                        )
+                        print(
+                            "PAIR_REMOTE_CACHE_UPLOADED", slug, date_utc, cache_key,
+                            f"bytes={remote_upload_stats['total_bytes']}",
+                            f"up_s={remote_upload_stats['upload_elapsed_s']}",
+                            flush=True,
+                        )
+                    arts = {a["kind"]: f_converted_dir / a["path"] for a in merged_artifacts}
 
                 anom_diag, episodes, roi_low, roi_high = _inspect_anomalies_and_book(
                     arts["follower_l2_hbt"],
@@ -1213,13 +1426,20 @@ def run_batch_experiments(
                             "peak_rss_mb": peak_rss_mb(),
                             "contract_provenance": contract_provenance,
                             "cache": {
-                                "cache_hit": False,
-                                "reason": "shared_leader_batch_mode",
-                                "shared_leader_artifact": leader_report["artifacts"][base_sym],
+                                "cache_hit": cache_hit,
+                                "reason": cache_reason,
+                                "cache_key": cache_key,
+                                "source_sha256": src_sha,
+                                "converter_sha256": conv_sha,
+                                "contract_spec_sha256": spec_sha,
+                                "manifest": cache_manifest,
+                                "remote_fetch": remote_fetch_stats,
+                                "remote_upload": remote_upload_stats,
+                                "shared_leader_artifact": (leader_report["artifacts"][base_sym] if leader_report else None),
                             },
                             "qa_and_data": {
                                 "index_effective_run_id": index_run_id,
-                                "partitions_verified": len(leader_cands) + len(follower_cands),
+                                "partitions_verified": len(pair_all_cands),
                                 "follower_partitions_verified": len(follower_cands),
                                 "follower_compressed_bytes_total": f_bytes,
                                 "follower_compressed_gib": round(f_bytes / (2 ** 30), 3),
@@ -1230,11 +1450,11 @@ def run_batch_experiments(
                                 "meta_files_count": len(meta_files),
                                 "qa_day_report": qa_day_info,
                                 "protocol_audit": protocol_audit,
-                                "stream_status": follower_stream_report.get("status"),
-                                "stream_failed_items": follower_stream_report.get("failed_items"),
-                                "shared_leader_status": leader_report.get("status"),
-                                "shared_leader_failed_items": leader_report.get("failed_items"),
-                                "stream_peak_rss_mb": follower_stream_report.get("peak_rss_mb"),
+                                "stream_status": merged_stream_report.get("status"),
+                                "stream_failed_items": merged_stream_report.get("failed_items"),
+                                "shared_leader_status": (leader_report or {}).get("status") if leader_report else "skipped_remote_cache_hit",
+                                "shared_leader_failed_items": (leader_report or {}).get("failed_items") if leader_report else None,
+                                "stream_peak_rss_mb": merged_stream_report.get("peak_rss_mb"),
                             },
                             "anomalies": anom_diag,
                             "research": research,
@@ -1265,11 +1485,14 @@ def run_batch_experiments(
                     "base_symbol": base_sym,
                     "making_native_symbol": mak_native,
                     "elapsed_s": pair_elapsed,
+                    "cache_hit": cache_hit,
+                    "cache_reason": cache_reason,
+                    "cache_key": cache_key,
                     "follower_download_elapsed_s": round(f_dl_s, 1),
                     "follower_convert_elapsed_s": round(f_cv_s, 1),
                     "contract_spec": contract_spec,
-                    "stream_status": follower_stream_report.get("status"),
-                    "stream_failed_items": follower_stream_report.get("failed_items"),
+                    "stream_status": merged_stream_report.get("status"),
+                    "stream_failed_items": merged_stream_report.get("failed_items"),
                     "qa_day_gate_passed": (qa_day_info.get("strategy_exchanges_gate") or {}).get("passed"),
                     "protocol_affected_windows_count": len(protocol_audit.get("strategy_channels_affected_windows") or []),
                     "anomaly_episode_count": anom_diag.get("episode_count"),
@@ -1328,6 +1551,7 @@ def run_batch_experiments(
         raise
     finally:
         shutil.rmtree(AUTH, ignore_errors=True)
+        shutil.rmtree(CACHE_AUTH, ignore_errors=True)
         shutil.rmtree(SCRATCH, ignore_errors=True)
 
 
@@ -1340,6 +1564,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out-dir", type=Path, default=WORK, help="output directory for summary reports")
     p.add_argument("--cache-input-dir", type=Path, default=None,
                    help="optional read-only private cache directory with cache_manifest.json")
+    p.add_argument("--cache-rclone-conf", type=Path, default=None,
+                   help="optional explicit path to gdrive_cache.rclone.conf")
+    p.add_argument("--no-remote-cache", action="store_true",
+                   help="disable remote gdrive_cache lookup/upload for this run")
     p.add_argument("--collector-config", type=Path, default=DEFAULT_COLLECTOR_CONFIG)
     args = p.parse_args(argv)
     if args.batch_config:
@@ -1347,6 +1575,8 @@ def main(argv: list[str] | None = None) -> int:
         run_batch_experiments(
             bpath,
             out_dir=args.out_dir,
+            cache_rclone_conf=args.cache_rclone_conf,
+            disable_remote_cache=args.no_remote_cache,
             collector_config_path=args.collector_config,
         )
         return 0
@@ -1355,6 +1585,8 @@ def main(argv: list[str] | None = None) -> int:
         cfg_path,
         out_dir=args.out_dir,
         cache_input_dir=args.cache_input_dir,
+        cache_rclone_conf=args.cache_rclone_conf,
+        disable_remote_cache=args.no_remote_cache,
         collector_config_path=args.collector_config,
     )
     return 0
