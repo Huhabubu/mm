@@ -1,39 +1,12 @@
 {
-  "task": "kaggle/tasks/unified_backtest.py",
+  "task": "kaggle/tasks/gdrive_cache_write_test.py",
   "args": [
-    "--batch-config",
-    "configs/tokyo_l2_20261123_batch_3pairs.json"
+    "--folder-id",
+    "1ecNj9htsxGV2UgTUyPFZLV2-O2-eLaTd"
   ],
-  "files": [
-    "configs/tokyo_l2_20261123_batch_3pairs.json",
-    "configs/tokyo_l2_20261123_gate_btc.json",
-    "configs/tokyo_l2_20261123_gate_eth.json",
-    "configs/tokyo_l2_20261123_bybit_btc.json",
-    "configs/tokyo_l2_20261123_bitget_btc.json",
-    "scripts/tokyo_l2_exchange_adapters.py",
-    "scripts/tokyo_l2_experiment_config.py",
-    "scripts/tokyo_l2_bt_cache.py",
-    "scripts/tokyo_l2_research_stages.py",
-    "scripts/tokyo_l2_report_writer.py",
-    "scripts/tokyo_l2_bt_fetch.py",
-    "scripts/tokyo_l2_bt_convert.py",
-    "scripts/tokyo_l2_bt_stream_convert.py",
-    "scripts/core_glft_engine.py",
-    "scripts/core_glft_rules.py",
-    "scripts/g0_glft_baseline.py",
-    "scripts/g0_glft_rolling.py",
-    "scripts/g0_glft_event_driven.py",
-    "scripts/check_okx_hft_data.py",
-    "scripts/inspect_tardis.py",
-    "scripts/gate_basis_weighted_moments.py",
-    "scripts/analyze_gate_1645_fill_quality.py",
-    "scripts/audit_gate_stage5b_same_fill.py",
-    "kaggle/tasks/full_day_glft.py"
-  ],
-  "qa_days_dates": [
-    "2026-11-23"
-  ],
-  "qa_protocol_date": "2026-11-23",
-  "timeout_minutes": 320,
-  "note": "Unified batch full-day (2026-11-23 UTC) HBT 2.4.4 backtest & Stage 1/2/3/5A/5B research run for 3 pairs sequentially in one Kaggle job: Binance->Gate ETH, Binance->Bybit BTC, Binance->Bitget BTC. Single-pass shared Binance @bookTicker extraction (BTC+ETH) reused across all 3 pairs; 4 core models (glft, both_1p0, defensive_1p0, risk_side_pause); 0ms Binance delay, 1ms/1ms order latency, 0ms cooldown, primary zero-fee; Stage 4 & 5C remain pending."
+  "files": [],
+  "qa_days_dates": [],
+  "timeout_minutes": 15,
+  "note": "Standalone Google Drive cache write-permission probe using tokyo_l2_gdrive_sa.json from the existing private Kaggle credential dataset. Independent read-write Drive v3 API connection to folder 1ecNj9htsxGV2UgTUyPFZLV2-O2-eLaTd: upload one small test TXT file, download and verify content, report exact HTTP status codes and error reasons (especially storageQuotaExceeded). Does not modify raw-data read-only config, does not print credentials, does not run any backtest, and does not upload any other data."
 }
+
