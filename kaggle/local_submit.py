@@ -22,6 +22,7 @@ ALLOWED_TASKS = frozenset({
     "kaggle/tasks/unified_backtest.py",
     "kaggle/tasks/gdrive_cache_probe.py",
     "kaggle/tasks/convert_and_cache.py",
+    "kaggle/tasks/raw_data_audit.py",
 })
 
 

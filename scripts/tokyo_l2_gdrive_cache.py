@@ -34,10 +34,14 @@ import uuid
 
 from tokyo_l2_bt_cache import (
     CACHE_MANIFEST_FILE,
+    CACHE_SCHEMA_V2,
     REQUIRED_ARTIFACT_KINDS,
+    REQUIRED_ARTIFACT_KINDS_BY_ROLE,
     compute_cache_key,
+    compute_exchange_cache_key,
     sha256_file,
     verify_cache_dir,
+    verify_exchange_cache_dir,
 )
 
 CACHE_REMOTE_NAME = "gdrive_cache"
@@ -45,6 +49,8 @@ CACHE_CONF_FILENAME = "gdrive_cache.rclone.conf"
 EXPECTED_CACHE_SCOPE = "drive.file"
 DEFAULT_CACHE_FOLDER_ID = "1ecNj9htsxGV2UgTUyPFZLV2-O2-eLaTd"
 DEFAULT_REMOTE_PREFIX = "npz_cache"
+FORMAL_DECOUPLED_PREFIX = "converted_hbt"
+DIAGNOSTIC_DECOUPLED_PREFIX = "converted_hbt_diagnostic"
 
 DEFAULT_UPLOAD_TRANSFERS = 1
 DEFAULT_UPLOAD_CHECKERS = 2
@@ -849,3 +855,323 @@ class GDriveCacheClient:
             "files": verified_files,
             "manifest_roundtrip_sha256_verified": True,
         }
+
+    # ------------------------------------------------------------------
+    # Decoupled per-exchange v2 cache (`converted_hbt/<exchange>/<symbol>/<date>/<key>`)
+    # ------------------------------------------------------------------
+
+    def remote_exchange_cache_dir(
+        self,
+        *,
+        exchange: str,
+        base_symbol: str,
+        date_utc: str,
+        cache_key: str,
+        tier: str = "formal",
+    ) -> str:
+        prefix = FORMAL_DECOUPLED_PREFIX if tier == "formal" else DIAGNOSTIC_DECOUPLED_PREFIX
+        return "/".join([prefix, exchange, base_symbol, date_utc, cache_key])
+
+    def try_fetch_verified_exchange_cache(
+        self,
+        local_dir: Path,
+        *,
+        exchange: str,
+        cache_role: str,
+        base_symbol: str,
+        date_utc: str,
+        source_sha256: str,
+        converter_sha256: str,
+        converter_version: str,
+        contract_spec_sha256: str | None = None,
+        tier: str = "formal",
+        expected_qa_rules_sha: str | None = None,
+    ) -> tuple[bool, str, dict[str, Any] | None, dict[str, Any]]:
+        """Fail-closed download and SHA-256 verification of a decoupled per-exchange v2 cache."""
+        local_dir = Path(local_dir)
+        cache_key = compute_exchange_cache_key(
+            exchange=exchange,
+            cache_role=cache_role,
+            base_symbol=base_symbol,
+            date_utc=date_utc,
+            source_sha256=source_sha256,
+            converter_sha256=converter_sha256,
+            converter_version=converter_version,
+            contract_spec_sha256=contract_spec_sha256,
+            tier=tier,
+        )
+        remote_dir = self.remote_exchange_cache_dir(
+            exchange=exchange,
+            base_symbol=base_symbol,
+            date_utc=date_utc,
+            cache_key=cache_key,
+            tier=tier,
+        )
+        stats: dict[str, Any] = {
+            "schema": CACHE_SCHEMA_V2,
+            "tier": tier,
+            "exchange": exchange,
+            "cache_role": cache_role,
+            "remote_dir": remote_dir,
+            "cache_key": cache_key,
+            "download_elapsed_s": 0.0,
+            "downloaded_bytes": 0,
+            "files_downloaded": [],
+        }
+
+        local_dir.mkdir(parents=True, exist_ok=True)
+        t0 = time.time()
+        manifest_local = local_dir / CACHE_MANIFEST_FILE
+        proc = self._run_rclone(
+            [
+                "copyto",
+                *self.download_throttle_flags(),
+                f"{CACHE_REMOTE_NAME}:{remote_dir}/{CACHE_MANIFEST_FILE}",
+                str(manifest_local),
+            ],
+            timeout=300,
+            check=False,
+        )
+        if proc.returncode != 0 or not manifest_local.is_file():
+            shutil.rmtree(local_dir, ignore_errors=True)
+            stats["download_elapsed_s"] = round(time.time() - t0, 2)
+            return False, "remote_cache_v2_miss", None, stats
+
+        try:
+            manifest = json.loads(manifest_local.read_text(encoding="utf-8"))
+        except Exception as exc:
+            shutil.rmtree(local_dir, ignore_errors=True)
+            stats["download_elapsed_s"] = round(time.time() - t0, 2)
+            return False, f"remote_v2_unreadable_manifest:{type(exc).__name__}", None, stats
+
+        expected_meta = {
+            "schema": CACHE_SCHEMA_V2,
+            "tier": tier,
+            "cache_key": cache_key,
+            "exchange": exchange,
+            "cache_role": cache_role,
+            "base_symbol": base_symbol,
+            "date_utc": date_utc,
+            "source_sha256": source_sha256,
+            "converter_sha256": converter_sha256,
+            "converter_version": converter_version,
+            "contract_spec_sha256": contract_spec_sha256 or "",
+        }
+        for k, exp in expected_meta.items():
+            if manifest.get(k) != exp:
+                shutil.rmtree(local_dir, ignore_errors=True)
+                stats["download_elapsed_s"] = round(time.time() - t0, 2)
+                return False, f"remote_v2_mismatch:{k}", None, stats
+
+        if expected_qa_rules_sha:
+            if (manifest.get("qa_binding") or {}).get("expected_protocol_rules_sha") != expected_qa_rules_sha:
+                shutil.rmtree(local_dir, ignore_errors=True)
+                stats["download_elapsed_s"] = round(time.time() - t0, 2)
+                return False, "remote_v2_mismatch:expected_protocol_rules_sha", None, stats
+
+        artifacts = manifest.get("artifacts") or {}
+        aux_files = manifest.get("aux_files") or {}
+        for req in REQUIRED_ARTIFACT_KINDS_BY_ROLE[cache_role]:
+            if req not in artifacts:
+                shutil.rmtree(local_dir, ignore_errors=True)
+                stats["download_elapsed_s"] = round(time.time() - t0, 2)
+                return False, f"remote_v2_missing_artifact:{req}", None, stats
+
+        files_to_fetch: list[str] = []
+        for group in (artifacts, aux_files):
+            for kind, info in sorted(group.items()):
+                fname = str(info.get("file") or "")
+                if not fname or Path(fname).name != fname:
+                    shutil.rmtree(local_dir, ignore_errors=True)
+                    stats["download_elapsed_s"] = round(time.time() - t0, 2)
+                    return False, f"remote_v2_unsafe_filename:{kind}", None, stats
+                files_to_fetch.append(fname)
+
+        for fname in files_to_fetch:
+            dst = local_dir / fname
+            fproc = self._run_rclone(
+                [
+                    "copyto",
+                    *self.download_throttle_flags(),
+                    *self._retry_flags(),
+                    f"{CACHE_REMOTE_NAME}:{remote_dir}/{fname}",
+                    str(dst),
+                ],
+                timeout=1800,
+                check=False,
+            )
+            if fproc.returncode != 0 or not dst.is_file():
+                shutil.rmtree(local_dir, ignore_errors=True)
+                stats["download_elapsed_s"] = round(time.time() - t0, 2)
+                return False, f"remote_v2_download_failed:{fname}", None, stats
+            stats["files_downloaded"].append(fname)
+            stats["downloaded_bytes"] += dst.stat().st_size
+
+        stats["download_elapsed_s"] = round(time.time() - t0, 2)
+        ok, reason, verified_man = verify_exchange_cache_dir(
+            local_dir,
+            exchange=exchange,
+            cache_role=cache_role,
+            base_symbol=base_symbol,
+            date_utc=date_utc,
+            source_sha256=source_sha256,
+            converter_sha256=converter_sha256,
+            converter_version=converter_version,
+            contract_spec_sha256=contract_spec_sha256,
+            tier=tier,
+            expected_qa_rules_sha=expected_qa_rules_sha,
+        )
+        if not ok or verified_man is None:
+            shutil.rmtree(local_dir, ignore_errors=True)
+            return False, f"remote_v2_verify_failed:{reason}", None, stats
+        return True, "remote_cache_v2_hit_verified", verified_man, stats
+
+    def upload_and_verify_exchange_cache_dir(
+        self,
+        local_dir: Path,
+        *,
+        manifest: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Upload decoupled per-exchange v2 cache atomically without silently overwriting existing versions."""
+        local_dir = Path(local_dir)
+        tier = str(manifest["tier"])
+        remote_dir = self.remote_exchange_cache_dir(
+            exchange=str(manifest["exchange"]),
+            base_symbol=str(manifest["base_symbol"]),
+            date_utc=str(manifest["date_utc"]),
+            cache_key=str(manifest["cache_key"]),
+            tier=tier,
+        )
+        data_files: list[str] = []
+        for group in (manifest.get("artifacts") or {}, manifest.get("aux_files") or {}):
+            for kind in sorted(group.keys()):
+                fname = str(group[kind]["file"])
+                if Path(fname).name != fname:
+                    raise ValueError(f"unsafe v2 filename: {fname!r}")
+                data_files.append(fname)
+        ordered_files = [*data_files, CACHE_MANIFEST_FILE]
+
+        local_meta: dict[str, dict[str, Any]] = {}
+        for fname in ordered_files:
+            fpath = local_dir / fname
+            if not fpath.is_file():
+                raise FileNotFoundError(f"missing local v2 cache file before upload: {fpath}")
+            local_meta[fname] = {
+                "bytes": fpath.stat().st_size,
+                "md5": md5_file(fpath),
+                "sha256": sha256_file(fpath),
+            }
+
+        # Guard against silent overwrite: inspect existing remote files first
+        existing_entries = self.list_remote_files(remote_dir)
+        if existing_entries:
+            by_name_ex = {str(e.get("Name") or ""): e for e in existing_entries}
+            if CACHE_MANIFEST_FILE in by_name_ex:
+                all_match = True
+                for fname in ordered_files:
+                    ent = by_name_ex.get(fname)
+                    exp = local_meta[fname]
+                    r_size = int(ent.get("Size", -1)) if ent else -1
+                    r_md5 = str((ent.get("Hashes") or {}).get("md5") or "").lower() if ent else ""
+                    if r_size != exp["bytes"] or (r_md5 and r_md5 != exp["md5"]):
+                        all_match = False
+                        break
+                if all_match:
+                    return {
+                        "uploaded": False,
+                        "already_present": True,
+                        "verified": True,
+                        "schema": CACHE_SCHEMA_V2,
+                        "tier": tier,
+                        "remote_dir": remote_dir,
+                        "cache_key": str(manifest["cache_key"]),
+                        "upload_throttle_flags": self.upload_throttle_flags(),
+                        "upload_elapsed_s": 0.0,
+                        "verify_elapsed_s": 0.0,
+                        "total_bytes": sum(v["bytes"] for v in local_meta.values()),
+                        "files": {
+                            f: {"bytes": m["bytes"], "md5": m["md5"], "sha256": m["sha256"], "verified": True}
+                            for f, m in local_meta.items()
+                        },
+                        "manifest_roundtrip_sha256_verified": True,
+                    }
+                raise RuntimeError(
+                    f"refusing to silently overwrite existing remote v2 cache with mismatched content: {remote_dir}"
+                )
+
+        t0 = time.time()
+        self._run_rclone(
+            ["mkdir", *self.download_throttle_flags(), f"{CACHE_REMOTE_NAME}:{remote_dir}"],
+            timeout=300,
+            check=True,
+        )
+        for fname in ordered_files:
+            fpath = local_dir / fname
+            self._run_rclone(
+                [
+                    "copyto",
+                    *self.upload_throttle_flags(),
+                    *self._retry_flags(),
+                    str(fpath),
+                    f"{CACHE_REMOTE_NAME}:{remote_dir}/{fname}",
+                ],
+                timeout=3600,
+                check=True,
+            )
+        upload_elapsed = round(time.time() - t0, 2)
+
+        t_ver = time.time()
+        remote_entries = self.list_remote_files(remote_dir)
+        by_name = {str(e.get("Name") or ""): e for e in remote_entries}
+        verified_files: dict[str, dict[str, Any]] = {}
+        for fname in ordered_files:
+            entry = by_name.get(fname)
+            if entry is None:
+                raise RuntimeError(f"post-upload v2 verification failed: missing {remote_dir}/{fname}")
+            r_size = int(entry.get("Size", -1))
+            r_md5 = str((entry.get("Hashes") or {}).get("md5") or "").lower()
+            exp = local_meta[fname]
+            if r_size != exp["bytes"]:
+                raise RuntimeError(f"post-upload v2 size mismatch for {fname}: {r_size} != {exp['bytes']}")
+            if not r_md5 or r_md5 != exp["md5"]:
+                raise RuntimeError(f"post-upload v2 MD5 mismatch for {fname}: {r_md5!r} != {exp['md5']!r}")
+            verified_files[fname] = {
+                "bytes": r_size,
+                "md5": r_md5,
+                "sha256": exp["sha256"],
+                "verified": True,
+            }
+
+        with tempfile.TemporaryDirectory(prefix="tokyo_l2_v2_manifest_verify_") as td:
+            dl_manifest = Path(td) / CACHE_MANIFEST_FILE
+            self._run_rclone(
+                [
+                    "copyto",
+                    *self.download_throttle_flags(),
+                    *self._retry_flags(),
+                    f"{CACHE_REMOTE_NAME}:{remote_dir}/{CACHE_MANIFEST_FILE}",
+                    str(dl_manifest),
+                ],
+                timeout=300,
+                check=True,
+            )
+            if sha256_file(dl_manifest) != local_meta[CACHE_MANIFEST_FILE]["sha256"]:
+                raise RuntimeError("post-upload v2 manifest roundtrip SHA-256 mismatch")
+
+        verify_elapsed = round(time.time() - t_ver, 2)
+        return {
+            "uploaded": True,
+            "already_present": False,
+            "verified": True,
+            "schema": CACHE_SCHEMA_V2,
+            "tier": tier,
+            "remote_dir": remote_dir,
+            "cache_key": str(manifest["cache_key"]),
+            "upload_throttle_flags": self.upload_throttle_flags(),
+            "upload_elapsed_s": upload_elapsed,
+            "verify_elapsed_s": verify_elapsed,
+            "total_bytes": sum(v["bytes"] for v in verified_files.values()),
+            "files": verified_files,
+            "manifest_roundtrip_sha256_verified": True,
+        }
+
