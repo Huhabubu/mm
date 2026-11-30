@@ -61,18 +61,38 @@ def _peak_rss_mb() -> float:
 
 def setup_audit_env() -> dict[str, Any]:
     """Configure Kaggle env (rclone + read-only Drive [qa] + zstandard) and optional orjson."""
+    import importlib
+
     _ensure_sys_path()
     import unified_backtest as ub
 
     env_info = ub.setup_kaggle_env()
     orjson_installed = False
-    r_oj = subprocess.run(
-        [sys.executable, "-m", "pip", "install", "-q", "orjson"],
-        capture_output=True, text=True,
-    )
-    if r_oj.returncode == 0:
+    orjson_importable = False
+    orjson_err = ""
+    try:
+        import orjson  # noqa: F401
         orjson_installed = True
+        orjson_importable = True
+    except ImportError:
+        r_oj = subprocess.run(
+            [sys.executable, "-m", "pip", "install", "-q", "orjson"],
+            capture_output=True, text=True,
+        )
+        if r_oj.returncode == 0:
+            orjson_installed = True
+            importlib.invalidate_caches()
+            try:
+                import orjson  # noqa: F401
+                orjson_importable = True
+            except ImportError as exc:
+                orjson_err = f"{type(exc).__name__}: {exc}"
+        else:
+            orjson_err = (r_oj.stderr or r_oj.stdout or "")[-300:]
     env_info["orjson_installed"] = orjson_installed
+    env_info["orjson_importable"] = orjson_importable
+    if orjson_err:
+        env_info["orjson_error"] = orjson_err
     return env_info
 
 

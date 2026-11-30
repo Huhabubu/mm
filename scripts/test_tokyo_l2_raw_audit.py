@@ -254,6 +254,83 @@ class TestTokyoL2RawAudit(unittest.TestCase):
         self.assertEqual(r1["symbols"]["BTC"]["l2_quality"]["snapshot_count"], 2)  # u=1 counted as reset snapshot!
         self.assertEqual(r2["symbols"]["BTC"]["l2_quality"]["chain_breaks"], 1)
 
+    def test_fast_depth_book_exact_equivalence_large_book(self) -> None:
+        import random
+
+        rng = random.Random(20261123)
+        mult = 0.0001
+        bk = ra.FastDepthBook(multiplier=mult)
+        ref_b: dict[float, float] = {}
+        ref_a: dict[float, float] = {}
+
+        # 1. Start with a 1,000-level snapshot on each side
+        snap_b = [[f"{90000.0 + i * 0.5:.1f}", f"{rng.uniform(0.1, 20.0):.4f}"] for i in range(1000)]
+        snap_a = [[f"{95000.5 + i * 0.5:.1f}", f"{rng.uniform(0.1, 20.0):.4f}"] for i in range(1000)]
+        bk.apply(True, snap_b, snap_a)
+        for p, q in snap_b:
+            ref_b[float(p)] = float(q)
+        for p, q in snap_a:
+            ref_a[float(p)] = float(q)
+
+        def check_exact() -> None:
+            ok = bk.refresh_top10()
+            sb = sorted(ref_b.items(), reverse=True)[:10]
+            sa = sorted(ref_a.items())[:10]
+            exp_ok = bool(sb and sa and sb[0][0] < sa[0][0])
+            self.assertEqual(ok, exp_ok)
+            self.assertEqual(bk.best_bid, sb[0][0] if sb else 0.0)
+            self.assertEqual(bk.best_ask, sa[0][0] if sa else 0.0)
+            self.assertAlmostEqual(bk.bid_notional_1, sb[0][0] * sb[0][1] * mult if sb else 0.0, places=6)
+            self.assertAlmostEqual(bk.bid_notional_5, sum(p * q * mult for p, q in sb[:5]), places=6)
+            self.assertAlmostEqual(bk.bid_notional_10, sum(p * q * mult for p, q in sb[:10]), places=6)
+            self.assertAlmostEqual(bk.ask_notional_1, sa[0][0] * sa[0][1] * mult if sa else 0.0, places=6)
+            self.assertAlmostEqual(bk.ask_notional_5, sum(p * q * mult for p, q in sa[:5]), places=6)
+            self.assertAlmostEqual(bk.ask_notional_10, sum(p * q * mult for p, q in sa[:10]), places=6)
+
+        check_exact()
+
+        # 2. Apply 500 random deltas including sweeping top 20 levels, inserting new top levels, and deep updates
+        for step in range(500):
+            db = []
+            da = []
+            if step % 25 == 0 and ref_b:
+                # Sweep top 18 bids (forces refill from full 1000-level book)
+                for p, _ in sorted(ref_b.items(), reverse=True)[:18]:
+                    db.append([str(p), "0"])
+                    ref_b.pop(p, None)
+            if step % 25 == 12 and ref_a:
+                # Sweep top 18 asks
+                for p, _ in sorted(ref_a.items())[:18]:
+                    da.append([str(p), "0"])
+                    ref_a.pop(p, None)
+            for _ in range(15):
+                pb = 90000.0 + rng.randint(0, 1050) * 0.5
+                qb = 0.0 if rng.random() < 0.35 else round(rng.uniform(0.1, 30.0), 4)
+                db.append([f"{pb:.1f}", str(qb)])
+                if qb == 0.0:
+                    ref_b.pop(pb, None)
+                else:
+                    ref_b[pb] = qb
+                pa = 95000.5 + rng.randint(0, 1050) * 0.5
+                qa = 0.0 if rng.random() < 0.35 else round(rng.uniform(0.1, 30.0), 4)
+                da.append([f"{pa:.1f}", str(qa)])
+                if qa == 0.0:
+                    ref_a.pop(pa, None)
+                else:
+                    ref_a[pa] = qa
+            bk.apply(False, db, da)
+            check_exact()
+
+        # 3. Shrink to tiny book (<10 levels) and empty book
+        bk.apply(True, [["100.0", "1.0"], ["99.0", "2.0"]], [["101.0", "3.0"]])
+        ref_b = {100.0: 1.0, 99.0: 2.0}
+        ref_a = {101.0: 3.0}
+        check_exact()
+        bk.apply(False, [["100.0", "0"], ["99.0", "0"]], [["101.0", "0"]])
+        ref_b.clear()
+        ref_a.clear()
+        check_exact()
+
 
 if __name__ == "__main__":
     unittest.main()

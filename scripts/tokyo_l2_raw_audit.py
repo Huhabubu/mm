@@ -17,6 +17,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
+from heapq import nlargest as _nlargest, nsmallest as _nsmallest
 import io
 import json
 import math
@@ -24,6 +25,8 @@ from pathlib import Path
 import resource
 import time
 from typing import Any
+
+_INF = math.inf
 
 import zstandard as zstd
 
@@ -384,13 +387,13 @@ def compute_effective_coverage(
 # ---------------------------------------------------------------------------
 
 class FastDepthBook:
-    """Full orderbook dict with lazy cached top-10 sorted bid/ask notional computation."""
+    """Full orderbook dict with exact incremental top-24 cache for O(1) top-10 notional updates."""
 
     __slots__ = (
         "bids", "asks", "multiplier",
         "_dirty_bid", "_dirty_ask",
-        "_top_bids", "_top_asks",
-        "_min_top10_bid", "_max_top10_ask",
+        "_top_bid_map", "_top_ask_map",
+        "_floor_bid", "_ceil_ask",
         "best_bid", "best_ask",
         "bid_notional_1", "bid_notional_5", "bid_notional_10",
         "ask_notional_1", "ask_notional_5", "ask_notional_10",
@@ -402,10 +405,10 @@ class FastDepthBook:
         self.multiplier = float(multiplier)
         self._dirty_bid = True
         self._dirty_ask = True
-        self._top_bids: list[tuple[float, float]] = []
-        self._top_asks: list[tuple[float, float]] = []
-        self._min_top10_bid = -math.inf
-        self._max_top10_ask = math.inf
+        self._top_bid_map: dict[float, float] = {}
+        self._top_ask_map: dict[float, float] = {}
+        self._floor_bid = -_INF
+        self._ceil_ask = _INF
         self.best_bid = 0.0
         self.best_ask = 0.0
         self.bid_notional_1 = 0.0
@@ -418,10 +421,12 @@ class FastDepthBook:
     def clear(self) -> None:
         self.bids.clear()
         self.asks.clear()
+        self._top_bid_map.clear()
+        self._top_ask_map.clear()
         self._dirty_bid = True
         self._dirty_ask = True
-        self._min_top10_bid = -math.inf
-        self._max_top10_ask = math.inf
+        self._floor_bid = -_INF
+        self._ceil_ask = _INF
         self.best_bid = 0.0
         self.best_ask = 0.0
 
@@ -429,16 +434,22 @@ class FastDepthBook:
         """Apply snapshot or delta levels. Returns (invalid_price_count, invalid_qty_count)."""
         invalid_px = 0
         invalid_qty = 0
+        bids = self.bids
+        asks = self.asks
+        top_b = self._top_bid_map
+        top_a = self._top_ask_map
         if is_snapshot:
-            self.bids.clear()
-            self.asks.clear()
+            bids.clear()
+            asks.clear()
+            top_b.clear()
+            top_a.clear()
             self._dirty_bid = True
             self._dirty_ask = True
-            self._min_top10_bid = -math.inf
-            self._max_top10_ask = math.inf
+            # Sentinel bounds: refill top-24 cache once in refresh_top10() instead of touching top maps during snapshot
+            self._floor_bid = _INF
+            self._ceil_ask = -_INF
 
-        bids = self.bids
-        min_b10 = self._min_top10_bid
+        floor_b = self._floor_bid
         dirty_b = self._dirty_bid
         if raw_bids:
             for lv in raw_bids:
@@ -448,23 +459,24 @@ class FastDepthBook:
                 except (ValueError, TypeError, IndexError):
                     invalid_px += 1
                     continue
-                if not math.isfinite(px) or px <= 0.0:
+                if not (0.0 < px < _INF):
                     invalid_px += 1
                     continue
-                if not math.isfinite(qty) or qty < 0.0:
+                if not (0.0 <= qty < _INF):
                     invalid_qty += 1
                     continue
                 if qty == 0.0:
-                    if bids.pop(px, None) is not None and px >= min_b10:
+                    if bids.pop(px, None) is not None and px >= floor_b:
+                        top_b.pop(px, None)
                         dirty_b = True
                 else:
                     bids[px] = qty
-                    if px >= min_b10 or len(bids) <= 10:
+                    if px >= floor_b:
+                        top_b[px] = qty
                         dirty_b = True
         self._dirty_bid = dirty_b
 
-        asks = self.asks
-        max_a10 = self._max_top10_ask
+        ceil_a = self._ceil_ask
         dirty_a = self._dirty_ask
         if raw_asks:
             for lv in raw_asks:
@@ -474,18 +486,20 @@ class FastDepthBook:
                 except (ValueError, TypeError, IndexError):
                     invalid_px += 1
                     continue
-                if not math.isfinite(px) or px <= 0.0:
+                if not (0.0 < px < _INF):
                     invalid_px += 1
                     continue
-                if not math.isfinite(qty) or qty < 0.0:
+                if not (0.0 <= qty < _INF):
                     invalid_qty += 1
                     continue
                 if qty == 0.0:
-                    if asks.pop(px, None) is not None and px <= max_a10:
+                    if asks.pop(px, None) is not None and px <= ceil_a:
+                        top_a.pop(px, None)
                         dirty_a = True
                 else:
                     asks[px] = qty
-                    if px <= max_a10 or len(asks) <= 10:
+                    if px <= ceil_a:
+                        top_a[px] = qty
                         dirty_a = True
         self._dirty_ask = dirty_a
         return invalid_px, invalid_qty
@@ -494,20 +508,31 @@ class FastDepthBook:
         """Recompute top-10 bid/ask notional if dirty. Returns True iff valid uncrossed book."""
         mult = self.multiplier
         if self._dirty_bid:
-            if not self.bids:
-                self._top_bids = []
-                self._min_top10_bid = -math.inf
+            bids = self.bids
+            if not bids:
+                self._top_bid_map.clear()
+                self._floor_bid = -_INF
                 self.best_bid = 0.0
                 self.bid_notional_1 = self.bid_notional_5 = self.bid_notional_10 = 0.0
             else:
-                # For 50-level books, sorted is super fast in C; for 1000-level Binance, heapq.nlargest is faster
-                if len(self.bids) <= 64:
-                    top = sorted(self.bids.items(), reverse=True)[:10]
+                top_b = self._top_bid_map
+                if len(top_b) < 10 and len(bids) > len(top_b):
+                    if len(bids) <= 32:
+                        self._top_bid_map = bids.copy()
+                        self._floor_bid = -_INF
+                        top = sorted(self._top_bid_map.items(), reverse=True)[:10]
+                    else:
+                        top24 = _nlargest(24, bids.items())
+                        self._top_bid_map = dict(top24)
+                        self._floor_bid = top24[-1][0]
+                        top = top24[:10]
                 else:
-                    import heapq
-                    top = heapq.nlargest(10, self.bids.items())
-                self._top_bids = top
-                self._min_top10_bid = top[-1][0] if len(top) >= 10 else -math.inf
+                    sorted_top = sorted(top_b.items(), reverse=True)
+                    if len(sorted_top) > 32:
+                        sorted_top = sorted_top[:24]
+                        self._top_bid_map = dict(sorted_top)
+                        self._floor_bid = sorted_top[-1][0]
+                    top = sorted_top[:10]
                 self.best_bid = top[0][0]
                 s1 = top[0][0] * top[0][1] * mult
                 s5 = s1
@@ -523,19 +548,31 @@ class FastDepthBook:
             self._dirty_bid = False
 
         if self._dirty_ask:
-            if not self.asks:
-                self._top_asks = []
-                self._max_top10_ask = math.inf
+            asks = self.asks
+            if not asks:
+                self._top_ask_map.clear()
+                self._ceil_ask = _INF
                 self.best_ask = 0.0
                 self.ask_notional_1 = self.ask_notional_5 = self.ask_notional_10 = 0.0
             else:
-                if len(self.asks) <= 64:
-                    top = sorted(self.asks.items())[:10]
+                top_a = self._top_ask_map
+                if len(top_a) < 10 and len(asks) > len(top_a):
+                    if len(asks) <= 32:
+                        self._top_ask_map = asks.copy()
+                        self._ceil_ask = _INF
+                        top = sorted(self._top_ask_map.items())[:10]
+                    else:
+                        top24 = _nsmallest(24, asks.items())
+                        self._top_ask_map = dict(top24)
+                        self._ceil_ask = top24[-1][0]
+                        top = top24[:10]
                 else:
-                    import heapq
-                    top = heapq.nsmallest(10, self.asks.items())
-                self._top_asks = top
-                self._max_top10_ask = top[-1][0] if len(top) >= 10 else math.inf
+                    sorted_top = sorted(top_a.items())
+                    if len(sorted_top) > 32:
+                        sorted_top = sorted_top[:24]
+                        self._top_ask_map = dict(sorted_top)
+                        self._ceil_ask = sorted_top[-1][0]
+                    top = sorted_top[:10]
                 self.best_ask = top[0][0]
                 s1 = top[0][0] * top[0][1] * mult
                 s5 = s1
@@ -823,20 +860,18 @@ class SymbolAuditState:
         window_id: str,
         seq: int | None = None,
     ) -> None:
-        self.ch_bbo.close_unverified(wall_ns, window_id)
-        self.ch_bbo.observe_message(wall_ns, exch_ts_ns)
+        ch = self.ch_bbo
+        if ch.unverified_open_ns is not None:
+            ch.close_unverified(wall_ns, window_id)
+        ch.observe_message(wall_ns, exch_ts_ns)
         if seq is not None:
             if self.bbo_seq_prev is not None and seq < self.bbo_seq_prev:
                 self.bbo_seq_regressions += 1
             self.bbo_seq_prev = seq
 
-        self._advance_bbo_tw(wall_ns, mark_gap=False)
-        if not (math.isfinite(bid_px) and math.isfinite(ask_px) and math.isfinite(bid_qty) and math.isfinite(ask_qty)):
-            self.bbo_invalid_px_qty += 1
-            self.bbo_valid = False
-            self.bbo_last_valid_ns = None
-            return
-        if bid_px <= 0.0 or ask_px <= 0.0 or bid_qty < 0.0 or ask_qty < 0.0:
+        if self.bbo_valid and self.bbo_last_valid_ns is not None:
+            self._advance_bbo_tw(wall_ns, mark_gap=False)
+        if not (0.0 < bid_px < _INF and 0.0 < ask_px < _INF and 0.0 <= bid_qty < _INF and 0.0 <= ask_qty < _INF):
             self.bbo_invalid_px_qty += 1
             self.bbo_valid = False
             self.bbo_last_valid_ns = None
@@ -847,7 +882,7 @@ class SymbolAuditState:
             self.bbo_last_valid_ns = None
             return
 
-        if self.ch_bbo.gap_open_ns is None:
+        if ch.gap_open_ns is None:
             self.bbo_bid = bid_px
             self.bbo_ask = ask_px
             self.bbo_valid = True
