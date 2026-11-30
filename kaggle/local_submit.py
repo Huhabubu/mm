@@ -214,6 +214,7 @@ def main():
     if task not in ALLOWED_TASKS:
         raise ValueError(f"unsupported task {task!r}; allowed: {sorted(ALLOWED_TASKS)}")
     is_cache_probe = task == "kaggle/tasks/gdrive_cache_probe.py"
+    skip_stage_qa = task in ("kaggle/tasks/gdrive_cache_probe.py", "kaggle/tasks/raw_data_audit.py")
     if not is_cache_probe and not args.cred_dataset:
         raise ValueError(f"--cred-dataset is required for {task}")
     if is_cache_probe and not args.cache_cred_dataset:
@@ -247,7 +248,7 @@ def main():
             path = (repo / f).resolve()
             if not path.is_relative_to(repo.resolve()) or not path.is_file():
                 raise ValueError(f"invalid/uncommitted job input: {f}")
-        if not is_cache_probe:
+        if not skip_stage_qa:
             dates = selected_dates(repo, job)
             prov = stage_qa(root, args.qa_ref, args.rules_ref, repo, scratch, dates)
             print("QA snapshot:", prov["qa_state_sha"], "missing protocol windows:", len(prov["missing_protocol_windows"]))

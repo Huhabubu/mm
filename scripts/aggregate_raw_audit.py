@@ -368,8 +368,10 @@ def _classify_market_eligibility(
     # Category assignment strictly matching Section 7 (never auto-exempting!)
     if integrity_errors:
         category = "confirmed_real_gap" if has_confirmed_loss else "insufficient_evidence"
-    elif has_confirmed_loss or has_unplanned_gap or confirmed_gap_ms > 0.0 or unplanned_unver_ms > 0.0:
+    elif has_confirmed_loss or confirmed_gap_ms > 0.0 or mak_sym["l2_quality"]["chain_breaks"] > 0 or mak_sym["l2_quality"]["missing_anchor"] > 0:
         category = "confirmed_real_gap"
+    elif has_unplanned_gap or unplanned_unver_ms > 0.0:
+        category = "unplanned_failover_continuity_unverified"
     elif has_planned_unverified or init_unver_ms > 0.0:
         category = "planned_rotation_continuity_unverified"
     elif has_planned_rotation:
@@ -378,7 +380,7 @@ def _classify_market_eligibility(
         category = "strategy_channels_complete_verified"
 
     # Strict formal eligibility: ONLY completely verified with zero confirmed gaps and zero unverified intervals
-    # (planned rotation with unverified switch/refresh is NOT auto-exempted; flagged transparently!)
+    # (planned rotation / unplanned failover unverified windows are NOT auto-exempted; flagged transparently!)
     strict_formal = category in ("strategy_channels_complete_verified", "planned_rotation_verified_no_gap")
 
     # Effective coverage (union of Binance BBO + Maker strategy channels)
