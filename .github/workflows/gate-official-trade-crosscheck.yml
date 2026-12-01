@@ -8,91 +8,95 @@ permissions:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 7
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - name: Check official public sources
-        shell: bash
+      - name: Crosscheck timestamp, price, size and ID gaps
         run: |
           python - <<'PY'
-          import csv, gzip, io, json, pathlib, time, urllib.request, urllib.parse, urllib.error
+          import json, time, pathlib, urllib.request, urllib.parse, urllib.error
           from decimal import Decimal
           from concurrent.futures import ThreadPoolExecutor
-          expected_id = "990639235"
-          expected_ts = Decimal("1795442315004")
-          expected_price = Decimal("1792.51")
-          expected_size = Decimal("1")
-          headers = {"User-Agent":"Gate-public-data-crosscheck/1.0","Accept":"application/json","X-Gate-Size-Decimal":"1"}
-          archive_url = "https://download.gatedata.org/futures_usdt/trades/202611/ETH_USDT-202611.csv.gz"
-          query = urllib.parse.urlencode({"contract":"ETH_USDT","from":1795442314,"to":1795442317,"limit":1000})
-          rest_url = "https://api.gateio.ws/api/v4/futures/usdt/trades?" + query
-          def compare(ts_ms, price, size):
-              return {"timestamp_delta_ms":str(ts_ms-expected_ts),"price_equal":Decimal(str(price))==expected_price,"signed_size_equal":Decimal(str(size))==expected_size}
-          def rest():
-              out={"source":rest_url}
+          # Fixed samples extracted from independently inspected local archives; only comparisons persisted.
+          samples=[
+              ("ETH_USDT",990639235,1795442315004,"1792.51","1","delayed"),
+              ("ETH_USDT",990661059,1795442399168,"1810.59","329.4","delayed"),
+              ("ETH_USDT",990682036,1795442497104,"1799.79","-120.1","delayed"),
+              ("ETH_USDT",990904380,1795444227612,"1823.2","35.1","delayed"),
+              ("ETH_USDT",990908447,1795444240041,"1820.69","-19.2","delayed"),
+              ("BTC_USDT",900294632,1795958555266,"59418.5","151","delayed"),
+              ("BTC_USDT",900309851,1795958597781,"59752.2","-1","delayed"),
+              ("BTC_USDT",900312255,1795958603862,"59734","679","delayed"),
+              ("BTC_USDT",900341738,1795958733621,"59814.5","1","delayed"),
+              ("BTC_USDT",893527327,1795477500007,"61147.6","1","control"),
+              ("ETH_USDT",991795692,1795477500020,"1705.36","15","control"),
+              ("ETH_USDT",999003445,1795958100208,"1632.8","-30.7","control"),
+              ("BTC_USDT",900286209,1795958100457,"58866","294","control")
+          ]
+          gaps=[
+              ("ETH_USDT",990639235,1795442315004,990639237,1795442315025),
+              ("ETH_USDT",990651243,1795442372628,990651500,1795442373192),
+              ("ETH_USDT",990651760,1795442374026,990651835,1795442374337),
+              ("ETH_USDT",990652912,1795442377382,990653009,1795442377890),
+              ("ETH_USDT",990653543,1795442378957,990653837,1795442379719),
+              ("BTC_USDT",892777626,1795444224809,892777628,1795444224828),
+              ("ETH_USDT",990903609,1795444225603,990903611,1795444225636),
+              ("ETH_USDT",999012785,1795958549484,999012787,1795958549534),
+              ("ETH_USDT",999013004,1795958550041,999013006,1795958550043),
+              ("ETH_USDT",999015360,1795958553456,999015362,1795958553458)
+          ]
+          def fetch(contract,lo,hi):
+              q=urllib.parse.urlencode({"contract":contract,"from":lo//1000,"to":hi//1000+1,"limit":1000})
+              req=urllib.request.Request("https://api.gateio.ws/api/v4/futures/usdt/trades?"+q,headers={"User-Agent":"Gate-public-data-crosscheck/1.0","X-Gate-Size-Decimal":"1","Accept":"application/json"})
+              with urllib.request.urlopen(req,timeout=20) as r:
+                  rows=json.load(r,parse_float=Decimal)
+              if not isinstance(rows,list): raise ValueError("not a list")
+              return rows
+          def normalize(x):
+              v=Decimal(str(x["create_time_ms"]))
+              # REST has been observed returning decimal Unix seconds in create_time_ms.
+              # Detect magnitude, not whether the expected timestamp matches.
+              if Decimal("1000000000")<=v<Decimal("10000000000"):
+                  ts=v*1000
+                  unit="decimal_seconds"
+              elif Decimal("1000000000000")<=v<Decimal("10000000000000"):
+                  ts=v
+                  unit="milliseconds"
+              else: raise ValueError("unrecognized timestamp magnitude")
+              check=None
+              if x.get("create_time") is not None:
+                  check=abs(ts-Decimal(str(x["create_time"]))*1000)<1000
+              return ts,unit,check
+          def audit_sample(s):
+              contract,tid,ts,price,size,group=s
+              out={"contract":contract,"id":tid,"group":group}
               try:
-                  with urllib.request.urlopen(urllib.request.Request(rest_url,headers=headers),timeout=20) as r:
-                      out["http_status"]=r.status
-                      rows=json.load(r,parse_float=Decimal)
-                  if not isinstance(rows,list):
-                      out["status"]="unexpected_response"
-                      return out
-                  out["returned_rows"]=len(rows)
-                  hits=[x for x in rows if str(x.get("id"))==expected_id]
-                  out["matched_count"]=len(hits)
-                  out["status"]="matched" if hits else "id_not_returned"
-                  for x in hits:
-                      if x.get("create_time_ms") is not None:
-                          ts=Decimal(str(x["create_time_ms"]))
-                          unit="ms"
-                      elif x.get("create_time_us") is not None:
-                          ts=Decimal(str(x["create_time_us"]))/1000
-                          unit="us"
-                      else:
-                          ts=Decimal(str(x["create_time"]))*1000
-                          unit="seconds"
-                      out["comparison"]=compare(ts,x["price"],x["size"])
-                      out["timestamp_field_unit"]=unit
-                      out["timestamp_decimal_places"]=max(0,-ts.as_tuple().exponent)
-                  return out
-              except urllib.error.HTTPError as e:
-                  out.update(status="http_error",http_status=e.code)
-              except Exception as e:
-                  out.update(status="error",error=type(e).__name__+":"+str(e)[:160])
+                  rows=fetch(contract,ts,ts)
+                  hits=[x for x in rows if int(x["id"])==tid]
+                  out.update(returned=len(rows),matches=len(hits))
+                  if len(hits)!=1: return out
+                  x=hits[0]
+                  t,u,c=normalize(x)
+                  out.update(timestamp_delta_ms=str(t-Decimal(ts)),rest_unit=u,create_time_consistent=c,price_equal=Decimal(str(x["price"]))==Decimal(price),size_equal=Decimal(str(x["size"]))==Decimal(size))
+              except Exception as e: out.update(error=type(e).__name__+":"+str(e)[:150])
               return out
-          def archive():
-              out={"source":archive_url}
+          def audit_gap(g):
+              contract,a,ta,b,tb=g
+              out={"contract":contract,"left_id":a,"right_id":b,"id_slots":b-a-1}
               try:
-                  start=time.monotonic()
-                  req=urllib.request.Request(archive_url,headers={"User-Agent":headers["User-Agent"]})
-                  with urllib.request.urlopen(req,timeout=25) as r:
-                      out["http_status"]=r.status
-                      out["content_length"]=r.headers.get("Content-Length")
-                      with gzip.GzipFile(fileobj=r) as gz:
-                          reader=csv.reader(io.TextIOWrapper(gz,encoding="utf-8",errors="strict"))
-                          for i,row in enumerate(reader,1):
-                              if i==1:
-                                  out["first_row_column_count"]=len(row)
-                                  # Official documented futures CSV: timestamp, dealid, price, size
-                                  out["first_row_header"]=row if row and row[0].strip().lower() in ("timestamp","time","create_time") else None
-                              if len(row)>=4 and row[1].strip()==expected_id:
-                                  ts=Decimal(row[0].strip())*1000
-                                  out.update(status="matched",rows_scanned=i,comparison=compare(ts,row[2],row[3]),timestamp_unit="seconds",source_timestamp_resolution_ms=str(Decimal(1000).scaleb(Decimal(row[0].strip()).as_tuple().exponent)))
-                                  return out
-                              if i%10000==0 and time.monotonic()-start>180:
-                                  out.update(status="time_budget_exceeded",rows_scanned=i)
-                                  return out
-                          out.update(status="id_not_found_at_eof",rows_scanned=i if 'i' in locals() else 0)
-              except urllib.error.HTTPError as e:
-                  out.update(status="http_error",http_status=e.code)
-              except Exception as e:
-                  out.update(status="error",error=type(e).__name__+":"+str(e)[:160])
+                  rows=fetch(contract,ta,tb)
+                  byid={int(x["id"]):x for x in rows}
+                  inside=[x for k,x in byid.items() if a<k<b]
+                  out.update(returned=len(rows),both_boundaries_present=a in byid and b in byid,official_between_count=len(inside),official_internal_true=sum(x.get("is_internal") is True for x in inside),official_internal_absent=sum("is_internal" not in x for x in inside),official_nonzero_size=sum(Decimal(str(x["size"]))!=0 for x in inside))
+              except Exception as e: out.update(error=type(e).__name__+":"+str(e)[:150])
               return out
-          with ThreadPoolExecutor(max_workers=2) as pool:
-              a=pool.submit(archive)
-              b=pool.submit(rest)
-              report={"contract":"ETH_USDT","target_trade_id":expected_id,"scope":"single known delayed public trade; no raw data or secrets persisted","archive":a.result(),"rest":b.result()}
-          p=pathlib.Path("reports/gate_official_trade_crosscheck_20261201.json")
+          with ThreadPoolExecutor(max_workers=3) as p:
+              sample_results=list(p.map(audit_sample,samples))
+              gap_results=list(p.map(audit_gap,gaps))
+          def passed(x):
+              return x.get("matches")==1 and x.get("timestamp_delta_ms") is not None and Decimal(x["timestamp_delta_ms"])==0 and x.get("price_equal") is True and x.get("size_equal") is True
+          report={"schema":"gate_official_trade_crosscheck_v2","samples":sample_results,"sample_passed":sum(map(passed,sample_results)),"sample_count":len(samples),"gaps":gap_results,"gap_windows_both_boundaries":sum(g.get("both_boundaries_present",False) for g in gap_results),"official_missing_from_local_between_confirmed_boundaries":sum(g.get("official_between_count",0) for g in gap_results if g.get("both_boundaries_present"))}
+          p=pathlib.Path("reports/gate_official_trade_crosscheck_v2_20261201.json")
           p.parent.mkdir(exist_ok=True)
           p.write_text(json.dumps(report,indent=2)+"\n")
           print(json.dumps(report,indent=2))
@@ -101,6 +105,6 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add reports/gate_official_trade_crosscheck_20261201.json
-          git commit -m "audit: record Gate official public trade crosscheck"
+          git add -f reports/gate_official_trade_crosscheck_v2_20261201.json
+          git commit -m "audit: record multi-sample Gate REST comparisons and gap checks"
           git push origin HEAD:refs/heads/audit/gate-official-trades-20261201
