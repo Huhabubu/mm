@@ -646,6 +646,7 @@ def _run_exchange_series_worker(worker_spec: dict[str, Any]) -> dict[str, Any]:
                     full_day_mode=full_day_mode,
                     allow_any_date_for_test=allow_any_date_for_test,
                     allow_partial_seed_for_test=allow_partial_seed_for_test,
+                    cleanup_intraday_checkpoint_on_complete=True,
                 )
                 summary = _summarize_day_report(
                     report,
@@ -943,14 +944,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--checks", nargs="+", default=list(DEFAULT_INCREMENTAL_CHECKS), choices=ALL_CHECKS)
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--stage-root", type=Path, default=None)
+    ap.add_argument("--seed-dir", type=Path, default=None, help="Optional dir with prior-batch day_end_checkpoint_*.json.gz files")
     ap.add_argument("--exchange-workers", type=int, default=None, help="Override auto-planned ProcessPoolExecutor workers")
     ap.add_argument("--prefetch-size", type=int, default=None, help="Override auto-planned per-process prefetch queue")
     ap.add_argument("--download-workers", type=int, default=None, help="Override auto-planned per-process download threads")
-    ap.add_argument("--checkpoint-every", type=int, default=16)
+    ap.add_argument("--checkpoint-every", type=int, default=32)
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--full-day", action="store_true")
     ap.add_argument("--partial-day", action="store_true")
     ap.add_argument("--skip-kaggle-setup", action="store_true")
+    ap.add_argument("--skip-preflight", action="store_true")
     ap.add_argument("--dry-run-plan", action="store_true", help="Print host resource probe + execution plan and exit")
     ap.add_argument("--git-sha", default="")
     ap.add_argument("--collector-sha", default="")
@@ -976,8 +979,43 @@ def main(argv: list[str] | None = None) -> int:
         from kaggle.tasks import raw_data_audit as legacy_rda
         import unified_backtest as ub
 
-        legacy_rda.setup_audit_env()
+        setup_info = legacy_rda.setup_audit_env()
+        print("KAGGLE_ENV_SETUP", json.dumps(setup_info, ensure_ascii=False), flush=True)
         auth_dir_to_clean = ub.AUTH
+
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    # Restore any prior-batch day-end seed checkpoints into out_dir (e.g., Batch 1 -> Batch 2 2026-11-26)
+    if args.seed_dir is not None and Path(args.seed_dir).is_dir():
+        from audit.checkpoint import load_checkpoint
+
+        restored_seeds: list[dict[str, Any]] = []
+        for sp in sorted(Path(args.seed_dir).glob("day_end_checkpoint_*.json.gz")):
+            dst = args.out_dir / sp.name
+            if not dst.exists():
+                shutil.copy2(sp, dst)
+            ckpt = load_checkpoint(dst)
+            restored_seeds.append({
+                "file": dst.name,
+                "exchange": ckpt.get("exchange"),
+                "date_utc": ckpt.get("date_utc"),
+                "complete_96_windows": ckpt.get("complete_96_windows"),
+                "last_rx_seq": ckpt.get("last_rx_seq"),
+            })
+        print("PRIOR_BATCH_SEEDS_RESTORED", json.dumps(restored_seeds, ensure_ascii=False), flush=True)
+
+    # Lightweight spawn-process environment & dependency preflight BEFORE any download (Operational Safeguard #1)
+    if not args.skip_preflight:
+        pf = run_spawn_preflight_check(source_mode=args.source_mode, remote=args.remote)
+        print("SPAWN_PREFLIGHT_OK", json.dumps(pf, ensure_ascii=False), flush=True)
+        plan_preview = plan_execution_resources(
+            args.exchanges,
+            stage_root=args.stage_root,
+            out_dir=args.out_dir,
+            requested_exchange_workers=args.exchange_workers,
+            requested_prefetch_size=args.prefetch_size,
+            requested_download_workers=args.download_workers,
+        )
+        print("EXECUTION_PLAN", json.dumps(plan_preview.to_dict(), ensure_ascii=False), flush=True)
 
     local_day_dirs: dict[str, dict[str, Path]] | None = None
     if args.source_mode == "local":
@@ -1018,6 +1056,64 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         if auth_dir_to_clean is not None:
             shutil.rmtree(auth_dir_to_clean, ignore_errors=True)
+
+
+def _spawn_preflight_probe(spec: dict[str, Any]) -> dict[str, Any]:
+    """Executed inside a real `spawn` child process to verify PYTHONPATH, imports, and rclone access."""
+    import importlib
+    import subprocess
+
+    source_mode = str(spec["source_mode"])
+    remote = str(spec.get("remote") or "qa:")
+    modules = ["zstandard", "audit.scheduler", "audit.runner", "scripts.tokyo_l2_raw_audit"]
+    if source_mode == "rclone":
+        modules.extend([
+            "hourly_incremental_qa",
+            "tokyo_l2_exchange_adapters",
+            "scripts.tokyo_l2_bt_fetch",
+            "kaggle.tasks.raw_data_audit",
+        ])
+    imported: dict[str, bool] = {}
+    for mod in modules:
+        importlib.import_module(mod)
+        imported[mod] = True
+
+    orjson_ok = False
+    try:
+        import orjson  # noqa: F401
+        orjson_ok = True
+    except ImportError:
+        orjson_ok = False
+
+    rclone_ok: bool | None = None
+    if source_mode == "rclone":
+        proc = subprocess.run(
+            ["rclone", "lsf", f"{remote}meta", "--max-depth", "1"],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"rclone preflight failed (rc={proc.returncode}): {(proc.stderr or proc.stdout)[-400:]}")
+        rclone_ok = True
+
+    return {
+        "child_pid": os.getpid(),
+        "pythonpath": os.environ.get("PYTHONPATH", ""),
+        "imported": imported,
+        "orjson_ok": orjson_ok,
+        "rclone_ok": rclone_ok,
+    }
+
+
+def run_spawn_preflight_check(
+    *,
+    source_mode: str,
+    remote: str = "qa:",
+    mp_start_method: str = "spawn",
+) -> dict[str, Any]:
+    """Run a 1-task `spawn` child probe before starting downloads to verify child env & imports."""
+    ctx = multiprocessing.get_context(mp_start_method)
+    with ProcessPoolExecutor(max_workers=1, mp_context=ctx) as pool:
+        return pool.submit(_spawn_preflight_probe, {"source_mode": source_mode, "remote": remote}).result()
 
 
 if __name__ == "__main__":

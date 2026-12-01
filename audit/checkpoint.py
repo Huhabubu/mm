@@ -72,7 +72,12 @@ def save_checkpoint(path: Path, payload: dict[str, Any]) -> int:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.tmp")
-    raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    try:
+        import orjson  # type: ignore
+
+        raw = orjson.dumps(payload)
+    except Exception:
+        raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     with gzip.open(tmp, "wb", compresslevel=3) as gz:
         gz.write(raw)
     tmp.replace(path)
@@ -82,10 +87,13 @@ def save_checkpoint(path: Path, payload: dict[str, Any]) -> int:
 def load_checkpoint(path: Path) -> dict[str, Any]:
     """Load a gzip-compressed (or plain JSON) checkpoint file."""
     path = Path(path)
-    if path.suffix == ".gz":
-        with gzip.open(path, "rb") as gz:
-            return json.loads(gz.read().decode("utf-8"))
-    return json.loads(path.read_text(encoding="utf-8"))
+    raw = gzip.decompress(path.read_bytes()) if path.suffix == ".gz" else path.read_bytes()
+    try:
+        import orjson  # type: ignore
+
+        return orjson.loads(raw)
+    except Exception:
+        return json.loads(raw.decode("utf-8"))
 
 
 def build_run_checkpoint(

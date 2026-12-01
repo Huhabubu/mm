@@ -1,0 +1,91 @@
+name: Audit 7-Day Unified Incremental Kaggle Batch (Isolated)
+
+# Explicitly triggered ONLY when audit/kaggle_batch_trigger.json is updated on audit/unified-incremental-audit.
+# Read-only raw market data audit only; never runs NPZ conversion or strategy backtests.
+on:
+  push:
+    branches:
+      - audit/unified-incremental-audit
+    paths:
+      - "audit/kaggle_batch_trigger.json"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: audit-7day-kaggle-batch
+  cancel-in-progress: false
+
+env:
+  COLLECTOR_SHA: 78f7a69ac070cdb1d823e93a871b0801c4a1e3b7
+
+jobs:
+  kaggle-audit-batch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - name: Check out audit/unified-incremental-audit
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Fetch frozen collector commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$COLLECTOR_SHA"
+          git rev-parse HEAD "$COLLECTOR_SHA"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Kaggle CLI and lightweight audit deps
+        run: |
+          python -m pip install -q -U kaggle six zstandard==0.25.0 orjson==3.13.0
+          kaggle --version
+
+      - name: Configure Kaggle auth (token never printed)
+        env:
+          KAGGLE_SECRET: ${{ secrets.KAGGLE_API_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ -n "$KAGGLE_SECRET" ]] || { echo "::error::KAGGLE_API_TOKEN secret missing"; exit 2; }
+          umask 077
+          mkdir -p ~/.kaggle
+          if [[ "$KAGGLE_SECRET" == \{* ]]; then
+            printf '%s' "$KAGGLE_SECRET" > ~/.kaggle/kaggle.json
+            chmod 600 ~/.kaggle/kaggle.json
+            echo "auth_mode=kaggle.json"
+          else
+            printf '%s' "$KAGGLE_SECRET" > ~/.kaggle/access_token
+            chmod 600 ~/.kaggle/access_token
+            echo "KAGGLE_API_TOKEN=$KAGGLE_SECRET" >> "$GITHUB_ENV"
+            echo "auth_mode=api_token"
+          fi
+
+      - name: Execute isolated Kaggle audit batch
+        env:
+          TOKYO_L2_QA_GDRIVE_FOLDER_ID: ${{ secrets.TOKYO_L2_QA_GDRIVE_FOLDER_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          BATCH_ID="$(python -c "import json; print(json.load(open('audit/kaggle_batch_trigger.json'))['batch_id'])")"
+          echo "BATCH_ID=$BATCH_ID" >> "$GITHUB_ENV"
+          mkdir -p kaggle_out
+          python -u -m audit.kaggle_batch_submit \
+            --trigger audit/kaggle_batch_trigger.json \
+            --repo-root "$PWD" \
+            --out-dir "$PWD/kaggle_out" \
+            --nb-dir "$RUNNER_TEMP/audit_7day_kaggle_nb"
+
+      - name: Upload sanitized audit batch outputs artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: audit-7day-${{ env.BATCH_ID || 'batch' }}-${{ github.run_id }}
+          path: kaggle_out
+          retention-days: 30
+          if-no-files-found: warn

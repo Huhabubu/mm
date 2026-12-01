@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import shutil
 import time
 from typing import Any
 
@@ -74,6 +75,7 @@ def run_exchange_day_audit(
     stop_after_partitions: int | None = None,
     allow_any_date_for_test: bool = False,
     allow_partial_seed_for_test: bool = False,
+    cleanup_intraday_checkpoint_on_complete: bool = False,
 ) -> dict[str, Any]:
     """Run unified single-pass incremental audit for one `(exchange, date_utc)`."""
     if not allow_any_date_for_test and date_utc not in ALLOWED_AUDIT_DATES:
@@ -448,4 +450,12 @@ def run_exchange_day_audit(
     tmp_rep = out_dir / f".audit_v2_{exchange}_{date_utc}.json.tmp"
     tmp_rep.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     tmp_rep.replace(report_path)
+
+    if cleanup_intraday_checkpoint_on_complete and report_status == "complete":
+        try:
+            if ckpt_path.is_file():
+                ckpt_path.unlink()
+        except OSError:
+            pass
+        shutil.rmtree(gap_stream_dir, ignore_errors=True)
     return report

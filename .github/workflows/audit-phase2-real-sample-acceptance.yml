@@ -5,6 +5,8 @@ on:
     branches: [audit/unified-incremental-audit]
     paths:
       - "audit/**"
+      - "!audit/kaggle_batch_trigger.json"
+      - "!audit/batch1_seeds/**"
       - ".github/workflows/audit-phase2-real-sample-acceptance.yml"
   workflow_dispatch:
 
