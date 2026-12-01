@@ -1,0 +1,131 @@
+{
+  "schema": "tokyo_l2_converted_cache_index_v1",
+  "gdrive_remote_name": "gdrive_cache",
+  "gdrive_root_folder_id": "1ecNj9htsxGV2UgTUyPFZLV2-O2-eLaTd",
+  "qa_state_sha": "cb953c92a90bf277dad3d4ea08620dcbd58a89d4",
+  "qa_rules_main_sha": "2b2cd1045629d63c56174a24653c2437e8001794",
+  "expected_protocol_rules_sha": "9e9dfb0f32482e3d0cc93fb66a05ff08963aed0f9d3d06ba889554f3bd1f9274",
+  "entries_count": 1,
+  "total_remote_bytes": 956089655,
+  "entries": [
+    {
+      "source_report": "convert_and_cache_v17_20261123_gate_btc.json",
+      "schema": "tokyo_l2_converted_cache_v1",
+      "tier": "diagnostic_engineering_v17",
+      "date_utc": "2026-11-23",
+      "exchange": "gate_futures",
+      "cache_role": "paired_v1",
+      "base_symbol": "BTC",
+      "cache_key": "e756e240b9dd47835bf99879",
+      "remote_dir": "npz_cache/2026-11-23/gate_futures/BTC/e756e240b9dd47835bf99879",
+      "total_bytes": 956089655,
+      "verified": true,
+      "reuse_verified": true,
+      "source_sha256": null,
+      "converter_sha256": null,
+      "converter_version": null,
+      "eligibility_status": "",
+      "files": {
+        "binance_bbo_BTC_20261123.npz": {
+          "bytes": 591338434,
+          "md5": "db432d07f52c4b31ceaec1e41754d949",
+          "sha256": "f490f70a07969fb4e31b551beb4f889f3a7152c1eece1392e8f1ab4b5f548ff3",
+          "verified": true
+        },
+        "gate_futures_l1_BTC_20261123.npz": {
+          "bytes": 45585389,
+          "md5": "d78ec667b310710cb549efcbd40b0788",
+          "sha256": "462d9bf4cf821fdf5360d9881cd6988c45e9a6744d8d5c115bdd1cfb1e84b327",
+          "verified": true
+        },
+        "gate_futures_l2_edges_BTC_20261123.npz": {
+          "bytes": 30748793,
+          "md5": "22e57d5e4e38b3d3d10db45a361c7a60",
+          "sha256": "ce07c8fe891be9ed42452f972ffcd8987861be2b835666eb381469e9eb3114ec",
+          "verified": true
+        },
+        "gate_futures_l2_BTC_20261123.npz": {
+          "bytes": 288095748,
+          "md5": "f3a8971261437d31ef7e5ac59f144797",
+          "sha256": "73f941e47b274bc9ef99b1c594f81cbd3e7d5372a6efc8762422113dadb68e4f",
+          "verified": true
+        },
+        "stream_report.json": {
+          "bytes": 319958,
+          "md5": "fd1a25661696d8b9e380dce1eedd0caf",
+          "sha256": "9e594f5826a6dd314478330c495dab6a3a1715dc08d4ac456627c46a19261381",
+          "verified": true
+        },
+        "cache_manifest.json": {
+          "bytes": 1333,
+          "md5": "7c114a42f40d5826771e407cfb8b59e6",
+          "sha256": "3ef5662cc414425ecf2200b39a3f7c4025684e8df3b80488804c944cc64c404a",
+          "verified": true
+        }
+      },
+      "formal_research_eligible": false,
+      "approval_status": "engineering_acceptance_only_not_formal_sample",
+      "kaggle_version": "v17",
+      "fetch_actions_run_id": "46455976435",
+      "git_sha": "339d43b901fffced58a19a82c63f7ca917842dff"
+    }
+  ],
+  "cache_persistence_status": "incomplete_paused",
+  "status_note": "Paused per user directive before formal sample eligibility approval and anomaly review. Only the v17 paired engineering acceptance cache (2026-11-23 Gate BTC + Binance BTC, 911.80 MiB) is currently persisted on Google Drive; it is diagnostic only and NOT approved as a formal research sample. The decoupled v2 attempt (Actions Run 46578194621, Kaggle v23, 2026-11-23..24 Binance BTC & Gate BTC) failed before upload with 0 persisted entries and 0 remote bytes written.",
+  "formal_research_samples_approved": false,
+  "formal_v2_entries_count": 0,
+  "diagnostic_entries_count": 1,
+  "failed_or_unpersisted_runs": [
+    {
+      "actions_run_id": "46578194621",
+      "actions_run_url": "https://github.com/Huhabubu/mm/actions/runs/46578194621",
+      "kaggle_version": "v23",
+      "dispatch_id": "convert-cache-v2-gate-btc-20261123-24-02",
+      "git_sha": "a34b41e484f815e02835b5619fcb1fa9f01a1780",
+      "collector_sha": "78f7a69ac070cdb1d823e93a871b0801c4a1e3b7",
+      "schema": "tokyo_l2_converted_cache_v2",
+      "attempted_entries": [
+        {
+          "date_utc": "2026-11-23",
+          "exchange": "binance_futures",
+          "cache_role": "signal_bbo",
+          "base_symbol": "BTC",
+          "cache_key": "b3bc26f9cc8fb9880cfa0f87",
+          "status": "failed_before_upload"
+        },
+        {
+          "date_utc": "2026-11-23",
+          "exchange": "gate_futures",
+          "cache_role": "maker_market",
+          "base_symbol": "BTC",
+          "cache_key": "b26154ce894eaecb9223c922",
+          "status": "failed_before_upload"
+        },
+        {
+          "date_utc": "2026-11-24",
+          "exchange": "binance_futures",
+          "cache_role": "signal_bbo",
+          "base_symbol": "BTC",
+          "cache_key": "88d4cb06a574d03c87026921",
+          "status": "failed_before_upload"
+        },
+        {
+          "date_utc": "2026-11-24",
+          "exchange": "gate_futures",
+          "cache_role": "maker_market",
+          "base_symbol": "BTC",
+          "cache_key": "0a0301904f9eaa200b54455d",
+          "status": "failed_before_upload"
+        }
+      ],
+      "completed_entries": 0,
+      "converted_and_uploaded": 0,
+      "total_remote_bytes": 0,
+      "failure_report_path": "reports/convert_and_cache_v2_20261123_24_v23_failed.json",
+      "root_cause": "ImportError: cannot import name 'validate_event_order' from 'hftbacktest' in kaggle/tasks/convert_and_cache.py:276",
+      "persisted_to_gdrive": false,
+      "re_dispatched": false
+    }
+  ],
+  "pending_conversion_status": "paused_awaiting_anomaly_review_and_eligibility_approval"
+}

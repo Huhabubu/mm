@@ -35,6 +35,44 @@
     - 限速上传至 `npz_cache/2026-11-23/gate_futures/BTC/e756e240b9dd47835bf99879`（v1 双所耦合架构，6 文件共 `956,089,655 bytes` / `911.80 MiB`），上传耗时 `132.4s`，远端 MD5/大小与 manifest 回读 SHA-256 校验耗时 `10.07s`（`verified = true`、`manifest_roundtrip_sha256_verified = true`、`local_temp_cleaned = true`）。
     - 复用回读验证：`reuse_verification.ok = true`、`cache_reason = remote_cache_hit_verified`、`raw_download_elapsed_s = 0.0`、`convert_elapsed_s = 0.0`、远端缓存下载耗时 `61.15s`、总复用校验 `187.0s`、`reuse_temp_cleaned = true`。
     - **准入边界说明**：v17 为工程验收且采用 v1 双所耦合缓存目录；其 `protocol_audit` 显示 `2026-11-23` 存在 `integrity_gate = passed` 与 `stage3_strict_qa_passed = false` 冲突（`00:00Z`/`12:00Z` 计划轮换 + `14:15Z` Binance `bookTicker` `0.569ms` 切换，且全四所协议仅 `79/96` 窗通过），不得将 v17 上传成功直接等同于正式研究准入通过。
-- **云端安全调度、全市场独立审计与解耦 v2 缓存推进中**：
+- **云端安全调度、全市场独立审计框架搭建**：
   - 新增路径隔离调度工作流 `.github/workflows/paper-kaggle-dispatch.yml`、`scripts/kaggle_dispatch_helper.py`、`scripts/tokyo_l2_raw_audit.py`、`kaggle/tasks/raw_data_audit.py`、`scripts/aggregate_raw_audit.py` 及解耦 v2 缓存扩展（`tokyo_l2_bt_cache.py` / `tokyo_l2_gdrive_cache.py` / `convert_and_cache.py --decoupled-v2`），本地 `21/21` 单元测试全部通过。
-  - 已启动单日试跑（`2026-11-23` 四所全市场 384 分区独立 EOF 扫描），后续分批完成 `2026-11-24..29` 全市场审计与 Gate BTC 合格日解耦持久化。
+
+## 2026-12-01 七天全市场原始数据独立审计成果归档与暂停交接（2026-11-23 至 2026-11-29 UTC）
+
+> **当前状态**：已完成全量审计成果归档与异常披露，**已按指令暂停后续计算、暂停缓存转换、未启动新的 Kaggle 任务、未修改任何质检/准入逻辑或受保护说明文档**。
+
+### 1. 已完成的全量文件扫描与基础完整性检查
+- **覆盖完成度**：通过四批次 Kaggle 独立原始 EOF 扫描（`asgx1224/tokyo-l2-glft` **v18** / Actions `46497716347`、`git_sha=4f8c4e42`；**v19** / Actions `46534586176`、`git_sha=85a5a984`；**v20** / Actions `46557878702`、`git_sha=59381240`；**v21** / Actions `46569714007`、`git_sha=be9d0113`；均固定 `COLLECTOR_SHA=78f7a69ac070cdb1d823e93a871b0801c4a1e3b7`），完成全部 `28 / 28` 个交易所日、`2,688 / 2,688` 个 15 分钟 `.tsv.zst` 归档分区（压缩总计 `75.077 GiB`，流式扫描至 EOF 总行数 `1,697,535,194` 行），严格排除 `2026-11-30` 及之后数据。
+- **完整性结论**：SHA-256 失败 `0`、解压失败 `0`、manifest 计数/序列不一致 `0`、`rx_seq` 逆序/重复/跨窗断裂 `0`、单调时钟回退 `0`、窗口外时间戳 `0`、本地丢包 `0`、Chrony 时钟偏差认证 `28 / 28` 通过（最大误差 `<= 0.17 ms`）。
+- **QA-001 独立复核**：确认 `binance_futures 2026-11-26T12:00Z` 生产旧报告的 `896.9s` 尾缺与 manifest 差异系 `hourly_incremental_qa.py` 累计 20 条问题提前退出缺陷所致（独立 EOF 扫描实测 `data_lines=1,712,789`、`tail_gap_ms=1.494ms`、`manifest_mismatches=[]`），同时确认该窗内部存在真实 `714.7ms` 双连中断与 BTC 深度失锚。
+- **已归档文件**（全部位于 `reports/data_audit_20261123_20261129/`）：
+  - 7 份汇总成果：`daily_market_quality.csv`、`daily_channel_quality.csv`、`connection_gap_intervals.csv`、`market_eligibility.csv`、`market_statistics.csv`、`converted_cache_index.json`、`data_audit_report.md`。
+  - 全部 28 份权威独立原始审计 JSON（`raw_audits/audit_<exchange>_<date>.json`）、3 份已被 v19 取代的 v18 首日非 Binance 副本（`raw_audits_superseded_v18/`，已明确区分版本且未参与汇总）及完整批次溯源清单 `raw_audit_provenance.json`。
+
+### 2. 已完成的行情质量检查
+- 完成全部 `24` 个市场、`168` 个市场日、`504` 个频道日的断链/切换/不可用区间拆分、订单簿重建校验、延迟与到达间隔分位数统计及第四章基础描述统计（未接触异常价差信号与策略回测）。
+- 已核实全市场 `504` 频道日负延迟总数 `0`、非法价格/数量 `0`、BBO/L2 买卖盘口交叉 `0`、L2 `chain_breaks = 0`、Gate 内部成交 `0`（`0 / 20,784,559`）。
+- 已在 `data_audit_report.md` 与 `connection_gap_intervals.csv` 中按交易所 × 日期 × 币种 × 频道完整披露全部 `13` 次已确认双连中断（`dual_conn_gap`）、全部非计划盘口无法重建区间（`depth_unavailable_unplanned`）、全部日初及切换连续性未验证区间（`initial_state_unverified` / `continuity_unverified`）及多所延迟尖峰，重点核对并记录了：
+  1. **Binance `2026-11-24`**：全部 6 币种 `depth@100ms` 约 12 小时（`43,201.604–43,201.992 s`）`initial_state_unverified`（`00:00Z` 仅备连轮换未切主连，`chain_breaks=0`、`dual_gaps=0`）；
+  2. **Binance `2026-11-25`**：`10:46:26.412Z` `2,217.431 ms` 双连中断后，BTC `depth@100ms` 持续约 `1.23 h`（`4,414.533 s`，`missing_anchor=43,249`）无法重建直至 `12:00Z`；
+  3. **Binance `2026-11-26`**：`03:14:30.630Z`（`705.929 ms` 双连中断）致 SOL `depth@100ms` 持续 `8.76 h`（`31,530.868 s`，`missing_anchor=295,892`）无法重建直至 `12:00Z`；`12:00:00.452Z`（`714.678 ms` 双连中断，QA-001 窗）致 BTC `depth@100ms` 午后约 `12.00 h`（`43,199.548 s`，`recovery_known=False`，`unclosed_at_day_end`，`missing_anchor=423,502`）无法重建直至当日结束；
+  4. **Bybit `2026-11-25`**：全部 6 币种 `orderbook.50` 约 12 小时（`43,200.417–43,200.418 s`）`initial_state_unverified`（`00:00Z` 仅备连轮换，`chain_breaks=0`、`dual_gaps=0`）；
+  5. **Gate `futures.trades`**：全部 7 日 × 6 币种持续存在秒级长尾延迟（`P50 = 2.91–19.61 ms`，但 `P99 = 1.23–74.84 s`、`Max = 4.24–86.27 s`，最严重为 `11-23` ETH `P99=74.84s/Max=86.27s` 与 `11-29` ETH `P99=46.14s/Max=53.23s`），同期 Gate BBO/L2 `P99` 正常、Chrony `<= 0.17 ms` 且内部成交为 `0`。
+
+### 3. 尚未完成的异常专项复核（本轮暂未重下原始行情）
+- **跨日初始盘口衔接验证**：Binance `2026-11-24` 与 Bybit `2026-11-25` 00:00–12:00 UTC 的 ~12 小时 `initial_state_unverified` 尚未进行跨自然日（`11-23->11-24`、`11-24->11-25`）状态拼接回放核实；当前既不得认定为真实丢包，也不得擅自豁免。
+- **Gate 成交频道秒级长尾延迟根因排查（高优先级）**：尚未抽检原始 `futures.trades` 载荷拆解 `create_time_ms`（撮合时间）vs 外层 `time_ms`（推送时间）vs `recv_wall_ns`、检验是否源自交易所推送队列堆积或重连回补；在未查明前，Gate 成交时间戳用于撮合回测存在失真风险。
+- **Binance 单币种失锚恢复失败根因复核**：`2026-11-25T10:46Z`（BTC）与 `2026-11-26T03:14Z`（SOL）、`12:00Z`（BTC）双连恢复后单币种未能获得新 REST 快照锚点的采集器原始 META 帧排查尚未执行。
+- **Bitget / Bybit / Gate 延迟尖峰时段定位**：Bitget `11-25`（`Max ~19.3s`）/ `11-29`（`Max ~20.1s`）、Bybit `11-24`（`Max ~7.4s`）及 Gate BBO/L2（`Max 2.0–7.3s`）的具体触发时段与事件相关性尚未下钻复核。
+
+### 4. 尚未批准的样本准入决策
+- 全部 `126` 个目标市场日当前严格门禁 `stage3_strict_qa_passed = False`、`strict_formal_eligible = False`（`confirmed_real_gap: 78`、`planned_rotation_continuity_unverified: 24`、`unplanned_failover_continuity_unverified: 24`）。
+- `integrity_gate` 与 `stage3_strict_qa_passed` 之间的冲突（全四所连坐 + 每日 `00:00/12:00 UTC` 计划轮换微秒/毫秒级未验证窗口）尚未形成经用户批准的正式准入修订规则。
+- **当前没有任何日期被批准为正式研究样本**（含 v17 工程验收缓存日期 `2026-11-23`）。
+
+### 5. 尚未完成的缓存转换（已暂停，未重派）
+- **Actions Run `46578194621`（Kaggle v23）失败核实**：已拉取并脱敏归档失败报告至 [reports/convert_and_cache_v2_20261123_24_v23_failed.json](reports/convert_and_cache_v2_20261123_24_v23_failed.json)。该批次尝试转换 `2026-11-23/24` Binance BTC 与 Gate BTC 共 4 个解耦 v2 条目，均在完成流式转换后、**上传前本地回读校验阶段**因 `kaggle/tasks/convert_and_cache.py:276` 的 `ImportError: cannot import name 'validate_event_order' from 'hftbacktest'`（`hftbacktest==2.4.4` 位于 `hftbacktest.data.validation`）失败，本地临时目录均已清理。
+- **远端持久化现状**：Run `46578194621` 实际上传 **`0 / 4` 条、写入远端 `0 bytes`**。目前 Google Drive 上**仅有** Kaggle v17 的 v1 双所耦合诊断缓存（`2026-11-23` Gate BTC + Binance BTC，`911.80 MiB`，属工程验收非正式研究样本），`converted_cache_index.json` 已如实标记为 `incomplete_paused`。
+- **后续动作**：等待用户针对异常专项复核与样本准入规则给出下一步指令后，再决定是否修复 `convert_and_cache.py` 并继续解耦 v2 缓存转换。
+
