@@ -1,0 +1,106 @@
+name: Gate official trade crosscheck (isolated)
+on:
+  push:
+    branches: [audit/gate-official-trades-20261201]
+    paths: [.github/workflows/gate-official-trade-crosscheck.yml]
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check official public sources
+        shell: bash
+        run: |
+          python - <<'PY'
+          import csv, gzip, io, json, pathlib, time, urllib.request, urllib.parse, urllib.error
+          from decimal import Decimal
+          from concurrent.futures import ThreadPoolExecutor
+          expected_id = "990639235"
+          expected_ts = Decimal("1795442315004")
+          expected_price = Decimal("1792.51")
+          expected_size = Decimal("1")
+          headers = {"User-Agent":"Gate-public-data-crosscheck/1.0","Accept":"application/json","X-Gate-Size-Decimal":"1"}
+          archive_url = "https://download.gatedata.org/futures_usdt/trades/202611/ETH_USDT-202611.csv.gz"
+          query = urllib.parse.urlencode({"contract":"ETH_USDT","from":1795442314,"to":1795442317,"limit":1000})
+          rest_url = "https://api.gateio.ws/api/v4/futures/usdt/trades?" + query
+          def compare(ts_ms, price, size):
+              return {"timestamp_delta_ms":str(ts_ms-expected_ts),"price_equal":Decimal(str(price))==expected_price,"signed_size_equal":Decimal(str(size))==expected_size}
+          def rest():
+              out={"source":rest_url}
+              try:
+                  with urllib.request.urlopen(urllib.request.Request(rest_url,headers=headers),timeout=20) as r:
+                      out["http_status"]=r.status
+                      rows=json.load(r,parse_float=Decimal)
+                  if not isinstance(rows,list):
+                      out["status"]="unexpected_response"
+                      return out
+                  out["returned_rows"]=len(rows)
+                  hits=[x for x in rows if str(x.get("id"))==expected_id]
+                  out["matched_count"]=len(hits)
+                  out["status"]="matched" if hits else "id_not_returned"
+                  for x in hits:
+                      if x.get("create_time_ms") is not None:
+                          ts=Decimal(str(x["create_time_ms"]))
+                          unit="ms"
+                      elif x.get("create_time_us") is not None:
+                          ts=Decimal(str(x["create_time_us"]))/1000
+                          unit="us"
+                      else:
+                          ts=Decimal(str(x["create_time"]))*1000
+                          unit="seconds"
+                      out["comparison"]=compare(ts,x["price"],x["size"])
+                      out["timestamp_field_unit"]=unit
+                      out["timestamp_decimal_places"]=max(0,-ts.as_tuple().exponent)
+                  return out
+              except urllib.error.HTTPError as e:
+                  out.update(status="http_error",http_status=e.code)
+              except Exception as e:
+                  out.update(status="error",error=type(e).__name__+":"+str(e)[:160])
+              return out
+          def archive():
+              out={"source":archive_url}
+              try:
+                  start=time.monotonic()
+                  req=urllib.request.Request(archive_url,headers={"User-Agent":headers["User-Agent"]})
+                  with urllib.request.urlopen(req,timeout=25) as r:
+                      out["http_status"]=r.status
+                      out["content_length"]=r.headers.get("Content-Length")
+                      with gzip.GzipFile(fileobj=r) as gz:
+                          reader=csv.reader(io.TextIOWrapper(gz,encoding="utf-8",errors="strict"))
+                          for i,row in enumerate(reader,1):
+                              if i==1:
+                                  out["first_row_column_count"]=len(row)
+                                  # Official documented futures CSV: timestamp, dealid, price, size
+                                  out["first_row_header"]=row if row and row[0].strip().lower() in ("timestamp","time","create_time") else None
+                              if len(row)>=4 and row[1].strip()==expected_id:
+                                  ts=Decimal(row[0].strip())*1000
+                                  out.update(status="matched",rows_scanned=i,comparison=compare(ts,row[2],row[3]),timestamp_unit="seconds",source_timestamp_resolution_ms=str(Decimal(1000).scaleb(Decimal(row[0].strip()).as_tuple().exponent)))
+                                  return out
+                              if i%10000==0 and time.monotonic()-start>180:
+                                  out.update(status="time_budget_exceeded",rows_scanned=i)
+                                  return out
+                          out.update(status="id_not_found_at_eof",rows_scanned=i if 'i' in locals() else 0)
+              except urllib.error.HTTPError as e:
+                  out.update(status="http_error",http_status=e.code)
+              except Exception as e:
+                  out.update(status="error",error=type(e).__name__+":"+str(e)[:160])
+              return out
+          with ThreadPoolExecutor(max_workers=2) as pool:
+              a=pool.submit(archive)
+              b=pool.submit(rest)
+              report={"contract":"ETH_USDT","target_trade_id":expected_id,"scope":"single known delayed public trade; no raw data or secrets persisted","archive":a.result(),"rest":b.result()}
+          p=pathlib.Path("reports/gate_official_trade_crosscheck_20261201.json")
+          p.parent.mkdir(exist_ok=True)
+          p.write_text(json.dumps(report,indent=2)+"\n")
+          print(json.dumps(report,indent=2))
+          PY
+      - name: Persist compact verification report only
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add reports/gate_official_trade_crosscheck_20261201.json
+          git commit -m "audit: record Gate official public trade crosscheck"
+          git push origin HEAD:refs/heads/audit/gate-official-trades-20261201
