@@ -23,6 +23,7 @@ ALLOWED_TASKS = frozenset({
     "kaggle/tasks/gdrive_cache_probe.py",
     "kaggle/tasks/convert_and_cache.py",
     "kaggle/tasks/raw_data_audit.py",
+    "kaggle/tasks/gate_trade_latency_diag.py",
 })
 
 
@@ -215,7 +216,11 @@ def main():
     if task not in ALLOWED_TASKS:
         raise ValueError(f"unsupported task {task!r}; allowed: {sorted(ALLOWED_TASKS)}")
     is_cache_probe = task == "kaggle/tasks/gdrive_cache_probe.py"
-    skip_stage_qa = task in ("kaggle/tasks/gdrive_cache_probe.py", "kaggle/tasks/raw_data_audit.py")
+    skip_stage_qa = task in (
+        "kaggle/tasks/gdrive_cache_probe.py",
+        "kaggle/tasks/raw_data_audit.py",
+        "kaggle/tasks/gate_trade_latency_diag.py",
+    )
     if not is_cache_probe and not args.cred_dataset:
         raise ValueError(f"--cred-dataset is required for {task}")
     if is_cache_probe and not args.cache_cred_dataset:

@@ -32,6 +32,7 @@ ALLOWED_CLOUD_TASKS = frozenset({
     "kaggle/tasks/gdrive_cache_probe.py",
     "kaggle/tasks/convert_and_cache.py",
     "kaggle/tasks/raw_data_audit.py",
+    "kaggle/tasks/gate_trade_latency_diag.py",
 })
 
 FORBIDDEN_EXTS = frozenset({".npz", ".zst", ".tsv", ".pkl"})
@@ -53,6 +54,7 @@ SUMMARY_JSON_FILES = (
     "gdrive_cache_probe_report.json",
     "convert_and_cache_report.json",
     "raw_audit_summary.json",
+    "gate_trade_latency_diag_summary.json",
 )
 
 

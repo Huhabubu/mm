@@ -1,12 +1,12 @@
 {
-  "dispatch_id": "convert-cache-v2-gate-btc-20261123-24-02",
+  "dispatch_id": "gate-trade-latency-diag-20261123-29-01",
   "action": "submit",
   "notebook": "asgx1224/tokyo-l2-glft",
   "cred_dataset": "asgx1224/tokyo-l2-gdrive-cred",
   "cache_cred_dataset": "asgx1224/tokyo-l2-gdrive-cache-cred",
-  "job_file": "kaggle/job_convert_cache_v2_gate_btc_20261123_24.json",
+  "job_file": "kaggle/job_gate_trade_latency_diag_20261123_29.json",
   "poll_until_done": true,
-  "poll_timeout_minutes": 330,
-  "poll_interval_seconds": 30,
-  "note": "Step 5 Batch 1: decoupled v2 NPZ conversion, HftBacktest 2.4.4 validation, throttled Drive upload (converted_hbt/), and clean-dir reuse verification for Gate BTC + Binance BTC on 2026-11-23 and 2026-11-24."
+  "poll_timeout_minutes": 60,
+  "poll_interval_seconds": 20,
+  "note": "Read-only diagnostic on Gate futures.trades long-tail latency (2026-11-23 and 2026-11-29): decomposes outer time_ms vs create_time_ms vs recv_wall_ns, checks concurrent BBO/L2 lag, batching, ordering, and trade price alignment vs BBO at create_time_ms vs recv_wall_ns."
 }
