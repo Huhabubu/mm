@@ -1,0 +1,40 @@
+{
+  "task": "kaggle/tasks/convert_and_cache.py",
+  "args": [
+    "--config",
+    "configs/tokyo_l2_20261123_gate_btc.json",
+    "--dates",
+    "2026-11-23",
+    "2026-11-24",
+    "--decoupled-v2",
+    "--tier",
+    "formal",
+    "--eligibility-status",
+    "integrity_gate_passed_zero_confirmed_gap_pending_stage3_rotation_decision",
+    "--audit-digest",
+    "869039b70cb86a9828c7d445a9fe526dc7fd3033cc73a5f8ab017092a4053d0e",
+    "--verify-reuse-after-upload",
+    "--transfers",
+    "1",
+    "--checkers",
+    "2",
+    "--tpslimit",
+    "2",
+    "--bwlimit",
+    "10M"
+  ],
+  "files": [
+    "configs/tokyo_l2_20261123_gate_btc.json",
+    "scripts/tokyo_l2_exchange_adapters.py",
+    "scripts/tokyo_l2_experiment_config.py",
+    "scripts/tokyo_l2_bt_cache.py",
+    "scripts/tokyo_l2_gdrive_cache.py",
+    "scripts/tokyo_l2_bt_fetch.py",
+    "scripts/tokyo_l2_bt_convert.py",
+    "scripts/tokyo_l2_bt_stream_convert.py",
+    "scripts/tokyo_l2_report_writer.py",
+    "scripts/tokyo_l2_research_stages.py"
+  ],
+  "timeout_minutes": 300,
+  "note": "Decoupled v2 NPZ conversion & persistence (Binance BTC shared BBO + Gate BTC L2/BBO/Trade) for eligible zero-confirmed-gap dates 2026-11-23 and 2026-11-24. No strategy backtest executed."
+}

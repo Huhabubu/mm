@@ -670,7 +670,8 @@ def run_decoupled_convert_and_cache(
                     item["stream_status"] = manifest["stream_status"]
                     item["stream_exch_ahead_of_local"] = sr.get("exch_ahead_of_local")
                     item["stream_order_diagnostics"] = sr.get("order_diagnostics")
-                    item["stream_event_histogram"] = sr.get("event_histogram")
+                    item["stream_event_histogram"] = sr.get("hbt_event_types") or sr.get("event_histogram")
+                    item["stream_hbt_time_range"] = sr.get("hbt_time_range")
 
                 item.update({
                     "status": "complete",

@@ -140,7 +140,7 @@ def _verify_private_dataset(api, dataset_ref: str, label: str) -> None:
         raise RuntimeError(f"cannot confirm {label} ({dataset_ref}) is private")
 
 
-def stage_qa(root, qa_ref, rules_ref, repo, scratch, dates):
+def stage_qa(root, qa_ref, rules_ref, repo, scratch, dates, *, include_protocol_files: bool = True):
     qa_sha = git(root, "rev-parse", qa_ref).decode().strip()
     rules_sha = git(root, "rev-parse", rules_ref).decode().strip()
     qa_paths = git(root, "ls-tree", "-r", "--name-only", qa_sha, "--", "qa_reports").decode().splitlines()
@@ -180,9 +180,10 @@ def stage_qa(root, qa_ref, rules_ref, repo, scratch, dates):
                     provenance["missing_protocol_windows"].append(w)
                     continue
                 provenance["window_archive_revisions"][data["window_id"]] = data["archive_revision"]
-                pdst = repo / "kaggle/qa_protocol" / phits[0].name
-                pdst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(phits[0], pdst)
+                if include_protocol_files:
+                    pdst = repo / "kaggle/qa_protocol" / phits[0].name
+                    pdst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(phits[0], pdst)
                 provenance["protocol_files"].append(str(phits[0].relative_to(qa)))
     write_json(repo / "kaggle/qa_protocol/provenance.json", provenance)
     return provenance
@@ -250,7 +251,8 @@ def main():
                 raise ValueError(f"invalid/uncommitted job input: {f}")
         if not skip_stage_qa:
             dates = selected_dates(repo, job)
-            prov = stage_qa(root, args.qa_ref, args.rules_ref, repo, scratch, dates)
+            inc_proto = not (task == "kaggle/tasks/convert_and_cache.py" and "--decoupled-v2" in job.get("args", []))
+            prov = stage_qa(root, args.qa_ref, args.rules_ref, repo, scratch, dates, include_protocol_files=inc_proto)
             print("QA snapshot:", prov["qa_state_sha"], "missing protocol windows:", len(prov["missing_protocol_windows"]))
         local_job = scratch / "job.json"
         write_json(local_job, job)
