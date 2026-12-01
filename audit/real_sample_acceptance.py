@@ -117,34 +117,87 @@ def _load_spec_change_events(meta_dir: Path, exchange: str, date_utc: str) -> li
     return out
 
 
+def _prefetch_meta_once(remote: str, meta_root: Path) -> tuple[int, float]:
+    """Download `meta/chrony` and `meta/specs` once in bulk (avoids dozens of serial rclone calls)."""
+    import subprocess
+
+    t0 = time.perf_counter()
+    meta_dir = meta_root / "meta"
+    (meta_dir / "chrony").mkdir(parents=True, exist_ok=True)
+    (meta_dir / "specs").mkdir(parents=True, exist_ok=True)
+    base_rem = remote.rstrip("/")
+    for sub in ("chrony", "specs"):
+        subprocess.run(
+            [
+                "rclone", "copy", f"{base_rem}meta/{sub}", str(meta_dir / sub),
+                "--transfers", "4", "--checkers", "4", "--retries", "3",
+            ],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+    total_bytes = sum(p.stat().st_size for p in meta_dir.rglob("*") if p.is_file())
+    return total_bytes, time.perf_counter() - t0
+
+
 def _load_meta_context(
     remote: str,
     meta_root: Path,
     exchange: str,
     date_utc: str,
 ) -> tuple[dict[str, float], dict[str, dict[str, Any]], dict[str, Any], dict[str, list[tuple[int, int]]]]:
-    from raw_data_audit import _resolve_exchange_specs
-    from tokyo_l2_bt_fetch import fetch_meta
+    from tokyo_l2_exchange_adapters import load_live_contract_from_meta, to_native_symbol
 
     day_start_ns, _ = old_ra.day_bounds_ns(date_utc)
-    fetch_meta(remote, date_utc, (exchange,), meta_root)
     meta_dir = meta_root / "meta"
     chrony_csv = meta_dir / "chrony" / f"chrony_{date_utc.replace('-', '')}.csv"
     chrony_info = old_ra.load_chrony_day_summary(chrony_csv if chrony_csv.is_file() else None, date_utc)
-    multipliers, specs = _resolve_exchange_specs(remote, meta_dir, exchange, day_start_ns)
 
-    spec_change_events = _load_spec_change_events(meta_dir, exchange, date_utc)
+    multipliers: dict[str, float] = {s: 1.0 for s in old_ra.ALL_SYMBOLS}
+    specs: dict[str, dict[str, Any]] = {}
+    if exchange == old_ra.BINANCE:
+        metas = []
+        for path in sorted((meta_dir / "specs").glob("binance_futures_*.meta.json")):
+            meta = json.loads(path.read_text(encoding="utf-8"))
+            if meta.get("exchange") == old_ra.BINANCE and int(meta.get("reply_wall_ns") or 0) <= day_start_ns:
+                metas.append((int(meta["reply_wall_ns"]), path.name, meta))
+        if metas:
+            reply_ns, meta_name, meta = max(metas, key=lambda x: (x[0], x[1]))
+            raw_name = str(meta["raw_file"])
+            local_raw = meta_dir / "specs" / raw_name
+            raw_bytes = local_raw.read_bytes()
+            if hashlib.sha256(raw_bytes).hexdigest() != meta["sha256"]:
+                raise ValueError(f"Binance exchangeInfo digest mismatch: {raw_name}")
+            parsed = old_ra.parse_binance_exchange_info(json.loads(raw_bytes))
+            for sym, sp in parsed.items():
+                sp["meta_file"] = meta_name
+                sp["reply_wall_ns"] = reply_ns
+                sp["raw_sha256"] = meta["sha256"]
+                specs[sym] = sp
+                multipliers[sym] = float(sp.get("contract_multiplier") or 1.0)
+    else:
+        for sym in old_ra.ALL_SYMBOLS:
+            native = to_native_symbol(exchange, sym)
+            live = load_live_contract_from_meta(None, meta_dir, exchange, native, day_start_ns)
+            c = live["contract"]
+            ctval = float(c.get("contract_value") or c.get("contract_size") or 1.0)
+            multipliers[sym] = ctval
+            specs[sym] = {
+                "native_symbol": native,
+                "price_tick": c.get("tick_size"),
+                "qty_step": c.get("lot_size"),
+                "min_qty": c.get("min_order_size"),
+                "contract_multiplier": ctval,
+                "api_maker_fee_rate": c.get("api_maker_fee_rate"),
+                "api_taker_fee_rate": c.get("api_taker_fee_rate"),
+                "meta_file": live.get("meta_file"),
+                "reply_wall_ns": live.get("reply_wall_ns"),
+                "raw_sha256": live.get("raw_sha256"),
+                "spec_sha256": live.get("spec_sha256"),
+            }
+
+    # Never synthesize isolation intervals from raw hash diffs without verified economic spec change
     spec_iso_by_sym: dict[str, list[tuple[int, int]]] = {s: [] for s in old_ra.ALL_SYMBOLS}
-    for ev in spec_change_events:
-        if ev.get("isolation_required") is True and ev.get("start_wall_ns") and ev.get("end_wall_ns"):
-            s_ns = int(ev["start_wall_ns"])
-            e_ns = int(ev["end_wall_ns"])
-            b = old_ra.norm_base_symbol(ev.get("symbol"))
-            if b:
-                spec_iso_by_sym[b].append((s_ns, e_ns))
-            else:
-                for sym in old_ra.ALL_SYMBOLS:
-                    spec_iso_by_sym[sym].append((s_ns, e_ns))
     return multipliers, specs, chrony_info, spec_iso_by_sym
 
 
@@ -217,6 +270,7 @@ def _compact_sample_digest(report: dict[str, Any], phase4_arts: dict[str, Any]) 
                 "rpi_vs_bbo": sp["rpi_vs_bbo"],
                 "bt_count": sp["bt_count"],
                 "internal_count": sp["internal_count"],
+                "flag_4state": sp.get("flag_4state"),
             }
 
     ts_decomp_summary = {
@@ -251,8 +305,10 @@ def _compact_sample_digest(report: dict[str, Any], phase4_arts: dict[str, Any]) 
         "bbo_vs_l2": bbo_vs_l2_summary,
         "trade_vs_book": trade_align_summary,
         "trade_integrity": trade_integrity_summary,
+        "protocol_flag_specs": checks.get("trade_integrity", {}).get("protocol_flag_specs"),
         "timestamp_decomp": ts_decomp_summary,
         "switch_windows_summary": sb.get("switch_windows_summary"),
+        "collector_event_classification": sb.get("collector_event_classification"),
         "connection_meta_counts": (bp.get("connection_summary") or {}).get("meta_event_counts"),
         "phase4_artifacts": phase4_arts,
     }
@@ -331,6 +387,10 @@ def run_acceptance(args: argparse.Namespace) -> dict[str, Any]:
         meta_root.mkdir(parents=True, exist_ok=True)
         stage_root.mkdir(parents=True, exist_ok=True)
         scratch_out.mkdir(parents=True, exist_ok=True)
+
+        meta_bytes, meta_dl_s = _prefetch_meta_once(remote, meta_root)
+        total_remote_spec_bytes += meta_bytes
+        print(f"META_PREFETCH_DONE bytes={meta_bytes/1e6:.2f}MB elapsed_s={meta_dl_s:.2f}", flush=True)
 
         # ------------------------------------------------------------------
         # SUITE A: Concurrent anchored normal window 2026-11-28T12:00Z (all 4 exchanges)
@@ -569,9 +629,6 @@ def run_acceptance(args: argparse.Namespace) -> dict[str, Any]:
         # ------------------------------------------------------------------
         # SUITE D: Real 2026-11-26T06:09:05Z Contract Spec Raw-JSON Diff (all 4 exchanges)
         # ------------------------------------------------------------------
-        # Ensure 2026-11-26 specs metadata is fetched for all 4 exchanges
-        from tokyo_l2_bt_fetch import fetch_meta
-        fetch_meta(remote, "2026-11-26", old_ra.ALL_EXCHANGES, meta_root)
         spec_diff_report = inspect_remote_spec_event(remote, meta_root / "meta", event_ts_token="20261126T060905Z")
         for ex_d in (spec_diff_report.get("exchanges") or {}).values():
             total_remote_spec_bytes += int(ex_d.get("bytes_downloaded") or 0)

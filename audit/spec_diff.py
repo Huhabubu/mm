@@ -199,6 +199,71 @@ def diff_spec_snapshots(
     }
 
 
+def evaluate_spec_change_isolation(
+    exchange: str,
+    before_raw: Any,
+    after_raw: Any,
+    *,
+    observed_wall_ns: int | None = None,
+    isolation_half_window_ns: int | None = None,
+    before_label: str = "before",
+    after_label: str = "after",
+) -> dict[str, Any]:
+    """Evaluate whether a raw contract-spec hash diff requires isolation (Requirement 4).
+
+    Rules:
+      1. First inspect actual field-level economic diffs on the 6 target symbols.
+      2. NEVER fabricate an isolation interval solely because the raw JSON SHA-256 changed
+         (e.g., `serverTime`, dynamic mark/funding fields, or non-target symbol listings).
+      3. Only when >= 1 target symbol has an actual economic spec change is `isolation_required`
+         set to True, scoped strictly to ONLY the affected target symbol(s).
+      4. Even when `isolation_required` is True, intervals are emitted ONLY if both
+         `observed_wall_ns` and an explicit `isolation_half_window_ns > 0` are provided;
+         never silently invent an arbitrary 60s outage.
+    """
+    diff = diff_spec_snapshots(
+        exchange, before_raw, after_raw, before_label=before_label, after_label=after_label
+    )
+    affected_target_symbols: list[str] = []
+    affected_economic_fields: dict[str, list[str]] = {}
+    for sym in ALL_SYMBOLS:
+        sd = diff["target_symbols"].get(sym) or {}
+        econ = list(sd.get("economic_keys_changed") or ())
+        if sd.get("status") == "added_or_removed":
+            affected_target_symbols.append(sym)
+            affected_economic_fields[sym] = ["symbol_added_or_removed"]
+        elif econ:
+            affected_target_symbols.append(sym)
+            affected_economic_fields[sym] = econ
+
+    isolation_required = len(affected_target_symbols) > 0
+    isolation_intervals_by_symbol: dict[str, list[tuple[int, int]]] = {}
+    if (
+        isolation_required
+        and observed_wall_ns is not None
+        and isolation_half_window_ns is not None
+        and isolation_half_window_ns > 0
+    ):
+        s_ns = int(observed_wall_ns) - int(isolation_half_window_ns)
+        e_ns = int(observed_wall_ns) + int(isolation_half_window_ns)
+        for sym in affected_target_symbols:
+            isolation_intervals_by_symbol[sym] = [(s_ns, e_ns)]
+
+    return {
+        "exchange": exchange,
+        "isolation_required": isolation_required,
+        "affected_target_symbols": affected_target_symbols,
+        "affected_economic_fields": affected_economic_fields,
+        "isolation_intervals_by_symbol": isolation_intervals_by_symbol,
+        "reason": (
+            "target_symbol_economic_spec_changed"
+            if isolation_required
+            else "no_target_economic_spec_change_raw_hash_diff_only"
+        ),
+        "diff": diff,
+    }
+
+
 def inspect_remote_spec_event(
     remote: str,
     meta_dir: Path,
@@ -238,28 +303,44 @@ def inspect_remote_spec_event(
 
         with tempfile.TemporaryDirectory() as td:
             tdp = Path(td)
-            bp = tdp / before_raw_name
-            ap = tdp / after_raw_name
-            archive._download_with_retry(remote, "meta/specs/" + before_raw_name, bp, retries=3, sleeper=time.sleep)
-            archive._download_with_retry(remote, "meta/specs/" + after_raw_name, ap, retries=3, sleeper=time.sleep)
-            b_bytes = bp.read_bytes()
-            a_bytes = ap.read_bytes()
+            local_b = specs_dir / before_raw_name
+            local_a = specs_dir / after_raw_name
+            dl_bytes = 0
+            if local_b.is_file():
+                b_bytes = local_b.read_bytes()
+            else:
+                bp = tdp / before_raw_name
+                archive._download_with_retry(remote, "meta/specs/" + before_raw_name, bp, retries=3, sleeper=time.sleep)
+                b_bytes = bp.read_bytes()
+                dl_bytes += len(b_bytes)
+            if local_a.is_file():
+                a_bytes = local_a.read_bytes()
+            else:
+                ap = tdp / after_raw_name
+                archive._download_with_retry(remote, "meta/specs/" + after_raw_name, ap, retries=3, sleeper=time.sleep)
+                a_bytes = ap.read_bytes()
+                dl_bytes += len(a_bytes)
             if hashlib.sha256(b_bytes).hexdigest() != before_meta["sha256"]:
                 raise ValueError(f"{ex} before spec sha256 mismatch: {before_raw_name}")
             if hashlib.sha256(a_bytes).hexdigest() != after_meta["sha256"]:
                 raise ValueError(f"{ex} after spec sha256 mismatch: {after_raw_name}")
-            diff = diff_spec_snapshots(
+            iso = evaluate_spec_change_isolation(
                 ex,
                 json.loads(b_bytes),
                 json.loads(a_bytes),
+                observed_wall_ns=after_meta.get("reply_wall_ns"),
                 before_label=before_name,
                 after_label=after_name,
             )
+            diff = dict(iso["diff"])
+            diff["isolation_required_verified"] = iso["isolation_required"]
+            diff["isolation_reason"] = iso["reason"]
+            diff["affected_target_symbols"] = iso["affected_target_symbols"]
             diff["before_raw_sha256"] = before_meta["sha256"]
             diff["after_raw_sha256"] = after_meta["sha256"]
             diff["before_reply_wall_ns"] = before_meta.get("reply_wall_ns")
             diff["after_reply_wall_ns"] = after_meta.get("reply_wall_ns")
-            diff["bytes_downloaded"] = len(b_bytes) + len(a_bytes)
+            diff["bytes_downloaded"] = dl_bytes
             results[ex] = diff
     return {
         "schema": "tokyo_l2_spec_diff_v1",

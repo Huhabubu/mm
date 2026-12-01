@@ -15,11 +15,16 @@ Addresses:
 """
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
 from audit.anomaly_index import AnomalyIndex
 from audit.checks import BaseAuditCheck
-from audit.shared_state import SharedExchangeState, SharedSymbolState
+from audit.shared_state import (
+    SharedExchangeState,
+    SharedSymbolState,
+    classify_collector_planned_event,
+)
 from scripts.tokyo_l2_raw_audit import ALL_SYMBOLS, MS
 
 
@@ -36,6 +41,8 @@ class SwitchBoundaryCheck(BaseAuditCheck):
         self._last_trade_id: dict[str, int | None] = {s: None for s in ALL_SYMBOLS}
         self.switch_window_records: list[dict[str, Any]] = []
         self._open_unavail_meta_capture: dict[str, dict[str, Any]] = {}
+        self.planned_event_counts: Counter[str] = Counter()
+        self.unplanned_event_counts: Counter[str] = Counter()
 
     def on_meta(
         self,
@@ -50,11 +57,15 @@ class SwitchBoundaryCheck(BaseAuditCheck):
         roles: tuple[str, ...],
         pre_snapshots: dict[str, dict[str, Any]],
     ) -> None:
+        if event_name in ("SWITCH", "DEPTH_UNAVAILABLE", "STANDBY_DISCONNECT", "ROTATION_DEFERRED", "GAP_START", "LOCAL_LOSS"):
+            is_pl, ev_cls = classify_collector_planned_event(event_name, obj)
+            if is_pl:
+                self.planned_event_counts[ev_cls] += 1
+            else:
+                self.unplanned_event_counts[ev_cls] += 1
+
         if event_name in ("SWITCH", "GAP_START"):
-            planned = bool(
-                event_name == "SWITCH"
-                and (obj.get("planned") is True or obj.get("reason") == "planned_rotation")
-            )
+            planned = classify_collector_planned_event(event_name, obj)[0] if event_name == "SWITCH" else False
             reason = str(obj.get("reason") or event_name.lower())
             for sym in ALL_SYMBOLS:
                 snap = pre_snapshots.get(sym) or {}
@@ -85,7 +96,7 @@ class SwitchBoundaryCheck(BaseAuditCheck):
                     }
 
         if event_name in ("GAP_START", "DEPTH_UNAVAILABLE", "SNAPSHOT_BRIDGE_RETRY"):
-            planned = bool(obj.get("planned") is True and obj.get("reason") == "planned_rotation")
+            planned = classify_collector_planned_event(event_name, obj)[0] if event_name == "DEPTH_UNAVAILABLE" else False
             if not planned:
                 targets = (
                     list(pre_snapshots.get("__depth_targets__") or ())
@@ -347,6 +358,10 @@ class SwitchBoundaryCheck(BaseAuditCheck):
 
         return {
             "cross_day_stitching": stitch_summary,
+            "collector_event_classification": {
+                "planned_events": dict(sorted(self.planned_event_counts.items())),
+                "unplanned_events": dict(sorted(self.unplanned_event_counts.items())),
+            },
             "switch_windows_summary": {
                 "planned_bbo": _agg_mid([r for r in self.switch_window_records if r["role"] == "bbo" and r["planned"]]),
                 "unplanned_bbo": _agg_mid([r for r in self.switch_window_records if r["role"] == "bbo" and not r["planned"]]),
@@ -366,6 +381,8 @@ class SwitchBoundaryCheck(BaseAuditCheck):
             "last_trade_id": dict(self._last_trade_id),
             "switch_window_records": list(self.switch_window_records),
             "open_unavail_meta_capture": dict(self._open_unavail_meta_capture),
+            "planned_event_counts": dict(self.planned_event_counts),
+            "unplanned_event_counts": dict(self.unplanned_event_counts),
         }
 
     def restore_from_checkpoint(self, data: dict[str, Any]) -> None:
@@ -375,3 +392,5 @@ class SwitchBoundaryCheck(BaseAuditCheck):
         self._last_trade_id = {s: (data.get("last_trade_id") or {}).get(s) for s in ALL_SYMBOLS}
         self.switch_window_records = list(data.get("switch_window_records") or ())
         self._open_unavail_meta_capture = dict(data.get("open_unavail_meta_capture") or {})
+        self.planned_event_counts = Counter({str(k): int(v) for k, v in (data.get("planned_event_counts") or {}).items()})
+        self.unplanned_event_counts = Counter({str(k): int(v) for k, v in (data.get("unplanned_event_counts") or {}).items()})

@@ -17,7 +17,12 @@ from typing import Any
 import zstandard as zstd
 
 from audit.checks import BaseAuditCheck
-from audit.shared_state import SharedExchangeState, SharedSymbolState
+from audit.shared_state import (
+    SharedExchangeState,
+    SharedSymbolState,
+    classify_collector_planned_event,
+    classify_flag_4state,
+)
 from scripts.tokyo_l2_raw_audit import (
     ALL_SYMBOLS,
     BINANCE,
@@ -411,8 +416,10 @@ class UnifiedStreamReader:
         is_bt: bool,
         is_rpi: bool,
         window_id: str,
+        flag_states: tuple[str, str, str] = ("absent", "absent", "absent"),
     ) -> None:
         sym_st.trade_unverified_open = False
+        sym_st.last_trade_flag_states = flag_states
         invalid_trade = not (math.isfinite(price) and math.isfinite(qty) and price > 0.0 and qty > 0.0)
         dedup_status = "invalid"
         if not invalid_trade:
@@ -577,7 +584,7 @@ class UnifiedStreamReader:
                 sym_st.depth_gap_open = True
                 sym_st.trade_unverified_open = True
         elif ev in ("DEPTH_UNAVAILABLE", "SNAPSHOT_BRIDGE_RETRY"):
-            planned = bool(obj.get("planned") is True and obj.get("reason") == "planned_rotation")
+            planned, _ = classify_collector_planned_event(ev, obj)
             reason = str(obj.get("reason") or ev.lower())
             for s in pre_snapshots.get("__depth_targets__") or ():
                 sym_st = st.symbols[s]
@@ -726,13 +733,15 @@ class UnifiedStreamReader:
                     exch_ns = int(exch_ms) * MS if exch_ms is not None else None
                     sz = float(tr["size"])
                     tid_str = str(tr["id"])
+                    is_int, int_st = classify_flag_4state(tr, "is_internal", allow_string_bool=True)
                     self._process_trade(
                         st.symbols[base], wall_ns, exch_ns, outer_ns, conn_key,
                         f"{contract}:{tid_str}", tid_str,
                         float(tr["price"]), abs(sz),
                         is_buy=(sz >= 0.0),
-                        is_internal=bool(tr.get("is_internal", False)),
+                        is_internal=is_int,
                         is_bt=False, is_rpi=False, window_id=window_id,
+                        flag_states=(int_st, "absent", "absent"),
                     )
             return
 
@@ -806,15 +815,18 @@ class UnifiedStreamReader:
                     exch_ms = tr.get("T") or outer_ms_raw
                     exch_ns = int(exch_ms) * MS if exch_ms is not None else None
                     tid_str = str(tr["i"])
+                    is_bt, bt_st = classify_flag_4state(tr, "BT", allow_string_bool=False)
+                    is_rpi, rpi_st = classify_flag_4state(tr, "RPI", allow_string_bool=False)
                     self._process_trade(
                         st.symbols[base], wall_ns, exch_ns, outer_ns, conn_key,
                         f"{raw_s}:{tid_str}", tid_str,
                         float(tr["p"]), float(tr["v"]),
                         is_buy=(str(tr.get("S") or "").lower() == "buy"),
                         is_internal=False,
-                        is_bt=bool(tr.get("BT", False)),
-                        is_rpi=bool(tr.get("RPI", False)),
+                        is_bt=is_bt,
+                        is_rpi=is_rpi,
                         window_id=window_id,
+                        flag_states=("absent", bt_st, rpi_st),
                     )
             return
 
@@ -888,14 +900,14 @@ class UnifiedStreamReader:
                     exch_ns = int(exch_ms) * MS if exch_ms is not None else None
                     px = tr["p"] if "p" in tr else (tr["P"] if "P" in tr else tr["px"])
                     qty = tr["v"] if "v" in tr else tr["sz"]
-                    is_rpi_raw = tr.get("isRPI")
-                    is_rpi = is_rpi_raw is True or str(is_rpi_raw).strip().lower() in ("yes", "true", "1")
+                    is_rpi, rpi_st = classify_flag_4state(tr, "isRPI", allow_string_bool=True, allow_yes_no=True)
                     self._process_trade(
                         sym_st, wall_ns, exch_ns, outer_ns, conn_key,
                         f"{inst}:{tid}", tid,
                         float(px), float(qty),
                         is_buy=(str(tr.get("S") or tr.get("side") or "").lower() == "buy"),
                         is_internal=False, is_bt=False, is_rpi=is_rpi, window_id=window_id,
+                        flag_states=("absent", "absent", rpi_st),
                     )
 
     def scan_partition(self, data_path: Path, manifest: dict[str, Any], window_id: str) -> dict[str, Any]:

@@ -898,6 +898,328 @@ class TestUnifiedIncrementalAudit(unittest.TestCase):
         self.assertEqual(d_econ["target_symbols_economic_changed"], 1)
         self.assertIn("pricePrecision", d_econ["target_symbols"]["BTC"]["economic_keys_changed"])
 
+    def test_interval_overlap_union_merging_eliminates_double_counting(self) -> None:
+        """Requirement 1: Merge overlapping intervals per category AND take union across all categories."""
+        from audit.aggregator import compute_category_and_union_durations
+
+        day_s, day_e = old_ra.day_bounds_ns("2026-11-28")
+        ms = old_ra.MS
+        intervals = [
+            # Same-category overlap in planned_rotation: [100, 200], [100, 350], [150, 400] -> union 300ms (naive 600ms)
+            {"category": "continuity_unverified", "planned": True, "reason": "switch:planned_rotation",
+             "start_wall_ns": day_s + 100 * ms, "end_wall_ns": day_s + 200 * ms},
+            {"category": "depth_unavailable_planned", "planned": True, "reason": "planned_rotation",
+             "start_wall_ns": day_s + 100 * ms, "end_wall_ns": day_s + 350 * ms},
+            {"category": "continuity_unverified", "planned": True, "reason": "switch:planned_rotation",
+             "start_wall_ns": day_s + 150 * ms, "end_wall_ns": day_s + 400 * ms},
+            # Cross-category overlap: dual_conn_gap [1000, 2000] + depth_unavailable_unplanned [1000, 2500]
+            # + continuity_unverified(unplanned) [2000, 2200] -> total union over [1000, 2500] is 1500ms (naive 2700ms)
+            {"category": "dual_conn_gap", "planned": False, "reason": "ws_read_error",
+             "start_wall_ns": day_s + 1000 * ms, "end_wall_ns": day_s + 2000 * ms},
+            {"category": "depth_unavailable_unplanned", "planned": False, "reason": "gap_start:ws_read_error",
+             "start_wall_ns": day_s + 1000 * ms, "end_wall_ns": day_s + 2500 * ms},
+            {"category": "continuity_unverified", "planned": False, "reason": "post_gap_end_awaiting_frame",
+             "start_wall_ns": day_s + 2000 * ms, "end_wall_ns": day_s + 2200 * ms},
+        ]
+        res = compute_category_and_union_durations(intervals, day_s, day_e)
+        self.assertAlmostEqual(res["planned_rotation_ms"], 300.0, places=4)
+        self.assertAlmostEqual(res["dual_conn_outage_ms"], 1000.0, places=4)
+        self.assertAlmostEqual(res["book_unreconstructable_ms"], 1500.0, places=4)
+        self.assertAlmostEqual(res["unplanned_continuity_unverified_ms"], 200.0, places=4)
+        self.assertAlmostEqual(res["confirmed_missing_data_ms"], 0.0, places=4)
+        # Total union = [100, 400] (300ms) + [1000, 2500] (1500ms) = 1800ms (naive sum was 3300ms -> 1500ms overlap eliminated)
+        self.assertAlmostEqual(res["total_unavailable_ms_union"], 1800.0, places=4)
+        self.assertAlmostEqual(res["naive_sum_before_merge_ms"], 3300.0, places=4)
+        self.assertAlmostEqual(res["overlap_eliminated_ms"], 1500.0, places=4)
+
+    def test_anomaly_5class_separates_post_failover_anchor_from_confirmed_missing_data(self) -> None:
+        """Requirement 2: Short post_failover_fresh_anchor MUST be book_unreconstructable, NEVER confirmed_missing_data."""
+        from audit.aggregator import classify_market_day_anomalies
+
+        day_s, _ = old_ra.day_bounds_ns("2026-11-27")
+        ms = old_ra.MS
+
+        def _stub_audit(ex: str, l2_ivs: list[dict], local_loss: int = 0) -> dict:
+            return {
+                "exchange": ex, "date_utc": "2026-11-27",
+                "archive_integrity": {
+                    "complete_96_windows": True, "sha256_failures": [],
+                    "decompress_failures": [], "manifest_mismatches": [],
+                },
+                "connection_summary": {
+                    "switches_planned": 2, "switches_unplanned": 1,
+                    "dual_gap_count": 0, "local_loss_events": local_loss,
+                    "connection_events": [],
+                },
+                "chrony": {"passed": True, "uncertified_intervals": []},
+                "symbols": {
+                    "BTC": {
+                        "channels": {
+                            "bbo": {"detail_intervals": []},
+                            "l2": {"detail_intervals": l2_ivs},
+                            "trade": {"detail_intervals": []},
+                        },
+                        "l2_quality": {"chain_breaks": 0, "missing_anchor": 0},
+                        "trade_quality": {"dup_conflict": 0},
+                    }
+                },
+            }
+
+        bin_a = _stub_audit(old_ra.BINANCE, [])
+        # Case 1: 5.6ms post_failover_fresh_anchor -> book_unreconstructable (NOT confirmed_missing_data!)
+        gate_anchor = _stub_audit(old_ra.GATE, [{
+            "category": "depth_unavailable_unplanned", "planned": False,
+            "reason": "post_failover_fresh_anchor",
+            "start_wall_ns": day_s + 1000 * ms, "end_wall_ns": day_s + 1005_600_000,
+        }])
+        c1 = classify_market_day_anomalies(
+            date_utc="2026-11-27", maker_ex=old_ra.GATE, symbol="BTC", bin_audit=bin_a, mak_audit=gate_anchor
+        )
+        self.assertEqual(c1["audit_anomaly_class"], "book_unreconstructable")
+        self.assertFalse(c1["has_confirmed_missing_data"])
+        self.assertFalse(c1["has_dual_conn_outage"])
+        self.assertTrue(c1["has_book_unreconstructable"])
+        self.assertAlmostEqual(c1["book_unreconstructable_ms"], 5.6, places=3)
+
+        # Case 2: real dual_conn_gap -> dual_conn_outage
+        gate_dual = _stub_audit(old_ra.GATE, [{
+            "category": "dual_conn_gap", "planned": False, "reason": "ws_read_error",
+            "start_wall_ns": day_s + 2000 * ms, "end_wall_ns": day_s + 3000 * ms,
+        }])
+        c2 = classify_market_day_anomalies(
+            date_utc="2026-11-27", maker_ex=old_ra.GATE, symbol="BTC", bin_audit=bin_a, mak_audit=gate_dual
+        )
+        self.assertEqual(c2["audit_anomaly_class"], "dual_conn_outage")
+        self.assertFalse(c2["has_confirmed_missing_data"])
+        self.assertTrue(c2["has_dual_conn_outage"])
+
+        # Case 3: real LOCAL_LOSS -> confirmed_missing_data
+        gate_loss = _stub_audit(old_ra.GATE, [], local_loss=1)
+        c3 = classify_market_day_anomalies(
+            date_utc="2026-11-27", maker_ex=old_ra.GATE, symbol="BTC", bin_audit=bin_a, mak_audit=gate_loss
+        )
+        self.assertEqual(c3["audit_anomaly_class"], "confirmed_missing_data")
+        self.assertTrue(c3["has_confirmed_missing_data"])
+
+    def test_unified_reconciled_summary_md_csv_numeric_consistency(self) -> None:
+        """Requirements 3 & 5: Auto-generated MD matches CSVs 100%, surfaces hidden 28-JSON metrics, and flags tampering."""
+        from audit.aggregator import generate_unified_reconciled_summary, verify_markdown_csv_consistency
+
+        raw_dir = Path("reports/data_audit_20261123_20261129/raw_audits")
+        if not raw_dir.is_dir():
+            self.skipTest("28 raw audit JSONs not present in working tree")
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = Path(td)
+            src = generate_unified_reconciled_summary(
+                raw_audit_dir=raw_dir,
+                out_dir=out_dir,
+                legacy_report_dir=Path("reports/data_audit_20261123_20261129"),
+            )
+            self.assertEqual(verify_markdown_csv_consistency(out_dir), [])
+            self.assertEqual(src["overall_totals"]["exchange_days_audited"], 28)
+            self.assertEqual(src["hidden_metrics_totals"]["bbo_seq_regressions"], 6)
+            self.assertEqual(src["hidden_metrics_totals"]["trade_rpi_count"], 199423)
+            self.assertEqual(src["hidden_metrics_totals"]["trade_dup_handover"], 2713)
+            self.assertEqual(src["hidden_metrics_totals"]["l2_missing_anchor"], 762643)
+            self.assertEqual(src["connection_event_totals"]["legacy_misclassified_planned_standby"], 70)
+            self.assertEqual(src["legacy_reconciliation"]["md_vs_csv_diff_count"], 4)
+
+            # Tampering with a single metric in Markdown MUST fail consistency verification!
+            md_path = out_dir / "audit_v2_reconciled_summary.md"
+            md_path.write_text(
+                md_path.read_text(encoding="utf-8").replace("| `bbo_seq_regressions` | 6 |", "| `bbo_seq_regressions` | 99 |"),
+                encoding="utf-8",
+            )
+            tamper_errs = verify_markdown_csv_consistency(out_dir)
+            self.assertEqual(len(tamper_errs), 1)
+            self.assertIn("bbo_seq_regressions", tamper_errs[0])
+
+    def test_spec_change_isolation_verifies_target_economic_fields_first(self) -> None:
+        """Requirement 4: Never construct isolation intervals from raw hash diffs; scope strictly to changed targets."""
+        from audit.spec_diff import evaluate_spec_change_isolation
+
+        day_s, _ = old_ra.day_bounds_ns("2026-11-26")
+        before = {
+            "serverTime": 1764115200000,
+            "symbols": [
+                {"symbol": "BTCUSDT", "status": "TRADING", "pricePrecision": 1, "filters": [{"filterType": "PRICE_FILTER", "tickSize": "0.10"}]},
+                {"symbol": "ETHUSDT", "status": "TRADING", "pricePrecision": 2, "filters": [{"filterType": "PRICE_FILTER", "tickSize": "0.01"}]},
+                {"symbol": "NON_TARGETUSDT", "status": "TRADING", "pricePrecision": 4},
+            ],
+        }
+        after_hash_only = {
+            "serverTime": 1764137345000,
+            "symbols": [
+                {"symbol": "BTCUSDT", "status": "TRADING", "pricePrecision": 1, "filters": [{"filterType": "PRICE_FILTER", "tickSize": "0.10"}]},
+                {"symbol": "ETHUSDT", "status": "TRADING", "pricePrecision": 2, "filters": [{"filterType": "PRICE_FILTER", "tickSize": "0.01"}]},
+                {"symbol": "NON_TARGETUSDT", "status": "SETTLING", "pricePrecision": 4},
+            ],
+        }
+        iso_none = evaluate_spec_change_isolation(
+            old_ra.BINANCE, before, after_hash_only,
+            observed_wall_ns=day_s + 22145 * old_ra.NS, isolation_half_window_ns=30 * old_ra.NS,
+        )
+        self.assertFalse(iso_none["isolation_required"])
+        self.assertEqual(iso_none["affected_target_symbols"], [])
+        self.assertEqual(iso_none["isolation_intervals_by_symbol"], {})
+
+        # Real BTC economic change -> ONLY BTC affected, ETH unaffected
+        after_btc_tick = {
+            "serverTime": 1764137345000,
+            "symbols": [
+                {"symbol": "BTCUSDT", "status": "TRADING", "pricePrecision": 2, "filters": [{"filterType": "PRICE_FILTER", "tickSize": "0.01"}]},
+                {"symbol": "ETHUSDT", "status": "TRADING", "pricePrecision": 2, "filters": [{"filterType": "PRICE_FILTER", "tickSize": "0.01"}]},
+                {"symbol": "NON_TARGETUSDT", "status": "TRADING", "pricePrecision": 4},
+            ],
+        }
+        iso_btc = evaluate_spec_change_isolation(
+            old_ra.BINANCE, before, after_btc_tick,
+            observed_wall_ns=day_s + 22145 * old_ra.NS, isolation_half_window_ns=30 * old_ra.NS,
+        )
+        self.assertTrue(iso_btc["isolation_required"])
+        self.assertEqual(iso_btc["affected_target_symbols"], ["BTC"])
+        self.assertEqual(list(iso_btc["isolation_intervals_by_symbol"].keys()), ["BTC"])
+
+    def test_special_trade_flags_4state_never_merges_absent_and_explicit_false(self) -> None:
+        """Requirement 6: Strictly separate absent, explicit_false, explicit_true, and invalid_value across venues."""
+        day_s, _ = old_ra.day_bounds_ns("2026-11-28")
+        base_ms = day_s // old_ra.MS
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+
+            # 1. Gate is_internal: 1 absent, 1 explicit_false, 1 explicit_true, 1 invalid_value (123)
+            g_rows = [
+                (day_s + 100 * old_ra.MS, 100, "A", 1, 1, "DATA", {
+                    "time_ms": base_ms + 100, "channel": "futures.trades", "event": "update",
+                    "result": [
+                        {"id": 1, "contract": "BTC_USDT", "create_time_ms": base_ms + 90, "price": "90000", "size": "1"},
+                        {"id": 2, "contract": "BTC_USDT", "create_time_ms": base_ms + 91, "price": "90000", "size": "1", "is_internal": False},
+                        {"id": 3, "contract": "BTC_USDT", "create_time_ms": base_ms + 92, "price": "90000", "size": "1", "is_internal": True},
+                        {"id": 4, "contract": "BTC_USDT", "create_time_ms": base_ms + 93, "price": "90000", "size": "1", "is_internal": 123},
+                    ],
+                }),
+            ]
+            gp = tdp / "gate_4s.tsv.zst"
+            gmf = write_zst_partition(gp, g_rows, planned_start_ns=day_s, planned_end_ns=day_s + 900 * old_ra.NS)
+            grep = run_exchange_day_audit(
+                exchange=old_ra.GATE, date_utc="2026-11-28",
+                source=LocalPartitionSource([("2026-11-28T00:00Z", gp, gmf)]),
+                out_dir=tdp / "gate_out", enabled_checks=["trade_integrity"],
+            )
+            g_f4 = grep["checks"]["trade_integrity"]["symbols"]["BTC"]["special_trades"]["flag_4state"]["is_internal"]
+            self.assertEqual(g_f4, {"absent": 1, "explicit_false": 1, "explicit_true": 1, "invalid_value": 1})
+            self.assertEqual(grep["anomaly_summary"]["by_category"].get("trade_integrity.invalid_special_flag_value"), 1)
+            self.assertIn("is_internal", grep["checks"]["trade_integrity"]["protocol_flag_specs"])
+
+            # 2. Bybit BT & RPI: test absent vs explicit_false vs explicit_true vs invalid_value
+            y_rows = [
+                (day_s + 100 * old_ra.MS, 100, "A", 1, 1, "DATA", {
+                    "topic": "publicTrade.ETHUSDT", "type": "snapshot", "ts": base_ms + 100,
+                    "data": [
+                        {"T": base_ms + 90, "s": "ETHUSDT", "S": "Buy", "v": "1", "p": "3000", "i": "t1", "BT": False},
+                        {"T": base_ms + 91, "s": "ETHUSDT", "S": "Buy", "v": "1", "p": "3000", "i": "t2", "BT": True, "RPI": False},
+                        {"T": base_ms + 92, "s": "ETHUSDT", "S": "Sell", "v": "1", "p": "3000", "i": "t3", "RPI": True},
+                        {"T": base_ms + 93, "s": "ETHUSDT", "S": "Sell", "v": "1", "p": "3000", "i": "t4", "BT": "bad", "RPI": "weird"},
+                    ],
+                }),
+            ]
+            yp = tdp / "bybit_4s.tsv.zst"
+            ymf = write_zst_partition(yp, y_rows, planned_start_ns=day_s, planned_end_ns=day_s + 900 * old_ra.NS)
+            yrep = run_exchange_day_audit(
+                exchange=old_ra.BYBIT, date_utc="2026-11-28",
+                source=LocalPartitionSource([("2026-11-28T00:00Z", yp, ymf)]),
+                out_dir=tdp / "bybit_out", enabled_checks=["trade_integrity"],
+            )
+            y_f4 = yrep["checks"]["trade_integrity"]["symbols"]["ETH"]["special_trades"]["flag_4state"]
+            self.assertEqual(y_f4["BT"], {"absent": 1, "explicit_false": 1, "explicit_true": 1, "invalid_value": 1})
+            self.assertEqual(y_f4["RPI"], {"absent": 1, "explicit_false": 1, "explicit_true": 1, "invalid_value": 1})
+            self.assertEqual(yrep["anomaly_summary"]["by_category"].get("trade_integrity.invalid_special_flag_value"), 1)
+
+            # 3. Bitget isRPI: absent vs "no" vs "yes" vs invalid "maybe"
+            b_rows = [
+                (day_s + 100 * old_ra.MS, 100, "A", 1, 1, "DATA", {
+                    "arg": {"instType": "USDT-FUTURES", "channel": "publicTrade", "instId": "SUIUSDT"},
+                    "action": "update", "ts": base_ms + 100,
+                    "data": [
+                        {"T": str(base_ms + 90), "p": "2.0", "v": "10", "S": "buy", "i": "1"},
+                        {"T": str(base_ms + 91), "p": "2.0", "v": "10", "S": "buy", "i": "2", "isRPI": "no"},
+                        {"T": str(base_ms + 92), "p": "2.0", "v": "10", "S": "buy", "i": "3", "isRPI": "yes"},
+                        {"T": str(base_ms + 93), "p": "2.0", "v": "10", "S": "buy", "i": "4", "isRPI": "maybe"},
+                    ],
+                }),
+            ]
+            bp = tdp / "bitget_4s.tsv.zst"
+            bmf = write_zst_partition(bp, b_rows, planned_start_ns=day_s, planned_end_ns=day_s + 900 * old_ra.NS)
+            brep = run_exchange_day_audit(
+                exchange=old_ra.BITGET, date_utc="2026-11-28",
+                source=LocalPartitionSource([("2026-11-28T00:00Z", bp, bmf)]),
+                out_dir=tdp / "bitget_out", enabled_checks=["trade_integrity"],
+            )
+            b_f4 = brep["checks"]["trade_integrity"]["symbols"]["SUI"]["special_trades"]["flag_4state"]["isRPI"]
+            self.assertEqual(b_f4, {"absent": 1, "explicit_false": 1, "explicit_true": 1, "invalid_value": 1})
+            self.assertEqual(brep["anomaly_summary"]["by_category"].get("trade_integrity.invalid_special_flag_value"), 1)
+
+    def test_deployed_collector_planned_rotation_event_classification(self) -> None:
+        """Requirement 7: Classify all deployed collector (78f7a69a) planned rotation META events accurately."""
+        day_s, _ = old_ra.day_bounds_ns("2026-11-28")
+        ms = old_ra.MS
+        rows = [
+            # Exact Rust causal_selector.rs payloads:
+            # 1. SWITCH(reason="planned_rotation") — note NO "planned" key in actual Rust JSON!
+            (day_s + 100 * ms, 100, "B", 1, 1, "META", {
+                "event": "SWITCH", "endpoint": "gate_public", "from": "A", "to": "B",
+                "reason": "planned_rotation", "symbol": "ALL", "trigger_fresh_anchor": True,
+            }),
+            # 2. DEPTH_UNAVAILABLE(planned=True, reason="planned_rotation")
+            (day_s + 101 * ms, 101, "B", 1, 2, "META", {
+                "event": "DEPTH_UNAVAILABLE", "endpoint": "gate_public", "symbol": "BTC_USDT",
+                "planned": True, "reason": "planned_rotation",
+            }),
+            # 3. STANDBY_DISCONNECT(reason="cmd_reconnect: planned_rotation")
+            (day_s + 105 * ms, 105, "A", 1, 3, "META", {
+                "event": "STANDBY_DISCONNECT", "endpoint": "gate_public", "conn": "A",
+                "reason": "cmd_reconnect: planned_rotation",
+            }),
+            # 4. STANDBY_DISCONNECT(reason="cmd_reconnect: planned_standby_rotation")
+            (day_s + 200 * ms, 200, "A", 2, 4, "META", {
+                "event": "STANDBY_DISCONNECT", "endpoint": "gate_public", "conn": "A",
+                "reason": "cmd_reconnect: planned_standby_rotation",
+            }),
+            # 5. ROTATION_DEFERRED
+            (day_s + 300 * ms, 300, "B", 1, 5, "META", {
+                "event": "ROTATION_DEFERRED", "endpoint": "gate_public", "target": "B", "standby_state": "Resync",
+            }),
+            # 6. Unplanned SWITCH & STANDBY_DISCONNECT (must remain unplanned!)
+            (day_s + 400 * ms, 400, "A", 2, 6, "META", {
+                "event": "SWITCH", "endpoint": "gate_public", "from": "B", "to": "A",
+                "reason": "ws_read_error: Connection reset without closing handshake",
+            }),
+            (day_s + 405 * ms, 405, "B", 1, 7, "META", {
+                "event": "STANDBY_DISCONNECT", "endpoint": "gate_public", "conn": "B",
+                "reason": "ws_read_error: Connection reset without closing handshake",
+            }),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            p = tdp / "planned_events.tsv.zst"
+            mf = write_zst_partition(p, rows, planned_start_ns=day_s, planned_end_ns=day_s + 900 * old_ra.NS)
+            rep = run_exchange_day_audit(
+                exchange=old_ra.GATE, date_utc="2026-11-28",
+                source=LocalPartitionSource([("2026-11-28T00:00Z", p, mf)]),
+                out_dir=tdp / "out", enabled_checks=["switch_boundary"],
+            )
+            cls = rep["checks"]["switch_boundary"]["collector_event_classification"]
+            self.assertEqual(cls["planned_events"], {
+                "depth_unavailable_planned": 1,
+                "planned_rotation_deferred": 1,
+                "planned_rotation_switch": 1,
+                "planned_standby_disconnect": 2,
+            })
+            self.assertEqual(cls["unplanned_events"], {
+                "unplanned_standby_disconnect": 1,
+                "unplanned_switch": 1,
+            })
+
 
 if __name__ == "__main__":
     unittest.main()

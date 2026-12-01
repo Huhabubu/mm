@@ -36,6 +36,112 @@ from scripts.tokyo_l2_raw_audit import (
 
 _INF = math.inf
 
+SPECIAL_FLAG_STATES = ("absent", "explicit_false", "explicit_true", "invalid_value")
+
+# Official exchange wire protocol documentation for special trade flags (Requirement 6).
+# Absent fields are NEVER silently merged into explicit_false in counters; default semantics
+# are explicitly documented here.
+PROTOCOL_SPECIAL_FLAG_SPECS: dict[str, dict[str, dict[str, str]]] = {
+    GATE: {
+        "is_internal": {
+            "wire_field": "is_internal",
+            "expected_type": "bool (optional; omitted on normal public trades)",
+            "absent_default_semantics": "normal_external_trade_per_gate_v4_ws_spec",
+        },
+    },
+    BYBIT: {
+        "BT": {
+            "wire_field": "BT",
+            "expected_type": "bool (required block-trade indicator in Bybit v5 publicTrade)",
+            "absent_default_semantics": "treat_non_bt_note_bybit_v5_spec_expects_bool",
+        },
+        "RPI": {
+            "wire_field": "RPI",
+            "expected_type": "bool (optional retail price improvement flag in Bybit v5 publicTrade)",
+            "absent_default_semantics": "normal_non_rpi_trade_per_bybit_v5_rpi_spec",
+        },
+    },
+    BITGET: {
+        "isRPI": {
+            "wire_field": "isRPI",
+            "expected_type": "bool or string ('yes'/'no'/'true'/'false'; optional per symbol)",
+            "absent_default_semantics": "normal_non_rpi_trade_per_bitget_v3_spec",
+        },
+    },
+}
+
+# Exact planned-rotation reason tokens emitted by deployed Rust collector
+# (`78f7a69ac070cdb1d823e93a871b0801c4a1e3b7:collector/src/causal_selector.rs`).
+PLANNED_ROTATION_REASONS = frozenset({
+    "planned_rotation",
+    "planned_depth_refresh",
+    "planned_standby_rotation",
+    "cmd_reconnect: planned_rotation",
+    "cmd_reconnect: planned_standby_rotation",
+})
+
+
+def classify_flag_4state(
+    obj: dict[str, Any],
+    key: str,
+    *,
+    allow_string_bool: bool = False,
+    allow_yes_no: bool = False,
+) -> tuple[bool, str]:
+    """Classify a wire-protocol boolean flag into `(effective_bool, state_4)`.
+
+    The 4 states are strictly separated:
+      - `"absent"`: key missing from payload or value is `None` (effective_bool=False)
+      - `"explicit_false"`: explicitly false in wire format (effective_bool=False)
+      - `"explicit_true"`: explicitly true in wire format (effective_bool=True)
+      - `"invalid_value"`: unexpected type or unrecognized token (effective_bool=False)
+    """
+    if key not in obj or obj[key] is None:
+        return False, "absent"
+    val = obj[key]
+    if isinstance(val, bool):
+        return val, ("explicit_true" if val else "explicit_false")
+    if isinstance(val, str):
+        low = val.strip().lower()
+        if allow_yes_no and low == "yes":
+            return True, "explicit_true"
+        if allow_yes_no and low == "no":
+            return False, "explicit_false"
+        if allow_string_bool and low == "true":
+            return True, "explicit_true"
+        if allow_string_bool and low == "false":
+            return False, "explicit_false"
+    return False, "invalid_value"
+
+
+def classify_collector_planned_event(event_name: str, obj: dict[str, Any]) -> tuple[bool, str]:
+    """Classify deployed collector (`78f7a69a`) META events into `(is_planned, event_class)`.
+
+    Covers ALL planned rotation event types emitted by `collector/src/causal_selector.rs`:
+      1. `SWITCH` with `reason == "planned_rotation"` or `planned == true`
+      2. `DEPTH_UNAVAILABLE` with `planned == true` or `reason in ("planned_rotation", "planned_depth_refresh")`
+      3. `STANDBY_DISCONNECT` with `reason` in `("planned_rotation", "planned_standby_rotation",
+         "cmd_reconnect: planned_rotation", "cmd_reconnect: planned_standby_rotation")` or `planned == true`
+      4. `ROTATION_DEFERRED` (safe scheduled-rotation deferral when standby is not Live)
+    """
+    reason = str(obj.get("reason") or "").strip()
+    planned_flag = obj.get("planned") is True
+    if event_name == "SWITCH":
+        if planned_flag or reason == "planned_rotation":
+            return True, "planned_rotation_switch"
+        return False, "unplanned_switch"
+    if event_name == "DEPTH_UNAVAILABLE":
+        if planned_flag or reason in ("planned_rotation", "planned_depth_refresh"):
+            return True, "depth_unavailable_planned"
+        return False, "depth_unavailable_unplanned"
+    if event_name == "STANDBY_DISCONNECT":
+        if planned_flag or reason in PLANNED_ROTATION_REASONS:
+            return True, "planned_standby_disconnect"
+        return False, "unplanned_standby_disconnect"
+    if event_name == "ROTATION_DEFERRED":
+        return True, "planned_rotation_deferred"
+    return False, event_name.lower() or "unknown"
+
 
 def det_hash64(text: str) -> int:
     """Process-independent deterministic 64-bit digest (safe across checkpoint/resume)."""
@@ -245,6 +351,8 @@ class SharedSymbolState:
         self.recent_conn_event_ns: list[int] = []
         self.trade_gap_open = False
         self.trade_unverified_open = False
+        # Zero-allocation 4-state flag snapshot for current trade: (is_internal_state, bt_state, rpi_state)
+        self.last_trade_flag_states: tuple[str, str, str] = ("absent", "absent", "absent")
 
     def _conn_idx(self, conn_key: tuple[str, str, int], wall_ns: int) -> int:
         idx = self.trade_conn_ids.get(conn_key)

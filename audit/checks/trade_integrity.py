@@ -20,10 +20,19 @@ from typing import Any
 
 from audit.anomaly_index import AnomalyIndex, TradeGapRecord
 from audit.checks import BaseAuditCheck
-from audit.shared_state import SharedExchangeState, SharedSymbolState
-from scripts.tokyo_l2_raw_audit import ALL_SYMBOLS, BINANCE, GATE, MS, NS, TRADE_OVERLAP_NS
+from audit.shared_state import (
+    PROTOCOL_SPECIAL_FLAG_SPECS,
+    SPECIAL_FLAG_STATES,
+    SharedExchangeState,
+    SharedSymbolState,
+)
+from scripts.tokyo_l2_raw_audit import ALL_SYMBOLS, BINANCE, BITGET, BYBIT, GATE, MS, NS, TRADE_OVERLAP_NS
 
 EXACT_SEQ_ID_EXCHANGES = frozenset({BINANCE, GATE})
+
+
+def _empty_4state() -> dict[str, int]:
+    return {k: 0 for k in SPECIAL_FLAG_STATES}
 
 
 class _TradeIntegritySymbolState:
@@ -40,6 +49,7 @@ class _TradeIntegritySymbolState:
         "hourly_total_count", "hourly_rpi_count",
         "bt_count", "bt_notional",
         "internal_count", "internal_notional",
+        "flag_4state_internal", "flag_4state_bt", "flag_4state_rpi",
     )
 
     def __init__(self) -> None:
@@ -83,11 +93,17 @@ class _TradeIntegritySymbolState:
         self.bt_notional = 0.0
         self.internal_count = 0
         self.internal_notional = 0.0
+        self.flag_4state_internal = _empty_4state()
+        self.flag_4state_bt = _empty_4state()
+        self.flag_4state_rpi = _empty_4state()
 
     def to_dict(self) -> dict[str, Any]:
         d = {k: getattr(self, k) for k in self.__slots__}
         d["hourly_total_count"] = list(self.hourly_total_count)
         d["hourly_rpi_count"] = list(self.hourly_rpi_count)
+        d["flag_4state_internal"] = dict(self.flag_4state_internal)
+        d["flag_4state_bt"] = dict(self.flag_4state_bt)
+        d["flag_4state_rpi"] = dict(self.flag_4state_rpi)
         return d
 
     def restore(self, data: dict[str, Any]) -> None:
@@ -96,6 +112,11 @@ class _TradeIntegritySymbolState:
                 v = data[k]
                 if k in ("hourly_total_count", "hourly_rpi_count"):
                     setattr(self, k, [int(x) for x in v])
+                elif k in ("flag_4state_internal", "flag_4state_bt", "flag_4state_rpi"):
+                    base = _empty_4state()
+                    for sk in SPECIAL_FLAG_STATES:
+                        base[sk] = int((v or {}).get(sk, 0))
+                    setattr(self, k, base)
                 else:
                     setattr(self, k, v)
 
@@ -327,12 +348,55 @@ class TradeIntegrityCheck(BaseAuditCheck):
         if is_bt:
             ts.bt_count += 1
             ts.bt_notional += notional
+        # 4-state special trade flag accounting (absent / explicit_false / explicit_true / invalid_value)
+        int_st, bt_st, rpi_st = sym_st.last_trade_flag_states
+        ex_name = self.state.exchange
+        if ex_name == GATE:
+            ts.flag_4state_internal[int_st] += 1
+            if int_st == "invalid_value":
+                self.anomalies.add(
+                    check_name=self.name, severity="warning", category="invalid_special_flag_value",
+                    exchange=ex_name, date_utc=self.state.date_utc, symbol=sym_st.symbol,
+                    channel=sym_st.trade_channel, window_id=window_id,
+                    start_wall_ns=wall_ns, end_wall_ns=wall_ns, duration_ms=0.0,
+                    root_cause_status="confirmed",
+                    summary=f"Invalid Gate is_internal flag value on trade_id={raw_trade_id}",
+                    evidence={"field": "is_internal", "trade_id": raw_trade_id},
+                )
+        elif ex_name == BYBIT:
+            ts.flag_4state_bt[bt_st] += 1
+            ts.flag_4state_rpi[rpi_st] += 1
+            if bt_st == "invalid_value" or rpi_st == "invalid_value":
+                self.anomalies.add(
+                    check_name=self.name, severity="warning", category="invalid_special_flag_value",
+                    exchange=ex_name, date_utc=self.state.date_utc, symbol=sym_st.symbol,
+                    channel=sym_st.trade_channel, window_id=window_id,
+                    start_wall_ns=wall_ns, end_wall_ns=wall_ns, duration_ms=0.0,
+                    root_cause_status="confirmed",
+                    summary=f"Invalid Bybit BT/RPI flag value on trade_id={raw_trade_id} (BT={bt_st}, RPI={rpi_st})",
+                    evidence={"BT_state": bt_st, "RPI_state": rpi_st, "trade_id": raw_trade_id},
+                )
+        elif ex_name == BITGET:
+            ts.flag_4state_rpi[rpi_st] += 1
+            if rpi_st == "invalid_value":
+                self.anomalies.add(
+                    check_name=self.name, severity="warning", category="invalid_special_flag_value",
+                    exchange=ex_name, date_utc=self.state.date_utc, symbol=sym_st.symbol,
+                    channel=sym_st.trade_channel, window_id=window_id,
+                    start_wall_ns=wall_ns, end_wall_ns=wall_ns, duration_ms=0.0,
+                    root_cause_status="confirmed",
+                    summary=f"Invalid Bitget isRPI flag value on trade_id={raw_trade_id}",
+                    evidence={"field": "isRPI", "trade_id": raw_trade_id},
+                )
+
         if is_internal:
             ts.internal_count += 1
             ts.internal_notional += notional
 
     def finalize(self) -> dict[str, Any]:
         out: dict[str, Any] = {}
+        ex_name = self.state.exchange
+        flag_specs = PROTOCOL_SPECIAL_FLAG_SPECS.get(ex_name) or {}
         for s in ALL_SYMBOLS:
             ts = self.syms[s]
             tot_n = max(1, ts.total_new)
@@ -343,6 +407,15 @@ class TradeIntegrityCheck(BaseAuditCheck):
                 for h in range(24)
                 if ts.hourly_total_count[h] > 0 and ts.hourly_rpi_count[h] > 0
             }
+            flag_4state_out: dict[str, dict[str, int]] = {}
+            if ex_name == GATE:
+                flag_4state_out["is_internal"] = dict(ts.flag_4state_internal)
+            elif ex_name == BYBIT:
+                flag_4state_out["BT"] = dict(ts.flag_4state_bt)
+                flag_4state_out["RPI"] = dict(ts.flag_4state_rpi)
+            elif ex_name == BITGET:
+                flag_4state_out["isRPI"] = dict(ts.flag_4state_rpi)
+
             out[s] = {
                 "total_valid_trades": ts.total_new,
                 "total_notional_usdt": round(ts.total_notional, 2),
@@ -394,9 +467,10 @@ class TradeIntegrityCheck(BaseAuditCheck):
                     "bt_notional_usdt": round(ts.bt_notional, 2),
                     "internal_count": ts.internal_count,
                     "internal_notional_usdt": round(ts.internal_notional, 2),
+                    "flag_4state": flag_4state_out,
                 },
             }
-        return {"symbols": out}
+        return {"protocol_flag_specs": flag_specs, "symbols": out}
 
     def to_checkpoint(self) -> dict[str, Any]:
         return {"syms": {s: ts.to_dict() for s, ts in self.syms.items()}}
