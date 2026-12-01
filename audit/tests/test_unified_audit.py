@@ -1783,6 +1783,209 @@ class TestUnifiedIncrementalAudit(unittest.TestCase):
         self.assertIn("confirmed_missing_data=0", md)
         self.assertEqual(verify_markdown_csv_consistency(rec_dir), [])
 
+    def test_scheduler_resource_planner_kaggle_vs_low_mem_vs_low_disk(self) -> None:
+        """Scheduler adapts exchange_workers, prefetch_size & download_workers to Kaggle CPU/RAM/disk caps."""
+        from audit.scheduler import HostResources, plan_execution_resources
+
+        # 1) Standard Kaggle 4-vCPU / 28 GiB RAM / 20 GiB disk -> 4 exchange processes saturate all 4 cores!
+        kaggle_host = HostResources(
+            cpu_count_logical=4, cpu_affinity_count=4, cgroup_cpu_quota=4.0, effective_cpus=4,
+            mem_total_gib=30.0, mem_available_gib=28.0, cgroup_mem_limit_gib=30.0, cgroup_mem_current_gib=1.0,
+            effective_mem_available_gib=28.0, stage_disk_free_gib=20.0, out_disk_free_gib=19.5, is_kaggle=True,
+        )
+        p_kag = plan_execution_resources(old_ra.ALL_EXCHANGES, host=kaggle_host)
+        self.assertEqual(p_kag.exchange_order, [old_ra.BINANCE, old_ra.BITGET, old_ra.BYBIT, old_ra.GATE])
+        self.assertEqual(p_kag.exchange_workers, 4)
+        self.assertEqual(p_kag.prefetch_size, 4)
+        self.assertEqual(p_kag.download_workers, 2)
+        self.assertEqual(p_kag.total_download_threads, 8)
+        self.assertLess(p_kag.estimated_peak_ram_gib, 15.0)
+        self.assertLess(p_kag.estimated_peak_stage_disk_gib, 4.0)
+
+        # 2) Low-memory container (8 vCPUs, only 3.8 GiB RAM) -> MUST scale down to 1 worker to prevent OOM!
+        low_mem = HostResources(
+            cpu_count_logical=8, cpu_affinity_count=8, cgroup_cpu_quota=None, effective_cpus=8,
+            mem_total_gib=32.0, mem_available_gib=24.0, cgroup_mem_limit_gib=4.0, cgroup_mem_current_gib=0.2,
+            effective_mem_available_gib=3.8, stage_disk_free_gib=40.0, out_disk_free_gib=40.0, is_kaggle=False,
+        )
+        p_mem = plan_execution_resources(old_ra.ALL_EXCHANGES, host=low_mem)
+        self.assertEqual(p_mem.exchange_workers, 1)
+        self.assertEqual(p_mem.limiting_factor, "memory")
+        # Even if caller requests 4 workers, safety cap enforces 1 to prevent OOM
+        p_mem_req = plan_execution_resources(old_ra.ALL_EXCHANGES, host=low_mem, requested_exchange_workers=4)
+        self.assertEqual(p_mem_req.exchange_workers, 1)
+
+        # 3) Tight staging disk (2.3 GiB free, 2.0 GiB reserve -> 0.3 GiB usable) -> 1 worker & bounded prefetch<=2
+        low_disk = HostResources(
+            cpu_count_logical=8, cpu_affinity_count=8, cgroup_cpu_quota=None, effective_cpus=8,
+            mem_total_gib=32.0, mem_available_gib=28.0, cgroup_mem_limit_gib=None, cgroup_mem_current_gib=None,
+            effective_mem_available_gib=28.0, stage_disk_free_gib=2.3, out_disk_free_gib=20.0, is_kaggle=True,
+        )
+        p_disk = plan_execution_resources(old_ra.ALL_EXCHANGES, host=low_disk)
+        self.assertEqual(p_disk.exchange_workers, 1)
+        self.assertLessEqual(p_disk.prefetch_size, 2)
+        self.assertEqual(p_disk.limiting_factor, "disk")
+
+    def test_scheduler_multiprocess_per_exchange_chronological_and_cross_day_seed_passing(self) -> None:
+        """ProcessPoolExecutor allocates 1 process per exchange, keeps D->D+1 order, passes cross-day seed, aligns grids & supports resume."""
+        from audit.scheduler import HostResources, run_multi_exchange_audit
+
+        day1_s, day1_e = old_ra.day_bounds_ns("2026-11-23")
+        day2_s, _ = old_ra.day_bounds_ns("2026-11-24")
+        ms = old_ra.MS
+
+        # Binance Day 1 (ends with anchored book u=100, rx_seq=10) & Day 2 (continuous rx_seq=11, delta u=101, snapshot u=101)
+        bin_d1 = [
+            (day1_e - 10 * old_ra.NS, 100, "A", 1, 9, "DATA", {
+                "stream": "btcusdt@bookTicker",
+                "data": {"e": "bookTicker", "s": "BTCUSDT", "u": 1, "b": "90000.0", "B": "2.0", "a": "90000.2", "A": "2.0", "E": (day1_e // ms) - 10002},
+            }),
+            (day1_e - 9 * old_ra.NS, 200, "A", 1, 10, "META", {
+                "event": "REST_SNAPSHOT_ANCHOR", "endpoint": "binance_public", "conn_id": "A", "epoch": 1, "symbol": "BTCUSDT",
+                "snapshot": {"lastUpdateId": 100, "E": (day1_e // ms) - 9000, "T": (day1_e // ms) - 9000,
+                             "bids": [["90000.0", "2.0"]], "asks": [["90000.2", "2.0"]]},
+            }),
+        ]
+        bin_d2 = [
+            (day2_s + 100 * ms, 300, "A", 1, 11, "DATA", {
+                "stream": "btcusdt@depth@100ms",
+                "data": {"e": "depthUpdate", "s": "BTCUSDT", "U": 101, "u": 101, "pu": 100,
+                         "E": (day2_s // ms) + 98, "T": (day2_s // ms) + 95,
+                         "b": [["90000.1", "3.0"]], "a": []},
+            }),
+            (day2_s + 200 * ms, 400, "A", 1, 12, "DATA", {
+                "stream": "btcusdt@bookTicker",
+                "data": {"e": "bookTicker", "s": "BTCUSDT", "u": 2, "b": "90000.1", "B": "3.0", "a": "90000.2", "A": "2.0", "E": (day2_s // ms) + 198},
+            }),
+            (day2_s + 300 * ms, 500, "A", 1, 13, "META", {
+                "event": "REST_SNAPSHOT_ANCHOR", "endpoint": "binance_public", "conn_id": "A", "epoch": 1, "symbol": "BTCUSDT",
+                "snapshot": {"lastUpdateId": 101, "E": (day2_s // ms) + 298, "T": (day2_s // ms) + 295,
+                             "bids": [["90000.1", "3.0"], ["90000.0", "2.0"]], "asks": [["90000.2", "2.0"]]},
+            }),
+        ]
+
+        # Gate Day 1 & Day 2 matching prices
+        gate_d1 = [
+            (day1_e - 10 * old_ra.NS, 100, "A", 1, 1, "DATA", {
+                "channel": "futures.book_ticker", "event": "update", "time_ms": (day1_e // ms) - 10000,
+                "result": {"s": "BTC_USDT", "b": "90000.0", "B": "2", "a": "90000.2", "A": "2", "t": (day1_e // ms) - 10002},
+            }),
+            (day1_e - 9 * old_ra.NS, 200, "A", 1, 2, "DATA", {
+                "channel": "futures.obu", "event": "update", "time_ms": (day1_e // ms) - 9000,
+                "result": {"s": "ob.BTC_USDT.50", "t": (day1_e // ms) - 9002, "full": True, "u": 50,
+                           "b": [["90000.0", "2"]], "a": [["90000.2", "2"]]},
+            }),
+        ]
+        gate_d2 = [
+            (day2_s + 100 * ms, 300, "A", 1, 3, "DATA", {
+                "channel": "futures.book_ticker", "event": "update", "time_ms": (day2_s // ms) + 100,
+                "result": {"s": "BTC_USDT", "b": "90000.1", "B": "3", "a": "90000.2", "A": "2", "t": (day2_s // ms) + 98},
+            }),
+            (day2_s + 200 * ms, 400, "A", 1, 4, "DATA", {
+                "channel": "futures.obu", "event": "update", "time_ms": (day2_s // ms) + 200,
+                "result": {"s": "ob.BTC_USDT.50", "t": (day2_s // ms) + 198, "full": True, "u": 51,
+                           "b": [["90000.1", "3"]], "a": [["90000.2", "2"]]},
+            }),
+        ]
+
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            local_parts: dict[str, dict[str, list[tuple[str, Path, Path]]]] = {old_ra.BINANCE: {}, old_ra.GATE: {}}
+            for ex, dt, rows, ps, pe, wid in (
+                (old_ra.BINANCE, "2026-11-23", bin_d1, day1_e - 900 * old_ra.NS, day1_e, "2026-11-23T23:45Z"),
+                (old_ra.BINANCE, "2026-11-24", bin_d2, day2_s, day2_s + 900 * old_ra.NS, "2026-11-24T00:00Z"),
+                (old_ra.GATE, "2026-11-23", gate_d1, day1_e - 900 * old_ra.NS, day1_e, "2026-11-23T23:45Z"),
+                (old_ra.GATE, "2026-11-24", gate_d2, day2_s, day2_s + 900 * old_ra.NS, "2026-11-24T00:00Z"),
+            ):
+                dp = tdp / f"{ex}_{dt}.tsv.zst"
+                mp = write_zst_partition(dp, rows, planned_start_ns=ps, planned_end_ns=pe)
+                local_parts[ex][dt] = [(wid, dp, mp)]
+
+            fake_host = HostResources(
+                cpu_count_logical=4, cpu_affinity_count=4, cgroup_cpu_quota=None, effective_cpus=4,
+                mem_total_gib=16.0, mem_available_gib=14.0, cgroup_mem_limit_gib=None, cgroup_mem_current_gib=None,
+                effective_mem_available_gib=14.0, stage_disk_free_gib=20.0, out_disk_free_gib=20.0, is_kaggle=False,
+            )
+            out_dir = tdp / "out"
+            # Intentionally pass dates out of order ["2026-11-24", "2026-11-23"] to verify chronological sorting!
+            sched_res = run_multi_exchange_audit(
+                dates=["2026-11-24", "2026-11-23"],
+                exchanges=[old_ra.GATE, old_ra.BINANCE],
+                source_mode="local",
+                out_dir=out_dir,
+                stage_root=tdp / "stage",
+                enabled_checks=["cross_channel", "switch_boundary", "price_grid"],
+                local_day_partitions=local_parts,
+                contract_specs_by_exchange={
+                    old_ra.BINANCE: {"BTC": {"price_tick": 0.1}},
+                    old_ra.GATE: {"BTC": {"price_tick": 0.1}},
+                },
+                host_resources_override=fake_host,
+                full_day_mode=False,
+                allow_partial_seed_for_test=True,
+                code_version="sched_test_v1",
+            )
+            self.assertEqual(sched_res["status"], "complete")
+            self.assertEqual(sched_res["execution_plan"]["exchange_workers"], 2)
+            # Two independent child processes (distinct OS PIDs) — one per exchange!
+            self.assertEqual(len(sched_res["totals"]["distinct_worker_pids"]), 2)
+            pids = sched_res["totals"]["worker_pids_by_exchange"]
+            self.assertNotEqual(pids[old_ra.BINANCE], pids[old_ra.GATE])
+
+            # Inside each exchange worker, dates executed strictly in chronological order within the same PID
+            bin_res = sched_res["exchange_results"][old_ra.BINANCE]
+            self.assertEqual(bin_res["execution_sequence"], ["2026-11-23", "2026-11-24"])
+            self.assertEqual(len({d["worker_pid"] for d in bin_res["days"]}), 1)
+
+            # Day 2 of Binance seamlessly received Day 1's cross-day seed and verified rx_seq & book continuity!
+            bin_d2_sum = [d for d in bin_res["days"] if d["date_utc"] == "2026-11-24"][0]
+            self.assertEqual(bin_d2_sum["seed_checkpoint_used"], "day_end_checkpoint_binance_futures_2026-11-23.json.gz")
+            self.assertTrue(bin_d2_sum["seed_accepted"])
+            self.assertTrue(bin_d2_sum["cross_day_rx_seq_continuous"])
+            bin_d2_rep = json.loads((out_dir / bin_d2_sum["report_file"]).read_text(encoding="utf-8"))
+            st_btc = bin_d2_rep["checks"]["switch_boundary"]["cross_day_stitching"]["BTC"]
+            self.assertTrue(st_btc["seeded_from_prior_day"])
+            self.assertTrue(st_btc["first_delta_chained"])
+            self.assertTrue(st_btc["first_snapshot_book_diff"]["exact_top1_match"])
+
+            # Cross-exchange 1s price alignment generated automatically for both days
+            self.assertIn("2026-11-23", sched_res["cross_exchange_alignments"])
+            self.assertIn("2026-11-24", sched_res["cross_exchange_alignments"])
+
+            # Resume run skips already-complete days cleanly without re-scanning
+            resumed = run_multi_exchange_audit(
+                dates=["2026-11-23", "2026-11-24"],
+                exchanges=[old_ra.BINANCE, old_ra.GATE],
+                source_mode="local",
+                out_dir=out_dir,
+                stage_root=tdp / "stage",
+                enabled_checks=["cross_channel", "switch_boundary", "price_grid"],
+                local_day_partitions=local_parts,
+                contract_specs_by_exchange={
+                    old_ra.BINANCE: {"BTC": {"price_tick": 0.1}},
+                    old_ra.GATE: {"BTC": {"price_tick": 0.1}},
+                },
+                host_resources_override=fake_host,
+                resume=True,
+                full_day_mode=False,
+                allow_partial_seed_for_test=True,
+                code_version="sched_test_v1",
+            )
+            self.assertEqual(resumed["status"], "complete")
+            for ex in (old_ra.BINANCE, old_ra.GATE):
+                for d in resumed["exchange_results"][ex]["days"]:
+                    self.assertTrue(d["skipped_already_complete"])
+
+            # Holdout date 2026-11-30 strictly blocked
+            with self.assertRaises(ValueError):
+                run_multi_exchange_audit(
+                    dates=["2026-11-30"],
+                    exchanges=[old_ra.BINANCE],
+                    source_mode="local",
+                    out_dir=tdp / "blocked",
+                    local_day_partitions=local_parts,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -347,3 +347,81 @@ def inspect_remote_spec_event(
         "event_ts_token": event_ts_token,
         "exchanges": results,
     }
+
+
+def resolve_verified_day_spec_isolations(
+    remote: str,
+    meta_dir: Path,
+    exchange: str,
+    date_utc: str,
+    *,
+    isolation_half_window_ns: int | None = None,
+) -> dict[str, Any]:
+    """Verify any intra-day spec hash changes via field-level target economic diff (never raw hash alone)."""
+    import hourly_incremental_qa as archive
+    from scripts.tokyo_l2_raw_audit import day_bounds_ns
+
+    day_s, day_e = day_bounds_ns(date_utc)
+    specs_dir = Path(meta_dir) / "specs"
+    metas: list[tuple[int, str, dict[str, Any]]] = []
+    if specs_dir.is_dir():
+        for p in sorted(specs_dir.glob(f"{exchange}_*.meta.json")):
+            m = json.loads(p.read_text(encoding="utf-8"))
+            metas.append((int(m.get("reply_wall_ns") or 0), p.name, m))
+    metas.sort(key=lambda x: (x[0], x[1]))
+
+    isolations_by_symbol: dict[str, list[tuple[int, int]]] = {s: [] for s in ALL_SYMBOLS}
+    verified_events: list[dict[str, Any]] = []
+    for i in range(1, len(metas)):
+        prev_ns, prev_name, prev_m = metas[i - 1]
+        curr_ns, curr_name, curr_m = metas[i]
+        if not (day_s <= curr_ns < day_e):
+            continue
+        if prev_m.get("sha256") == curr_m.get("sha256"):
+            continue
+        b_raw_name = str(prev_m["raw_file"])
+        a_raw_name = str(curr_m["raw_file"])
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            lb = specs_dir / b_raw_name
+            la = specs_dir / a_raw_name
+            if lb.is_file():
+                b_bytes = lb.read_bytes()
+            else:
+                bp = tdp / b_raw_name
+                archive._download_with_retry(remote, "meta/specs/" + b_raw_name, bp, retries=3, sleeper=time.sleep)
+                b_bytes = bp.read_bytes()
+            if la.is_file():
+                a_bytes = la.read_bytes()
+            else:
+                ap = tdp / a_raw_name
+                archive._download_with_retry(remote, "meta/specs/" + a_raw_name, ap, retries=3, sleeper=time.sleep)
+                a_bytes = ap.read_bytes()
+            if hashlib.sha256(b_bytes).hexdigest() != prev_m["sha256"]:
+                raise ValueError(f"{exchange} before spec sha256 mismatch: {b_raw_name}")
+            if hashlib.sha256(a_bytes).hexdigest() != curr_m["sha256"]:
+                raise ValueError(f"{exchange} after spec sha256 mismatch: {a_raw_name}")
+            iso = evaluate_spec_change_isolation(
+                exchange,
+                json.loads(b_bytes),
+                json.loads(a_bytes),
+                observed_wall_ns=curr_ns,
+                isolation_half_window_ns=isolation_half_window_ns,
+                before_label=prev_name,
+                after_label=curr_name,
+            )
+            verified_events.append({
+                "before_meta": prev_name,
+                "after_meta": curr_name,
+                "observed_wall_ns": curr_ns,
+                "isolation_required": iso["isolation_required"],
+                "affected_target_symbols": iso["affected_target_symbols"],
+                "reason": iso["reason"],
+            })
+            for sym, ivs in (iso.get("isolation_intervals_by_symbol") or {}).items():
+                if sym in isolations_by_symbol:
+                    isolations_by_symbol[sym].extend(ivs)
+    return {
+        "isolations_by_symbol": isolations_by_symbol,
+        "verified_events": verified_events,
+    }
