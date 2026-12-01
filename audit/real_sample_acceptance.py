@@ -242,7 +242,7 @@ def _compact_sample_digest(report: dict[str, Any], phase4_arts: dict[str, Any]) 
                 "sustained_div_gt_1s": bvl["sustained_div_gt_1s"],
                 "ghost_cross_episodes": bvl["ghost_cross_episodes"],
                 "max_div_duration_ms": bvl["max_div_duration_ms"],
-                "abs_mid_diff_bps_p99": (bvl["abs_mid_diff_bps"] or {}).get("p99"),
+                "abs_mid_diff_bps_p99": (bvl["abs_mid_diff_bps"] or {}).get("p99_ms"),
             }
             tvb = cc[s]["trade_vs_bbo_timely_lt_500ms"]
             trade_align_summary[s] = {
@@ -279,13 +279,13 @@ def _compact_sample_digest(report: dict[str, Any], phase4_arts: dict[str, Any]) 
             sym: {
                 role: {
                     "count": ((td.get("symbols") or {}).get(sym) or {}).get(role, {}).get("total_lat_ms", {}).get("count"),
-                    "total_p50_ms": ((td.get("symbols") or {}).get(sym) or {}).get(role, {}).get("total_lat_ms", {}).get("p50"),
-                    "total_p99_ms": ((td.get("symbols") or {}).get(sym) or {}).get(role, {}).get("total_lat_ms", {}).get("p99"),
-                    "total_max_ms": ((td.get("symbols") or {}).get(sym) or {}).get(role, {}).get("total_lat_ms", {}).get("max"),
-                    "exch_int_p99_ms": ((td.get("symbols") or {}).get(sym) or {}).get(role, {}).get("exch_internal_lag_ms", {}).get("p99"),
-                    "exch_int_max_ms": ((td.get("symbols") or {}).get(sym) or {}).get(role, {}).get("exch_internal_lag_ms", {}).get("max"),
-                    "net_recv_p99_ms": ((td.get("symbols") or {}).get(sym) or {}).get(role, {}).get("net_recv_lag_ms", {}).get("p99"),
-                    "net_recv_max_ms": ((td.get("symbols") or {}).get(sym) or {}).get(role, {}).get("net_recv_lag_ms", {}).get("max"),
+                    "total_p50_ms": ((td.get("symbols") or {}).get(sym) or {}).get(role, {}).get("total_lat_ms", {}).get("p50_ms"),
+                    "total_p99_ms": ((td.get("symbols") or {}).get(sym) or {}).get(role, {}).get("total_lat_ms", {}).get("p99_ms"),
+                    "total_max_ms": ((td.get("symbols") or {}).get(sym) or {}).get(role, {}).get("total_lat_ms", {}).get("max_ms"),
+                    "exch_int_p99_ms": ((td.get("symbols") or {}).get(sym) or {}).get(role, {}).get("exch_internal_lag_ms", {}).get("p99_ms"),
+                    "exch_int_max_ms": ((td.get("symbols") or {}).get(sym) or {}).get(role, {}).get("exch_internal_lag_ms", {}).get("max_ms"),
+                    "net_recv_p99_ms": ((td.get("symbols") or {}).get(sym) or {}).get(role, {}).get("net_recv_lag_ms", {}).get("p99_ms"),
+                    "net_recv_max_ms": ((td.get("symbols") or {}).get(sym) or {}).get(role, {}).get("net_recv_lag_ms", {}).get("max_ms"),
                 }
                 for role in ("bbo", "l2", "trade")
             }

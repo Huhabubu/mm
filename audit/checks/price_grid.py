@@ -139,11 +139,12 @@ class PriceGridCheck(BaseAuditCheck):
 
     def build_grid_payload(self) -> dict[str, Any]:
         """Build compact sparse/array payload for `mid_grid_<exchange>_<date>.json.gz`."""
+        end_ns = self.state.effective_scan_end_ns()
         symbols_out: dict[str, Any] = {}
         for s in ALL_SYMBOLS:
             sym_st = self.state.symbols[s]
             self._fill_grid(
-                s, self.state.day_end_ns, sym_st.bbo_valid, sym_st.bbo_bid, sym_st.bbo_ask, sym_st.bbo_last_valid_ns
+                s, end_ns, sym_st.bbo_valid, sym_st.bbo_bid, sym_st.bbo_ask, sym_st.bbo_last_valid_ns
             )
             self._mask_external_intervals(s)
             sm = self.sec_mid[s]
@@ -174,11 +175,12 @@ class PriceGridCheck(BaseAuditCheck):
         return path.stat().st_size
 
     def finalize(self) -> dict[str, Any]:
+        end_ns = self.state.effective_scan_end_ns()
         counts = {}
         for s in ALL_SYMBOLS:
             sym_st = self.state.symbols[s]
             self._fill_grid(
-                s, self.state.day_end_ns, sym_st.bbo_valid, sym_st.bbo_bid, sym_st.bbo_ask, sym_st.bbo_last_valid_ns
+                s, end_ns, sym_st.bbo_valid, sym_st.bbo_bid, sym_st.bbo_ask, sym_st.bbo_last_valid_ns
             )
             self._mask_external_intervals(s)
             sm = self.sec_mid[s]

@@ -263,7 +263,9 @@ class SwitchBoundaryCheck(BaseAuditCheck):
     ) -> None:
         if invalid_trade or dedup_status != "new":
             return
-        num_id = int(raw_trade_id) if (raw_trade_id and raw_trade_id.isdigit()) else None
+        from scripts.tokyo_l2_raw_audit import BINANCE, GATE
+        exact_seq_ids = self.state.exchange in (BINANCE, GATE)
+        num_id = int(raw_trade_id) if (exact_seq_ids and raw_trade_id and raw_trade_id.isdigit()) else None
         pend = self._pending_trade_switch.pop(sym_st.symbol, None)
         if pend is not None:
             pre_tid = pend.get("pre_trade_id")

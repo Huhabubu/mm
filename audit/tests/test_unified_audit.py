@@ -1220,6 +1220,51 @@ class TestUnifiedIncrementalAudit(unittest.TestCase):
                 "unplanned_switch": 1,
             })
 
+    def test_partial_day_price_grid_bounds_and_bitget_snowflake_switch_ids(self) -> None:
+        """Regression test from real-data acceptance: price_grid stops at scan_end & Bitget snowflake IDs skip delta."""
+        day_s, _ = old_ra.day_bounds_ns("2026-11-28")
+        ms = old_ra.MS
+        base_ms = day_s // ms
+        rows = [
+            (day_s + 100 * ms, 100, "A", 1, 1, "DATA", {
+                "arg": {"instType": "USDT-FUTURES", "channel": "books1", "instId": "BTCUSDT"},
+                "action": "snapshot", "ts": base_ms + 98,
+                "data": [{"b": [["90000.0", "1"]], "a": [["90000.1", "1"]], "ts": str(base_ms + 97), "seq": 1}],
+            }),
+            (day_s + 200 * ms, 200, "A", 1, 2, "DATA", {
+                "arg": {"instType": "USDT-FUTURES", "channel": "publicTrade", "instId": "BTCUSDT"},
+                "action": "update", "ts": base_ms + 198,
+                "data": [{"T": str(base_ms + 195), "p": "90000.0", "v": "0.1", "S": "buy", "i": "1509318950153601024", "isRPI": "no"}],
+            }),
+            (day_s + 5000 * ms, 5000, "B", 1, 3, "META", {
+                "event": "SWITCH", "endpoint": "bitget_public", "from": "A", "to": "B", "reason": "planned_rotation",
+            }),
+            (day_s + 5050 * ms, 5050, "B", 1, 4, "DATA", {
+                "arg": {"instType": "USDT-FUTURES", "channel": "books1", "instId": "BTCUSDT"},
+                "action": "snapshot", "ts": base_ms + 5048,
+                "data": [{"b": [["90000.0", "1"]], "a": [["90000.1", "1"]], "ts": str(base_ms + 5047), "seq": 2}],
+            }),
+            (day_s + 6000 * ms, 6000, "B", 1, 5, "DATA", {
+                "arg": {"instType": "USDT-FUTURES", "channel": "publicTrade", "instId": "BTCUSDT"},
+                "action": "update", "ts": base_ms + 5998,
+                "data": [{"T": str(base_ms + 5995), "p": "90000.0", "v": "0.1", "S": "buy", "i": "1509318999999999999", "isRPI": "no"}],
+            }),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            p = tdp / "bitget_partial.tsv.zst"
+            mf = write_zst_partition(p, rows, planned_start_ns=day_s, planned_end_ns=day_s + 900 * old_ra.NS)
+            rep = run_exchange_day_audit(
+                exchange=old_ra.BITGET, date_utc="2026-11-28",
+                source=LocalPartitionSource([("2026-11-28T00:00Z", p, mf)]),
+                out_dir=tdp / "out", enabled_checks=["price_grid", "switch_boundary"],
+            )
+            # Only ~6 seconds scanned -> valid_seconds MUST be <= 7, NEVER 86399!
+            self.assertLessEqual(rep["checks"]["price_grid"]["symbols"]["BTC"]["valid_seconds"], 7)
+            pt = rep["checks"]["switch_boundary"]["switch_windows_summary"]["planned_trade"]
+            self.assertEqual(pt["windows_with_trade_id_skip"], 0)
+            self.assertEqual(pt["total_trade_id_skipped_slots"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
