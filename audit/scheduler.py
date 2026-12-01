@@ -591,7 +591,10 @@ def _run_exchange_series_worker(worker_spec: dict[str, Any]) -> dict[str, Any]:
                 else:
                     assert collector_cfg is not None
                     from audit.spec_diff import resolve_verified_day_spec_isolations
-                    from kaggle.tasks.raw_data_audit import _resolve_exchange_specs
+                    try:
+                        from raw_data_audit import _resolve_exchange_specs  # type: ignore
+                    except ImportError:
+                        from kaggle.tasks.raw_data_audit import _resolve_exchange_specs
                     from scripts.tokyo_l2_bt_fetch import fetch_meta
 
                     meta_root = day_stage / "meta_root"
@@ -976,7 +979,10 @@ def main(argv: list[str] | None = None) -> int:
 
     auth_dir_to_clean: Path | None = None
     if args.source_mode == "rclone" and not args.skip_kaggle_setup:
-        from kaggle.tasks import raw_data_audit as legacy_rda
+        try:
+            import raw_data_audit as legacy_rda  # type: ignore
+        except ImportError:
+            from kaggle.tasks import raw_data_audit as legacy_rda
         import unified_backtest as ub
 
         setup_info = legacy_rda.setup_audit_env()
@@ -1071,7 +1077,7 @@ def _spawn_preflight_probe(spec: dict[str, Any]) -> dict[str, Any]:
             "hourly_incremental_qa",
             "tokyo_l2_exchange_adapters",
             "scripts.tokyo_l2_bt_fetch",
-            "kaggle.tasks.raw_data_audit",
+            "raw_data_audit",
         ])
     imported: dict[str, bool] = {}
     for mod in modules:
