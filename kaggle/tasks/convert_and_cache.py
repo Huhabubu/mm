@@ -324,9 +324,9 @@ def run_decoupled_convert_and_cache(
     """Convert & persist decoupled per-exchange v2 NPZ caches (`converted_hbt/<exchange>/<sym>/<date>/<key>`)."""
     from concurrent.futures import ThreadPoolExecutor
     import hashlib
+    import importlib
 
     ub._ensure_sys_path()
-    import hourly_incremental_qa as archive
     from tokyo_l2_bt_cache import (
         CACHE_SCHEMA_V2,
         compute_exchange_cache_key,
@@ -335,7 +335,6 @@ def run_decoupled_convert_and_cache(
         write_exchange_cache_manifest,
     )
     from tokyo_l2_bt_fetch import WINDOWS_PER_DAY_15M, _safe_rel, day_start_s, fetch_meta, find_day_report
-    from tokyo_l2_bt_stream_convert import MultiSymbolBinanceBBOExtractor, StreamConverter, frozen_sort_key
     from tokyo_l2_exchange_adapters import (
         contract_spec_digest,
         load_live_contract_from_meta,
@@ -383,9 +382,13 @@ def run_decoupled_convert_and_cache(
         dep_versions: dict[str, Any] = {}
         if not skip_kaggle_setup:
             setup_info = ub.setup_kaggle_env()
+            importlib.invalidate_caches()
             report["setup"] = setup_info
             dep_versions = dict(setup_info)
         dep_versions["collector_sha"] = "78f7a69ac070cdb1d823e93a871b0801c4a1e3b7"
+
+        import hourly_incremental_qa as archive
+        from tokyo_l2_bt_stream_convert import MultiSymbolBinanceBBOExtractor, StreamConverter, frozen_sort_key
 
         cache_cfg = dict(configs[0][1]["cache"])
         remote_cfg = dict(cache_cfg.get("remote_gdrive_cache") or {})
