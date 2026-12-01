@@ -37,13 +37,40 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from audit.benchmark_phase2 import compare_old_vs_new_parity
 from audit.checks import ALL_CHECKS
 from audit.cross_exchange_align import align_day_grids, load_mid_grid
 from audit.prefetch import LocalPartitionSource, RemoteRcloneArchiveSource
 from audit.runner import run_exchange_day_audit
 from audit.spec_diff import inspect_remote_spec_event
 from scripts import tokyo_l2_raw_audit as old_ra
+
+
+def compare_old_vs_new_parity(old_rep: dict[str, Any], new_rep: dict[str, Any]) -> list[str]:
+    """Compare every common metric between legacy ExchangeDayAuditor and unified base_parity."""
+    diffs: list[str] = []
+    for k in (
+        "partitions_scanned", "total_compressed_bytes", "total_lines",
+        "total_data_lines", "total_data_escaped_lines", "total_meta_lines",
+        "first_rx_seq", "last_rx_seq", "boot_ids",
+        "rx_seq_non_monotonic", "rx_seq_duplicates", "cross_window_seq_gaps",
+        "mono_regressions", "outside_window_timestamps",
+        "sha256_failures", "decompress_failures", "manifest_mismatches",
+    ):
+        if old_rep["archive_integrity"][k] != new_rep["archive_integrity"][k]:
+            diffs.append(f"archive_integrity.{k}")
+    bp = new_rep["checks"]["base_parity"]
+    if old_rep["connection_summary"] != bp["connection_summary"]:
+        diffs.append("connection_summary")
+    for s in old_ra.ALL_SYMBOLS:
+        osym = old_rep["symbols"][s]
+        nsym = bp["symbols"][s]
+        for blk in ("bbo_quality", "l2_quality", "trade_quality", "volatility_1s", "strategy_coverage"):
+            if osym[blk] != nsym[blk]:
+                diffs.append(f"{s}.{blk}")
+        for role in ("bbo", "l2", "trade"):
+            if osym["channels"][role] != nsym["channels"][role]:
+                diffs.append(f"{s}.channels.{role}")
+    return diffs
 
 
 def _attach_collector_paths(collector_root: Path) -> None:
