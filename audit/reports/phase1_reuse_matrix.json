@@ -1,0 +1,484 @@
+{
+  "phase1_evidence": {
+    "schema": "tokyo_l2_unified_incremental_audit_v2",
+    "phase": "phase1_zero_download_evidence",
+    "existing_audit_baseline": {
+      "authoritative_json_count": 28,
+      "partitions_scanned": 2688,
+      "total_lines": 1697535194,
+      "total_compressed_gib": 75.077,
+      "sha256_failures": 0,
+      "manifest_mismatches": 0,
+      "rx_seq_issues": 0,
+      "mono_regressions": 0,
+      "outside_window_timestamps": 0,
+      "local_loss_events": 0,
+      "dual_gap_count": 13,
+      "bbo_crossed": 0,
+      "l2_crossed": 0,
+      "l2_chain_breaks": 0,
+      "neg_latency_total": 0,
+      "gate_internal_trades": 0,
+      "gate_total_trades": 20784559,
+      "provenance_schema": "tokyo_l2_raw_audit_provenance_v1"
+    },
+    "old_auditor_performance_by_exchange": {
+      "binance_futures": {
+        "days": 7,
+        "lines": 1060704864,
+        "compressed_bytes": 44027727088,
+        "download_s": 4690.2,
+        "scan_s": 40083.1,
+        "total_s": 45124.0,
+        "max_peak_rss_mb": 1610.6,
+        "compressed_gib": 41.004,
+        "scan_lines_per_sec": 26462.6,
+        "download_share_pct": 10.5
+      },
+      "bitget_v3": {
+        "days": 7,
+        "lines": 245018005,
+        "compressed_bytes": 13454510932,
+        "download_s": 4405.7,
+        "scan_s": 15656.0,
+        "total_s": 20891.8,
+        "max_peak_rss_mb": 911.9,
+        "compressed_gib": 12.53,
+        "scan_lines_per_sec": 15650.1,
+        "download_share_pct": 22.0
+      },
+      "bybit_linear": {
+        "days": 7,
+        "lines": 202118402,
+        "compressed_bytes": 13694848924,
+        "download_s": 4174.5,
+        "scan_s": 4329.1,
+        "total_s": 9351.5,
+        "max_peak_rss_mb": 1788.6,
+        "compressed_gib": 12.754,
+        "scan_lines_per_sec": 46688.3,
+        "download_share_pct": 49.1
+      },
+      "gate_futures": {
+        "days": 7,
+        "lines": 189693923,
+        "compressed_bytes": 9436054569,
+        "download_s": 3764.5,
+        "scan_s": 3333.1,
+        "total_s": 7908.4,
+        "max_peak_rss_mb": 1788.6,
+        "compressed_gib": 8.788,
+        "scan_lines_per_sec": 56912.2,
+        "download_share_pct": 53.0
+      }
+    },
+    "phase1_verified_spec_stability": {
+      "binance_futures": {
+        "economic_fields_changed_days": [],
+        "unique_spec_sha256_per_symbol": {
+          "BTC": 0,
+          "ETH": 0,
+          "SOL": 0,
+          "XRP": 0,
+          "DOGE": 0,
+          "SUI": 0
+        },
+        "day_2026_11_27_snapshot_meta_file": "binance_futures_20261126T060905Z_utc_midnight.meta.json",
+        "spec_change_events_2026_11_26": [
+          {
+            "ts_utc": "2026-11-26T00:00:00.038282+00:00",
+            "exchange": "binance_futures",
+            "previous_sha256": "9377183b37ae2a2719def96500aec161fa407e80869c27607998b0bce80dfa5a",
+            "current_sha256": "7d79e3e18fdd46f171d5a8295d305121fc3ca3df815ab18776cc934cfcd9978a",
+            "observed_wall_ns": 1795651200038282356,
+            "isolation_required": true,
+            "policy": "ISOLATE_INTERVAL_UNKNOWN_EFFECTIVE_TIME"
+          },
+          {
+            "ts_utc": "2026-11-26T06:09:05.571685+00:00",
+            "exchange": "binance_futures",
+            "previous_sha256": "7d79e3e18fdd46f171d5a8295d305121fc3ca3df815ab18776cc934cfcd9978a",
+            "current_sha256": "758bea21da9c9a7ad48148a66cc31644cf955672bf9f333a9765768c8985c65d",
+            "observed_wall_ns": 1795673345571685261,
+            "isolation_required": true,
+            "policy": "ISOLATE_INTERVAL_UNKNOWN_EFFECTIVE_TIME"
+          }
+        ]
+      },
+      "bitget_v3": {
+        "economic_fields_changed_days": [],
+        "unique_spec_sha256_per_symbol": {
+          "BTC": 1,
+          "ETH": 1,
+          "SOL": 1,
+          "XRP": 1,
+          "DOGE": 1,
+          "SUI": 1
+        },
+        "day_2026_11_27_snapshot_meta_file": "bitget_v3_20261126T060905Z_utc_midnight.meta.json",
+        "spec_change_events_2026_11_26": [
+          {
+            "ts_utc": "2026-11-26T00:00:00.284963+00:00",
+            "exchange": "bitget_v3",
+            "previous_sha256": "7e77f0b215abdb9e992e14517c252d99dab73b66f3eb62f2a7dbe2d5ec4331ed",
+            "current_sha256": "cb98c1f203b018122e56e073872139186a462707e750fe9673948954efec0427",
+            "observed_wall_ns": 1795651200284963303,
+            "isolation_required": true,
+            "policy": "ISOLATE_INTERVAL_UNKNOWN_EFFECTIVE_TIME"
+          },
+          {
+            "ts_utc": "2026-11-26T06:09:05.790948+00:00",
+            "exchange": "bitget_v3",
+            "previous_sha256": "cb98c1f203b018122e56e073872139186a462707e750fe9673948954efec0427",
+            "current_sha256": "db5cfb7ce10f237e31fdeb5627cf24f1df8780b6bb1f6857e45070ddfb935ffe",
+            "observed_wall_ns": 1795673345790947707,
+            "isolation_required": true,
+            "policy": "ISOLATE_INTERVAL_UNKNOWN_EFFECTIVE_TIME"
+          }
+        ]
+      },
+      "bybit_linear": {
+        "economic_fields_changed_days": [],
+        "unique_spec_sha256_per_symbol": {
+          "BTC": 1,
+          "ETH": 1,
+          "SOL": 1,
+          "XRP": 1,
+          "DOGE": 1,
+          "SUI": 1
+        },
+        "day_2026_11_27_snapshot_meta_file": "bybit_linear_20261126T060905Z_utc_midnight.meta.json",
+        "spec_change_events_2026_11_26": [
+          {
+            "ts_utc": "2026-11-26T00:00:00.243309+00:00",
+            "exchange": "bybit_linear",
+            "previous_sha256": "2cef1e152cd205cd0dd0ab9fa5ff350506689e2747a54d6110a31dfcda329d22",
+            "current_sha256": "69762a5a51551e7434a17c1ad3d4fe453958721ea8caa90ae7535e403a9b2af0",
+            "observed_wall_ns": 1795651200243309034,
+            "isolation_required": true,
+            "policy": "ISOLATE_INTERVAL_UNKNOWN_EFFECTIVE_TIME"
+          },
+          {
+            "ts_utc": "2026-11-26T06:09:05.746782+00:00",
+            "exchange": "bybit_linear",
+            "previous_sha256": "69762a5a51551e7434a17c1ad3d4fe453958721ea8caa90ae7535e403a9b2af0",
+            "current_sha256": "fd94784c034541b17c9f15e14d81c37a50128aef3cb3079bffc3c626bef32af9",
+            "observed_wall_ns": 1795673345746782117,
+            "isolation_required": true,
+            "policy": "ISOLATE_INTERVAL_UNKNOWN_EFFECTIVE_TIME"
+          }
+        ]
+      },
+      "gate_futures": {
+        "economic_fields_changed_days": [],
+        "unique_spec_sha256_per_symbol": {
+          "BTC": 1,
+          "ETH": 1,
+          "SOL": 1,
+          "XRP": 1,
+          "DOGE": 1,
+          "SUI": 1
+        },
+        "day_2026_11_27_snapshot_meta_file": "gate_futures_20261126T060905Z_utc_midnight.meta.json",
+        "spec_change_events_2026_11_26": [
+          {
+            "ts_utc": "2026-11-26T00:00:00.333300+00:00",
+            "exchange": "gate_futures",
+            "previous_sha256": "3e9fc0579f3321a1ace426b7d15dda9ea8ae62ae27372321e34a77969db18b09",
+            "current_sha256": "ae1386ee4334b54c78f38cc6aa362d7d59d3461c99abc3986a67129435ec80ee",
+            "observed_wall_ns": 1795651200333300025,
+            "isolation_required": true,
+            "policy": "ISOLATE_INTERVAL_UNKNOWN_EFFECTIVE_TIME"
+          },
+          {
+            "ts_utc": "2026-11-26T06:09:05.828880+00:00",
+            "exchange": "gate_futures",
+            "previous_sha256": "ae1386ee4334b54c78f38cc6aa362d7d59d3461c99abc3986a67129435ec80ee",
+            "current_sha256": "e9561c483594104147f898869183b4b0dc0a0d0086bdbc539cbe880efa0fc739",
+            "observed_wall_ns": 1795673345828880185,
+            "isolation_required": true,
+            "policy": "ISOLATE_INTERVAL_UNKNOWN_EFFECTIVE_TIME"
+          }
+        ]
+      }
+    },
+    "phase1_bitget_rpi_7d_counts": {
+      "BTC": {
+        "rpi_count": 0,
+        "valid_count": 9298307,
+        "min_day_pct": 0.0,
+        "max_day_pct": 0.0,
+        "overall_pct": 0.0
+      },
+      "ETH": {
+        "rpi_count": 0,
+        "valid_count": 4931344,
+        "min_day_pct": 0.0,
+        "max_day_pct": 0.0,
+        "overall_pct": 0.0
+      },
+      "SOL": {
+        "rpi_count": 104453,
+        "valid_count": 1464863,
+        "min_day_pct": 5.85,
+        "max_day_pct": 9.14,
+        "overall_pct": 7.13
+      },
+      "XRP": {
+        "rpi_count": 47646,
+        "valid_count": 871542,
+        "min_day_pct": 3.66,
+        "max_day_pct": 7.46,
+        "overall_pct": 5.47
+      },
+      "DOGE": {
+        "rpi_count": 9888,
+        "valid_count": 291729,
+        "min_day_pct": 2.76,
+        "max_day_pct": 3.89,
+        "overall_pct": 3.39
+      },
+      "SUI": {
+        "rpi_count": 37436,
+        "valid_count": 393195,
+        "min_day_pct": 6.88,
+        "max_day_pct": 13.22,
+        "overall_pct": 9.52
+      }
+    },
+    "phase1_daily_vwap_unit_sanity": {
+      "market_days_checked": 126,
+      "median_dev_bps": 6.37,
+      "max_dev_bps": 68.89,
+      "top5_deviations": [
+        {
+          "date_utc": "2026-11-25",
+          "symbol": "SUI",
+          "exchange": "bitget_v3",
+          "vwap": 0.636035,
+          "binance_vwap": 0.640447,
+          "dev_bps": 68.89
+        },
+        {
+          "date_utc": "2026-11-23",
+          "symbol": "DOGE",
+          "exchange": "gate_futures",
+          "vwap": 0.056888,
+          "binance_vwap": 0.057261,
+          "dev_bps": 65.14
+        },
+        {
+          "date_utc": "2026-11-27",
+          "symbol": "XRP",
+          "exchange": "gate_futures",
+          "vwap": 0.961413,
+          "binance_vwap": 0.95611,
+          "dev_bps": 55.47
+        },
+        {
+          "date_utc": "2026-11-24",
+          "symbol": "SUI",
+          "exchange": "gate_futures",
+          "vwap": 0.659946,
+          "binance_vwap": 0.656682,
+          "dev_bps": 49.71
+        },
+        {
+          "date_utc": "2026-11-25",
+          "symbol": "DOGE",
+          "exchange": "gate_futures",
+          "vwap": 0.054439,
+          "binance_vwap": 0.05421,
+          "dev_bps": 42.1
+        }
+      ],
+      "note": "Daily trade VWAP rules out 10x/0.1x unit or multiplier errors across all 126 target market-days; simultaneous 1s mid/basis alignment requires Phase 3 1s grid."
+    },
+    "phase1_gate_latency_diag_reused": {
+      "2026-11-23": {
+        "partitions_scanned": 96,
+        "total_lines": 33168346,
+        "episodes_total_count": 38,
+        "delayed_minutes_count": 47,
+        "timing": {
+          "download_elapsed_s": 170.01,
+          "scan_elapsed_s": 424.61,
+          "total_elapsed_s": 597.93
+        },
+        "per_symbol_summary": {
+          "BTC": {
+            "total_p99_ms": 47517.655,
+            "exch_internal_p99_ms": 47516.155,
+            "net_recv_p99_ms": 96.598,
+            "tid_gap_gt_1": 185,
+            "tid_non_monotonic": 0
+          },
+          "ETH": {
+            "total_p99_ms": 76372.288,
+            "exch_internal_p99_ms": 76367.116,
+            "net_recv_p99_ms": 93.222,
+            "tid_gap_gt_1": 298,
+            "tid_non_monotonic": 0
+          },
+          "SOL": {
+            "total_p99_ms": 9893.627,
+            "exch_internal_p99_ms": 9878.704,
+            "net_recv_p99_ms": 149.085,
+            "tid_gap_gt_1": 4,
+            "tid_non_monotonic": 0
+          },
+          "XRP": {
+            "total_p99_ms": 11831.387,
+            "exch_internal_p99_ms": 11821.411,
+            "net_recv_p99_ms": 164.486,
+            "tid_gap_gt_1": 0,
+            "tid_non_monotonic": 0
+          },
+          "DOGE": {
+            "total_p99_ms": 10847.664,
+            "exch_internal_p99_ms": 10816.405,
+            "net_recv_p99_ms": 185.855,
+            "tid_gap_gt_1": 11,
+            "tid_non_monotonic": 0
+          },
+          "SUI": {
+            "total_p99_ms": 9741.824,
+            "exch_internal_p99_ms": 9737.991,
+            "net_recv_p99_ms": 155.293,
+            "tid_gap_gt_1": 18,
+            "tid_non_monotonic": 0
+          }
+        }
+      },
+      "2026-11-29": {
+        "partitions_scanned": 96,
+        "total_lines": 22477933,
+        "episodes_total_count": 49,
+        "delayed_minutes_count": 56,
+        "timing": {
+          "download_elapsed_s": 135.41,
+          "scan_elapsed_s": 284.17,
+          "total_elapsed_s": 422.74
+        },
+        "per_symbol_summary": {
+          "BTC": {
+            "total_p99_ms": 42736.928,
+            "exch_internal_p99_ms": 42735.46,
+            "net_recv_p99_ms": 13.052,
+            "tid_gap_gt_1": 143,
+            "tid_non_monotonic": 0
+          },
+          "ETH": {
+            "total_p99_ms": 45459.619,
+            "exch_internal_p99_ms": 45459.446,
+            "net_recv_p99_ms": 13.491,
+            "tid_gap_gt_1": 213,
+            "tid_non_monotonic": 0
+          },
+          "SOL": {
+            "total_p99_ms": 30068.643,
+            "exch_internal_p99_ms": 30068.572,
+            "net_recv_p99_ms": 14.12,
+            "tid_gap_gt_1": 14,
+            "tid_non_monotonic": 0
+          },
+          "XRP": {
+            "total_p99_ms": 30291.194,
+            "exch_internal_p99_ms": 30290.727,
+            "net_recv_p99_ms": 13.282,
+            "tid_gap_gt_1": 6,
+            "tid_non_monotonic": 0
+          },
+          "DOGE": {
+            "total_p99_ms": 29095.473,
+            "exch_internal_p99_ms": 29081.047,
+            "net_recv_p99_ms": 14.35,
+            "tid_gap_gt_1": 2,
+            "tid_non_monotonic": 0
+          },
+          "SUI": {
+            "total_p99_ms": 22171.616,
+            "exch_internal_p99_ms": 22168.508,
+            "net_recv_p99_ms": 11.369,
+            "tid_gap_gt_1": 0,
+            "tid_non_monotonic": 0
+          }
+        }
+      }
+    }
+  },
+  "reuse_matrix": [
+    {
+      "item_id": "D01",
+      "name": "归档完整性、EOF扫描、SHA-256、Manifest/rx_seq/单调时钟/Chrony时钟校准",
+      "status": "已完成且证据充分：直接复用",
+      "existing_evidence": "28/28权威JSON（v18–v21，2688分区，1,697,535,194行，75.077 GiB）：SHA-256失败=0，manifest不一致=0，rx_seq异常=0，单调时钟回退=0，窗外时间戳=0，LOCAL_LOSS=0，Chrony 28/28通过（<=0.17ms），QA-001已证伪为早停误报。",
+      "missing_or_gap": "无；无需重扫16.98亿行重复做基础完整性体检。",
+      "phase_action": "Phase 1直接复用；Phase 3仅在读取新检查所需分区时复用三方哈希校验，不重算独立基础报告。",
+      "audit_module": "base_parity (Phase 2对照开启；Phase 3按需关闭)"
+    },
+    {
+      "item_id": "D02",
+      "name": "单所盘口基本合法性（BBO/L2价格数量合法、无交叉、序列链与深度名义统计）",
+      "status": "已完成但缺少部分统计：增量补充",
+      "existing_evidence": "28份JSON已验证全504频道日：BBO交叉=0、L2交叉=0、L2 chain_breaks=0、四所时间加权价差与Top1/5/10深度名义。",
+      "missing_or_gap": "1) Bybit orderbook.50仅验u>=prev_u，不防静默漏帧/鬼影价位（需D03跨频道校验）；2) Binance 11-24与Bybit 11-25 00:00–12:00 UTC 12h initial_state_unverified尚未跨日拼接核验。",
+      "phase_action": "保留既有单所合法性统计；在Phase 3单遍扫描中增量补充跨日拼接校验与D03盘口一致性校验。",
+      "audit_module": "shared_state (FastDepthBook) + switch_boundary + cross_channel"
+    },
+    {
+      "item_id": "D03",
+      "name": "跨频道一致性黑箱：BBO vs L2重建买一卖一（鬼影价位/漏帧）+ 成交价 vs 盘口价",
+      "status": "从未检查：新增检查",
+      "existing_evidence": "原tokyo_l2_raw_audit.py将BBO、L2、Trade三条流完全独立审计，从未做BBO vs L2买一卖一交叉核对，也未做全四所成交价vs实时盘口校验（仅Gate 11-23/29专项诊断做过Trade vs BBO对齐）。",
+      "missing_or_gap": "全4所×6币种×7日的BBO vs L2持续偏离/鬼影挂单检测（尤其Bybit）及成交价相对BBO/L2落点分布与极端离盘成交索引。",
+      "phase_action": "Phase 3统一单遍扫描中启用cross_channel模块一次性完成。",
+      "audit_module": "cross_channel"
+    },
+    {
+      "item_id": "D04",
+      "name": "成交完整性：Trade ID单调性/缺口索引与去重冲突核查",
+      "status": "已完成但缺少部分统计：增量补充",
+      "existing_evidence": "28份JSON已验证全7日trade_dup_same_conn=0、trade_dup_other_conn_late=0、trade_dup_conflict=0、trade_invalid_count=0；Gate 11-23/29诊断及audit/gate-official-trades-20261201已检出Gate trade_id缺口并在10个样本窗确认719笔官方缺失成交。",
+      "missing_or_gap": "Binance aggTrade (a)及Gate 11-24..28、Bitget/Bybit全7日的逐币种Trade ID缺口清单尚未产出。",
+      "phase_action": "Phase 3单遍扫描由trade_integrity产出紧凑TradeGapIndex；Phase 4仅对缺口清单做定向官方REST对照。",
+      "audit_module": "trade_integrity"
+    },
+    {
+      "item_id": "D05",
+      "name": "时间戳语义、延迟拆解（inner vs outer vs recv_wall）与多所秒级延迟尖峰定位",
+      "status": "已发现异常但根因未知：定向读取异常窗口",
+      "existing_evidence": "28份JSON已完整记录504频道日P50/P95/P99/Max与负延迟（全部为0）；Gate 11-23/29专项诊断（Run 46614247737）及官方REST核验（Run 46616938675）已证实Gate秒级长尾主要源自交易所侧outer_time_ms - create_time_ms推送积压，create_time_ms与官方REST偏差0.000ms。",
+      "missing_or_gap": "1) 按补充要求：Gate Trade既有专项根因排查暂缓，按需复用11-23/29已有统计；2) Bitget 11-25/29 (Max 18–20s)、Bybit 11-24 (Max 7.4s)、Gate BBO/L2 (Max 2–7.3s)延迟尖峰的inner/outer拆解及与META断连事件相关性尚未定位。",
+      "phase_action": "Phase 3单遍扫描顺带轻量记录四所inner/outer/recv_wall拆解与>=1s尖峰事件索引，不单独重扫Gate Trade。",
+      "audit_module": "timestamp_decomp"
+    },
+    {
+      "item_id": "D06",
+      "name": "特殊成交黑箱：Bitget RPI进入hftbacktest撮合评估 + Bybit RPI/BT + Gate internal",
+      "status": "已完成但缺少部分统计：增量补充",
+      "existing_evidence": "28份JSON已统计全7日数量：Gate internal=0/20,784,559；Bybit BT=0、RPI=0；Bitget isRPI占比：BTC/ETH=0%，DOGE=2.76–3.89%，XRP=3.66–7.46%，SOL=5.85–9.14%，SUI=6.88–13.22%。源码核实：tokyo_l2_exchange_adapters.py将Bitget isRPI打入ival的TRADE_FLAG_RPI，但hftbacktest撮合引擎不检查ival，会照常被动撮合。",
+      "missing_or_gap": "缺少Bitget RPI成交的名义成交额占比、买卖方向、相对BBO/L2盘口价位落点（价差内部/触价/穿盘）及按时段分布，以量化被动成交虚高幅度。",
+      "phase_action": "Phase 3单遍扫描由trade_integrity补充RPI名义额与盘口价位落点统计（无需改NPZ转换代码）。",
+      "audit_module": "trade_integrity"
+    },
+    {
+      "item_id": "D07",
+      "name": "合约规格变更黑箱（2026-11-26 06:09:05Z四所同刻事件）、跨所价格对齐与辅助数据边界",
+      "status": "已完成但缺少部分统计：增量补充",
+      "existing_evidence": "Phase 1零下载已核实：1) 查collector/python/meta_daemon.py与28份JSON：四所全7日（含11-26 06:09:05Z快照本身，即11-27所用meta_file）全部6目标币种的tick/step/min_qty/contract_multiplier/fee_rate零变化，Gate/Bybit/Bitget标准化spec_sha256全7日唯一；事件由meta_daemon对原始REST整包（含serverTime/动态字段）算sha256触发，且raw_data_audit.py:219因检查start_wall_ns/end_wall_ns（日志仅有observed_wall_ns）未触发隔离；2) 28份JSON日度隐含VWAP跨所校验（126目标市场日vs Binance中位偏差6.37bps、最大68.89bps）已排除10x/0.1x乘数或单位错误；3) 辅助数据边界确认：资金费率、标记价格、实际账户费率档位不在原始WS行情归档内。",
+      "missing_or_gap": "1) 同步1秒跨所中间价/基差（m_target - m_binance）分位数与极端离群秒尚未计算（旧审计未落盘sec_mid）；2) Phase 4定向比对11-26 00:00Z vs 06:09:05Z原始meta/specs JSON具体差异字段及06:09:05Z触发utc_midnight的守护进程状态证据。",
+      "phase_action": "Phase 3单遍扫描由price_grid输出紧凑1s中间价网格（~200KB/所日），后处理cross_exchange_align零重扫计算跨所基差；Phase 4定向核验meta/specs JSON。",
+      "audit_module": "price_grid + cross_exchange_align"
+    },
+    {
+      "item_id": "D08",
+      "name": "跨自然日12h初始未验证拼接、计划/非计划毫秒切换窗口、Binance单币种失锚META根因与11-30留出日边界",
+      "status": "已发现异常但根因未知：定向读取异常窗口",
+      "existing_evidence": "28份JSON与connection_gap_intervals.csv已精确标定全部13次双连中断、864条计划轮换与1,070条非计划切换区间，以及Binance 11-24/Bybit 11-25 12h initial_state_unverified、Binance 11-25 10:46Z BTC(1.23h)/11-26 03:14Z SOL(8.76h)/11-26 12:00Z BTC(12.00h)失锚区间。2026-11-30留出日已硬性代码隔离。",
+      "missing_or_gap": "1) Binance 11-23->11-24、Bybit 11-24->11-25（及Binance 11-26->11-27）跨日盘口状态拼接与12:00Z首快照逐档比对尚未执行；2) 每日00:00/12:00 UTC计划轮换及非计划切换毫秒窗内的盘口价格跳变与成交ID跳跃证据尚未量化；3) Binance三次单币种失锚恢复失败的原始META时间线尚未提取。",
+      "phase_action": "Phase 3由switch_boundary输出day_end_checkpoint并支持--seed-checkpoint跨日拼接，同时记录所有切换窗前后盘口/成交变化与>=5s失锚事件周边META时间线；严格继续隔离2026-11-30。",
+      "audit_module": "switch_boundary + checkpoint"
+    }
+  ]
+}

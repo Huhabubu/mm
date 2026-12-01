@@ -1,0 +1,903 @@
+#!/usr/bin/env python3
+"""Comprehensive unit and integration tests for the unified incremental audit architecture."""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import zstandard as zstd
+
+from audit.checks import ALL_CHECKS, DEFAULT_INCREMENTAL_CHECKS
+from audit.cross_exchange_align import align_day_grids, load_mid_grid
+from audit.prefetch import LocalPartitionSource, OrderedBoundedPrefetcher
+from audit.reuse_matrix import analyze_existing_artifacts, build_reuse_matrix
+from audit.runner import run_exchange_day_audit
+from scripts import tokyo_l2_raw_audit as old_ra
+
+
+def write_zst_partition(
+    path: Path,
+    rows: list[tuple[int, int, str, int, int, str, dict]],
+    *,
+    boot_id: str = "boot1",
+    planned_start_ns: int,
+    planned_end_ns: int,
+) -> dict:
+    raw_lines = []
+    data_n = 0
+    meta_n = 0
+    for wall, mono, conn, epoch, seq, kind, payload in rows:
+        if kind == "META":
+            meta_n += 1
+        else:
+            data_n += 1
+        raw_lines.append(
+            f"{wall}\t{mono}\t{conn}\t{epoch}\t{seq}\t{kind}\t{json.dumps(payload, separators=(',', ':'))}\n"
+        )
+    blob = "".join(raw_lines).encode("utf-8")
+    cctx = zstd.ZstdCompressor(level=3)
+    compressed = cctx.compress(blob)
+    path.write_bytes(compressed)
+    return {
+        "boot_id": boot_id,
+        "sha256": hashlib.sha256(compressed).hexdigest(),
+        "bytes": len(compressed),
+        "data_records": data_n,
+        "meta_records": meta_n,
+        "first_rx_seq": rows[0][4] if rows else None,
+        "last_rx_seq": rows[-1][4] if rows else None,
+        "planned_start_wall_ns": planned_start_ns,
+        "planned_end_wall_ns": planned_end_ns,
+    }
+
+
+def _assert_old_vs_new_parity(tc: unittest.TestCase, old_rep: dict, new_rep: dict) -> None:
+    """Assert 100% numeric equivalence on all common metrics between old & new auditors."""
+    for key in (
+        "partitions_scanned", "total_compressed_bytes", "total_lines",
+        "total_data_lines", "total_data_escaped_lines", "total_meta_lines",
+        "first_rx_seq", "last_rx_seq", "boot_ids",
+        "rx_seq_non_monotonic", "rx_seq_duplicates", "cross_window_seq_gaps",
+        "mono_regressions", "outside_window_timestamps",
+        "sha256_failures", "decompress_failures", "manifest_mismatches",
+    ):
+        tc.assertEqual(
+            old_rep["archive_integrity"][key],
+            new_rep["archive_integrity"][key],
+            f"archive_integrity.{key} mismatch",
+        )
+
+    bp = new_rep["checks"]["base_parity"]
+    tc.assertEqual(old_rep["connection_summary"], bp["connection_summary"], "connection_summary mismatch")
+    for sym in old_ra.ALL_SYMBOLS:
+        osym = old_rep["symbols"][sym]
+        nsym = bp["symbols"][sym]
+        tc.assertEqual(osym["bbo_quality"], nsym["bbo_quality"], f"{sym}.bbo_quality mismatch")
+        tc.assertEqual(osym["l2_quality"], nsym["l2_quality"], f"{sym}.l2_quality mismatch")
+        tc.assertEqual(osym["trade_quality"], nsym["trade_quality"], f"{sym}.trade_quality mismatch")
+        tc.assertEqual(osym["volatility_1s"], nsym["volatility_1s"], f"{sym}.volatility_1s mismatch")
+        tc.assertEqual(osym["strategy_coverage"], nsym["strategy_coverage"], f"{sym}.strategy_coverage mismatch")
+        for role in ("bbo", "l2", "trade"):
+            tc.assertEqual(osym["channels"][role], nsym["channels"][role], f"{sym}.channels.{role} mismatch")
+
+
+class TestUnifiedIncrementalAudit(unittest.TestCase):
+    def test_holdout_date_2026_11_30_hard_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            src = LocalPartitionSource([])
+            with self.assertRaises(ValueError):
+                run_exchange_day_audit(
+                    exchange=old_ra.BINANCE,
+                    date_utc="2026-11-30",
+                    source=src,
+                    out_dir=Path(td),
+                )
+
+    def test_binance_parity_and_qa001_meta_timeline(self) -> None:
+        day_s, _ = old_ra.day_bounds_ns("2026-11-26")
+        win0_s = day_s
+        win0_e = day_s + 900 * old_ra.NS
+        rows = []
+        seq = 100
+        # Initial REST snapshot + valid BBO + valid delta + >20 bad deltas after GAP_START (QA-001 pattern)
+        rows.append((win0_s + 100 * old_ra.MS, 1000, "A", 1, seq, "META", {
+            "event": "REST_SNAPSHOT_ANCHOR", "endpoint": "binance_public", "conn_id": "A", "epoch": 1,
+            "symbol": "BTCUSDT",
+            "snapshot": {"lastUpdateId": 500, "E": (win0_s // old_ra.MS) + 95, "T": (win0_s // old_ra.MS) + 90,
+                         "bids": [["90000.0", "2.0"]], "asks": [["90000.1", "2.0"]]},
+        })); seq += 1
+        rows.append((win0_s + 120 * old_ra.MS, 1200, "A", 1, seq, "DATA", {
+            "stream": "btcusdt@bookTicker",
+            "data": {"e": "bookTicker", "s": "BTCUSDT", "u": 500, "E": (win0_s // old_ra.MS) + 118,
+                     "b": "90000.0", "B": "2.0", "a": "90000.1", "A": "2.0"},
+        })); seq += 1
+        rows.append((win0_s + 200 * old_ra.MS, 2000, "A", 1, seq, "DATA", {
+            "stream": "btcusdt@depth@100ms",
+            "data": {"e": "depthUpdate", "s": "BTCUSDT", "U": 500, "u": 501, "pu": 500,
+                     "E": (win0_s // old_ra.MS) + 198, "T": (win0_s // old_ra.MS) + 195,
+                     "b": [["90000.0", "2.5"]], "a": [["90000.1", "2.0"]]},
+        })); seq += 1
+        # aggTrade with ID gap (10 -> 25 = 14 missing slots)
+        rows.append((win0_s + 250 * old_ra.MS, 2500, "A", 1, seq, "DATA", {
+            "stream": "btcusdt@aggTrade",
+            "data": {"e": "aggTrade", "s": "BTCUSDT", "a": 10, "p": "90000.1", "q": "0.1", "m": False,
+                     "E": (win0_s // old_ra.MS) + 248, "T": (win0_s // old_ra.MS) + 245},
+        })); seq += 1
+        rows.append((win0_s + 300 * old_ra.MS, 3000, "A", 1, seq, "DATA", {
+            "stream": "btcusdt@aggTrade",
+            "data": {"e": "aggTrade", "s": "BTCUSDT", "a": 25, "p": "90000.0", "q": "0.2", "m": True,
+                     "E": (win0_s // old_ra.MS) + 298, "T": (win0_s // old_ra.MS) + 295},
+        })); seq += 1
+        # Dual gap + 25 unanchored deltas (must scan to EOF!)
+        rows.append((win0_s + 1000 * old_ra.MS, 10000, "A", 1, seq, "META", {
+            "event": "GAP_START", "endpoint": "binance_public", "reason": "binance depth bridge failed",
+        })); seq += 1
+        rows.append((win0_s + 1700 * old_ra.MS, 17000, "B", 2, seq, "META", {
+            "event": "GAP_END", "endpoint": "binance_public", "to": "B",
+        })); seq += 1
+        for i in range(25):
+            w = win0_s + (2000 + i * 100) * old_ra.MS
+            rows.append((w, 20000 + i * 1000, "B", 2, seq, "DATA", {
+                "stream": "btcusdt@depth@100ms",
+                "data": {"e": "depthUpdate", "s": "BTCUSDT", "U": 600 + i, "u": 600 + i, "pu": 599 + i,
+                         "E": (w // old_ra.MS) - 2, "T": (w // old_ra.MS) - 4,
+                         "b": [["90000.0", "1.0"]], "a": [["90000.1", "1.0"]]},
+            })); seq += 1
+        # Recovery snapshot > 5s later triggers long_depth_unavail_meta_timeline!
+        rows.append((win0_s + 8000 * old_ra.MS, 80000, "B", 2, seq, "META", {
+            "event": "REST_SNAPSHOT_ANCHOR", "endpoint": "binance_public", "conn_id": "B", "epoch": 2,
+            "symbol": "BTCUSDT",
+            "snapshot": {"lastUpdateId": 700, "E": (win0_s // old_ra.MS) + 7995, "T": (win0_s // old_ra.MS) + 7990,
+                         "bids": [["90001.0", "1.5"]], "asks": [["90001.1", "1.5"]]},
+        })); seq += 1
+
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            p0 = tdp / "w0.tsv.zst"
+            mf0 = write_zst_partition(p0, rows, planned_start_ns=win0_s, planned_end_ns=win0_e)
+
+            old_aud = old_ra.ExchangeDayAuditor(old_ra.BINANCE, "2026-11-26")
+            old_aud.scan_partition(p0, mf0, "2026-11-26T00:00Z")
+            old_rep = old_aud.finalize()
+
+            new_rep = run_exchange_day_audit(
+                exchange=old_ra.BINANCE,
+                date_utc="2026-11-26",
+                source=LocalPartitionSource([("2026-11-26T00:00Z", p0, mf0)]),
+                out_dir=tdp / "out",
+                enabled_checks=ALL_CHECKS,
+                contract_specs={"BTC": {"price_tick": 0.1}},
+            )
+            _assert_old_vs_new_parity(self, old_rep, new_rep)
+            # Trade ID gap (10 -> 25 = 14 missing slots) detected
+            ti = new_rep["checks"]["trade_integrity"]["symbols"]["BTC"]["id_continuity"]
+            self.assertEqual(ti["id_gap_events"], 1)
+            self.assertEqual(ti["id_gap_missing_slots"], 14)
+            # Long depth_unavailable META timeline captured
+            cats = new_rep["anomaly_summary"]["by_category"]
+            self.assertIn("switch_boundary.long_depth_unavail_meta_timeline", cats)
+
+    def test_bybit_silent_drop_ghost_level_caught_by_cross_channel(self) -> None:
+        """Old auditor sees chain_breaks=0 & crossed=0 on Bybit silent drop; cross_channel catches ghost level!"""
+        day_s, _ = old_ra.day_bounds_ns("2026-11-24")
+        win_e = day_s + 900 * old_ra.NS
+        rows = []
+        seq = 1
+        # Initial consistent snapshot on BBO and L2: bid=100.0, ask=100.1
+        rows.append((day_s + 100 * old_ra.MS, 1000, "A", 1, seq, "DATA", {
+            "topic": "orderbook.1.SOLUSDT", "type": "snapshot",
+            "ts": (day_s // old_ra.MS) + 98, "cts": (day_s // old_ra.MS) + 95,
+            "data": {"s": "SOLUSDT", "u": 10, "b": [["100.00", "10"]], "a": [["100.10", "10"]]},
+        })); seq += 1
+        rows.append((day_s + 110 * old_ra.MS, 1100, "A", 1, seq, "DATA", {
+            "topic": "orderbook.50.SOLUSDT", "type": "snapshot",
+            "ts": (day_s // old_ra.MS) + 108, "cts": (day_s // old_ra.MS) + 105,
+            "data": {"s": "SOLUSDT", "u": 10, "b": [["100.00", "10"], ["99.70", "20"]], "a": [["100.10", "10"], ["100.20", "20"]]},
+        })); seq += 1
+        # Price drops to 99.80/99.90 on BBO, while L2 SILENTLY DROPS the delete of 100.00 bid (monotonic u=15 >= 10!)
+        # L2 best_bid stays at 100.00 while BBO ask is 99.90 -> ghost level cross! (L2 itself stays uncrossed because L2 ask=100.10)
+        for i in range(6):
+            w = day_s + (500 + i * 300) * old_ra.MS
+            rows.append((w, 5000 + i * 3000, "A", 1, seq, "DATA", {
+                "topic": "orderbook.1.SOLUSDT", "type": "snapshot",
+                "ts": (w // old_ra.MS) - 2, "cts": (w // old_ra.MS) - 4,
+                "data": {"s": "SOLUSDT", "u": 15 + i, "b": [["99.80", "10"]], "a": [["99.90", "10"]]},
+            })); seq += 1
+            rows.append((w + 10 * old_ra.MS, 5100 + i * 3000, "A", 1, seq, "DATA", {
+                "topic": "orderbook.50.SOLUSDT", "type": "delta",
+                "ts": (w // old_ra.MS) + 8, "cts": (w // old_ra.MS) + 5,
+                "data": {"s": "SOLUSDT", "u": 15 + i, "b": [["99.80", "15"]], "a": [["100.10", "12"]]},
+            })); seq += 1
+        # Re-align at t=3000ms
+        w_fix = day_s + 3000 * old_ra.MS
+        rows.append((w_fix, 30000, "A", 1, seq, "DATA", {
+            "topic": "orderbook.50.SOLUSDT", "type": "delta",
+            "ts": (w_fix // old_ra.MS) - 2, "cts": (w_fix // old_ra.MS) - 4,
+            "data": {"s": "SOLUSDT", "u": 30, "b": [["100.00", "0"]], "a": [["100.10", "0"], ["99.90", "10"]]},
+        })); seq += 1
+
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            p0 = tdp / "bybit_ghost.tsv.zst"
+            mf0 = write_zst_partition(p0, rows, planned_start_ns=day_s, planned_end_ns=win_e)
+
+            old_aud = old_ra.ExchangeDayAuditor(old_ra.BYBIT, "2026-11-24")
+            old_aud.scan_partition(p0, mf0, "2026-11-24T00:00Z")
+            old_rep = old_aud.finalize()
+            # Old auditor completely misses it!
+            self.assertEqual(old_rep["symbols"]["SOL"]["l2_quality"]["chain_breaks"], 0)
+            self.assertEqual(old_rep["symbols"]["SOL"]["l2_quality"]["crossed_count"], 0)
+
+            new_rep = run_exchange_day_audit(
+                exchange=old_ra.BYBIT,
+                date_utc="2026-11-24",
+                source=LocalPartitionSource([("2026-11-24T00:00Z", p0, mf0)]),
+                out_dir=tdp / "out",
+                enabled_checks=ALL_CHECKS,
+                contract_specs={"SOL": {"price_tick": 0.01}},
+            )
+            _assert_old_vs_new_parity(self, old_rep, new_rep)
+            cc = new_rep["checks"]["cross_channel"]["symbols"]["SOL"]["bbo_vs_l2"]
+            self.assertGreaterEqual(cc["ghost_cross_episodes"], 1)
+            self.assertGreaterEqual(cc["sustained_div_gt_1s"], 1)
+            self.assertIn("cross_channel.ghost_level_bbo_l2_cross", new_rep["anomaly_summary"]["by_category"])
+
+    def test_gate_delayed_trade_decomp_and_bitget_rpi_profile(self) -> None:
+        day_s, _ = old_ra.day_bounds_ns("2026-11-23")
+        win_e = day_s + 900 * old_ra.NS
+        base_ms = day_s // old_ra.MS
+
+        # Gate: BBO moves from 1000.0/1000.1 at t=1s to 1010.0/1010.1 at t=16s;
+        # delayed trade arrives at t=16.003s with create_time_ms=1.000s, outer time_ms=16.000s, price=1000.05!
+        gate_rows = [
+            (day_s + 1000 * old_ra.MS, 1000, "A", 1, 1, "DATA", {
+                "time_ms": base_ms + 999, "channel": "futures.book_ticker", "event": "update",
+                "result": {"s": "ETH_USDT", "t": base_ms + 998, "b": "1000.00", "B": "10", "a": "1000.10", "A": "10"},
+            }),
+            (day_s + 16000 * old_ra.MS, 16000, "A", 1, 2, "DATA", {
+                "time_ms": base_ms + 15999, "channel": "futures.book_ticker", "event": "update",
+                "result": {"s": "ETH_USDT", "t": base_ms + 15998, "b": "1010.00", "B": "10", "a": "1010.10", "A": "10"},
+            }),
+            (day_s + 16003 * old_ra.MS, 16003, "A", 1, 3, "DATA", {
+                "time_ms": base_ms + 16000, "channel": "futures.trades", "event": "update",
+                "result": [{"contract": "ETH_USDT", "id": 500, "price": "1000.05", "size": 5, "create_time_ms": base_ms + 1000}],
+            }),
+            (day_s + 16100 * old_ra.MS, 16100, "A", 1, 4, "DATA", {
+                "time_ms": base_ms + 16098, "channel": "futures.trades", "event": "update",
+                "result": [{"contract": "ETH_USDT", "id": 520, "price": "1010.05", "size": -3, "create_time_ms": base_ms + 16096}],
+            }),
+        ]
+        # Bitget: BBO 2.0000 / 2.0010, one normal trade at touch (2.0010), one RPI trade strictly inside spread (2.0005)
+        bitget_rows = [
+            (day_s + 100 * old_ra.MS, 100, "A", 1, 1, "DATA", {
+                "action": "snapshot", "ts": base_ms + 99,
+                "arg": {"topic": "books1", "symbol": "SUIUSDT"},
+                "data": [{"ts": base_ms + 98, "b": [["2.0000", "100"]], "a": [["2.0010", "100"]]}],
+            }),
+            (day_s + 200 * old_ra.MS, 200, "A", 1, 2, "DATA", {
+                "action": "update", "ts": base_ms + 199,
+                "arg": {"topic": "publicTrade", "symbol": "SUIUSDT"},
+                "data": [
+                    {"i": "1001", "T": base_ms + 198, "p": "2.0010", "v": "50", "S": "buy", "isRPI": "no"},
+                    {"i": "1002", "T": base_ms + 198, "p": "2.0005", "v": "150", "S": "sell", "isRPI": "yes"},
+                ],
+            }),
+        ]
+
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            gp = tdp / "gate.tsv.zst"
+            gmf = write_zst_partition(gp, gate_rows, planned_start_ns=day_s, planned_end_ns=win_e)
+            grep = run_exchange_day_audit(
+                exchange=old_ra.GATE, date_utc="2026-11-23",
+                source=LocalPartitionSource([("2026-11-23T00:00Z", gp, gmf)]),
+                out_dir=tdp / "gout", enabled_checks=ALL_CHECKS,
+                multipliers={"ETH": 0.01}, contract_specs={"ETH": {"price_tick": 0.01}},
+            )
+            td_eth = grep["checks"]["timestamp_decomp"]["symbols"]["ETH"]["trade"]
+            self.assertAlmostEqual(td_eth["exch_internal_lag_ms"]["max_ms"], 15000.0, places=2)
+            self.assertLess(td_eth["net_recv_lag_ms"]["max_ms"], 10.0)
+            cc_eth = grep["checks"]["cross_channel"]["symbols"]["ETH"]["delayed_trade_hist_bbo_alignment"]
+            self.assertEqual(cc_eth["checked_ge_500ms"], 1)
+            self.assertEqual(cc_eth["closer_to_hist_bbo"], 1)
+            self.assertEqual(grep["checks"]["trade_integrity"]["symbols"]["ETH"]["id_continuity"]["id_gap_missing_slots"], 19)
+
+            bp = tdp / "bitget.tsv.zst"
+            bmf = write_zst_partition(bp, bitget_rows, planned_start_ns=day_s, planned_end_ns=win_e)
+            brep = run_exchange_day_audit(
+                exchange=old_ra.BITGET, date_utc="2026-11-23",
+                source=LocalPartitionSource([("2026-11-23T00:00Z", bp, bmf)]),
+                out_dir=tdp / "bout", enabled_checks=ALL_CHECKS,
+                contract_specs={"SUI": {"price_tick": 0.0001}},
+            )
+            sp = brep["checks"]["trade_integrity"]["symbols"]["SUI"]["special_trades"]
+            self.assertEqual(sp["rpi_count"], 1)
+            self.assertAlmostEqual(sp["rpi_count_ratio"], 0.5, places=4)
+            self.assertGreater(sp["rpi_notional_ratio"], 0.74)  # 150*2.0005 / (150*2.0005 + 50*2.0010)
+            self.assertEqual(sp["rpi_vs_bbo"]["inside_spread"], 1)
+
+    def test_checkpoint_resume_bit_exact_and_cross_day_stitching_and_alignment(self) -> None:
+        day1_s, day1_e = old_ra.day_bounds_ns("2026-11-23")
+        day2_s, day2_e = old_ra.day_bounds_ns("2026-11-24")
+
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            # Build 4 partitions on 2026-11-23 (Binance) for crash/resume test + day-end stitch seed
+            parts = []
+            seq = 1
+            u_cur = 100
+            for idx in range(4):
+                ws = day1_s + idx * 900 * old_ra.NS
+                we = ws + 900 * old_ra.NS
+                rows = []
+                if idx == 0:
+                    rows.append((ws + 100 * old_ra.MS, 1000, "A", 1, seq, "META", {
+                        "event": "REST_SNAPSHOT_ANCHOR", "endpoint": "binance_public", "conn_id": "A", "epoch": 1,
+                        "symbol": "BTCUSDT",
+                        "snapshot": {"lastUpdateId": u_cur, "E": (ws // old_ra.MS) + 95, "T": (ws // old_ra.MS) + 90,
+                                     "bids": [["90000.0", "2.0"]], "asks": [["90000.1", "2.0"]]},
+                    })); seq += 1
+                for j in range(10):
+                    w = ws + (500 + j * 1000) * old_ra.MS
+                    bid = round(90000.0 + idx * 0.1, 1)
+                    ask = round(bid + 0.1, 1)
+                    rows.append((w, w - day1_s, "A", 1, seq, "DATA", {
+                        "stream": "btcusdt@bookTicker",
+                        "data": {"e": "bookTicker", "s": "BTCUSDT", "u": u_cur + 1, "E": (w // old_ra.MS) - 2,
+                                 "b": f"{bid:.1f}", "B": "2.0", "a": f"{ask:.1f}", "A": "2.0"},
+                    })); seq += 1
+                    pu = u_cur
+                    u_cur += 1
+                    first_u = pu if (idx == 0 and j == 0) else u_cur
+                    a_levels = [[f"{ask:.1f}", "2.0"]]
+                    if idx > 0 and j == 0:
+                        a_levels.append([f"{bid:.1f}", "0"])
+                    rows.append((w + 50 * old_ra.MS, w - day1_s + 50 * old_ra.MS, "A", 1, seq, "DATA", {
+                        "stream": "btcusdt@depth@100ms",
+                        "data": {"e": "depthUpdate", "s": "BTCUSDT", "U": first_u, "u": u_cur, "pu": pu,
+                                 "E": (w // old_ra.MS) + 48, "T": (w // old_ra.MS) + 45,
+                                 "b": [[f"{bid:.1f}", "2.0"]], "a": a_levels},
+                    })); seq += 1
+                    rows.append((w + 80 * old_ra.MS, w - day1_s + 80 * old_ra.MS, "A", 1, seq, "DATA", {
+                        "stream": "btcusdt@aggTrade",
+                        "data": {"e": "aggTrade", "s": "BTCUSDT", "a": 1000 + idx * 10 + j,
+                                 "p": f"{ask:.1f}", "q": "0.1", "m": False,
+                                 "E": (w // old_ra.MS) + 78, "T": (w // old_ra.MS) + 75},
+                    })); seq += 1
+                p = tdp / f"b1123_w{idx}.tsv.zst"
+                mf = write_zst_partition(p, rows, planned_start_ns=ws, planned_end_ns=we)
+                parts.append((f"2026-11-23T00:{idx*15:02d}Z", p, mf))
+
+            # Uninterrupted run (with parallel prefetch queue!)
+            full_rep = run_exchange_day_audit(
+                exchange=old_ra.BINANCE, date_utc="2026-11-23",
+                source=LocalPartitionSource(parts, simulated_io_delay_s=0.005),
+                out_dir=tdp / "full", enabled_checks=ALL_CHECKS,
+                contract_specs={"BTC": {"price_tick": 0.1}},
+                prefetch_size=3, download_workers=2, checkpoint_every=2,
+            )
+
+            # Interrupted after 2 partitions, then resumed
+            part_rep = run_exchange_day_audit(
+                exchange=old_ra.BINANCE, date_utc="2026-11-23",
+                source=LocalPartitionSource(parts),
+                out_dir=tdp / "resumed", enabled_checks=ALL_CHECKS,
+                contract_specs={"BTC": {"price_tick": 0.1}},
+                checkpoint_every=1, stop_after_partitions=2,
+            )
+            self.assertEqual(part_rep["status"], "checkpointed_partial")
+            self.assertEqual(part_rep["partitions_scanned"], 2)
+
+            resumed_rep = run_exchange_day_audit(
+                exchange=old_ra.BINANCE, date_utc="2026-11-23",
+                source=LocalPartitionSource(parts),
+                out_dir=tdp / "resumed", enabled_checks=ALL_CHECKS,
+                contract_specs={"BTC": {"price_tick": 0.1}},
+                resume=True,
+            )
+            self.assertTrue(resumed_rep["verification_scope"]["resumed_from_checkpoint"])
+            # Exact bit-for-bit equality across ALL checks & integrity
+            self.assertEqual(full_rep["archive_integrity"], resumed_rep["archive_integrity"])
+            self.assertEqual(full_rep["anomaly_summary"], resumed_rep["anomaly_summary"])
+            self.assertEqual(full_rep["checks"], resumed_rep["checks"])
+
+            # Cross-day stitching test (2026-11-23 -> 2026-11-24 with NO midnight snapshot until later!)
+            # Day 1 ended with bids {90000.0..90000.3: 2.0}, asks {90000.1..90000.4: 2.0} and u_cur=140
+            # Wait: bid/ask moved up so let's delete old asks on day 2 delta, then send matching snapshot!
+            d2_rows = [
+                (day2_s + 100 * old_ra.MS, 1000, "A", 1, seq, "DATA", {
+                    "stream": "btcusdt@depth@100ms",
+                    "data": {"e": "depthUpdate", "s": "BTCUSDT", "U": u_cur + 1, "u": u_cur + 1, "pu": u_cur,
+                             "E": (day2_s // old_ra.MS) + 98, "T": (day2_s // old_ra.MS) + 95,
+                             "b": [["90000.3", "3.0"]], "a": [["90000.1", "0"], ["90000.2", "0"], ["90000.3", "0"]]},
+                }),
+                (day2_s + 200 * old_ra.MS, 2000, "A", 1, seq + 1, "META", {
+                    "event": "REST_SNAPSHOT_ANCHOR", "endpoint": "binance_public", "conn_id": "A", "epoch": 1,
+                    "symbol": "BTCUSDT",
+                    "snapshot": {"lastUpdateId": u_cur + 1, "E": (day2_s // old_ra.MS) + 198, "T": (day2_s // old_ra.MS) + 195,
+                                 "bids": [["90000.3", "3.0"], ["90000.2", "2.0"], ["90000.1", "2.0"], ["90000.0", "2.0"]],
+                                 "asks": [["90000.4", "2.0"]]},
+                }),
+            ]
+            p_d2 = tdp / "b1124_w0.tsv.zst"
+            mf_d2 = write_zst_partition(p_d2, d2_rows, planned_start_ns=day2_s, planned_end_ns=day2_s + 900 * old_ra.NS)
+            d2_rep = run_exchange_day_audit(
+                exchange=old_ra.BINANCE, date_utc="2026-11-24",
+                source=LocalPartitionSource([("2026-11-24T00:00Z", p_d2, mf_d2)]),
+                out_dir=tdp / "d2", enabled_checks=DEFAULT_INCREMENTAL_CHECKS,
+                contract_specs={"BTC": {"price_tick": 0.1}},
+                seed_checkpoint_path=tdp / "full" / full_rep["artifacts"]["day_end_checkpoint"],
+            )
+            st_btc = d2_rep["checks"]["switch_boundary"]["cross_day_stitching"]["BTC"]
+            self.assertTrue(st_btc["seeded_from_prior_day"])
+            self.assertTrue(st_btc["first_delta_chained"])
+            self.assertEqual(st_btc["deltas_applied_before_first_snapshot"], 1)
+            self.assertEqual(st_btc["chain_breaks_before_first_snapshot"], 0)
+            self.assertTrue(st_btc["first_snapshot_book_diff"]["exact_top1_match"])
+            self.assertTrue(st_btc["first_snapshot_book_diff"]["exact_top5_match"])
+            self.assertEqual(st_btc["first_snapshot_book_diff"]["best_bid_diff_ticks"], 0.0)
+
+            # Cross-exchange 1s price alignment test (normal + synthetic 10x multiplier anomaly)
+            g_ref = load_mid_grid(tdp / "full" / full_rep["artifacts"]["mid_grid"])
+            g_ok = json.loads(json.dumps(g_ref))
+            g_ok["exchange"] = old_ra.GATE
+            g_bad = json.loads(json.dumps(g_ref))
+            g_bad["exchange"] = old_ra.BYBIT
+            g_bad["symbols"]["BTC"]["mid_1s"] = [
+                (v * 10.0 if v is not None else None) for v in g_bad["symbols"]["BTC"]["mid_1s"]
+            ]
+            align = align_day_grids("2026-11-23", {
+                old_ra.BINANCE: g_ref, old_ra.GATE: g_ok, old_ra.BYBIT: g_bad
+            })
+            self.assertTrue(align["pairs"][old_ra.GATE]["BTC"]["unit_scale_ok"])
+            self.assertAlmostEqual(align["pairs"][old_ra.GATE]["BTC"]["basis_bps_max"], 0.0, places=4)
+            self.assertFalse(align["pairs"][old_ra.BYBIT]["BTC"]["unit_scale_ok"])
+            self.assertEqual(len(align["anomalies"]), 1)
+
+    def test_phase1_reuse_matrix_on_real_28_jsons(self) -> None:
+        audit_dir = Path("reports/data_audit_20261123_20261129")
+        if not (audit_dir / "raw_audits").is_dir():
+            self.skipTest("28 raw audit JSONs not present in working tree")
+        ev = analyze_existing_artifacts(audit_dir)
+        self.assertEqual(ev["existing_audit_baseline"]["authoritative_json_count"], 28)
+        self.assertEqual(ev["existing_audit_baseline"]["partitions_scanned"], 2688)
+        for ex in old_ra.ALL_EXCHANGES:
+            self.assertEqual(ev["phase1_verified_spec_stability"][ex]["economic_fields_changed_days"], [])
+        matrix = build_reuse_matrix(ev)
+        self.assertEqual(len(matrix), 8)
+        self.assertEqual([m["item_id"] for m in matrix], [f"D0{i}" for i in range(1, 9)])
+
+    def test_cli_local_mode_and_window_filter(self) -> None:
+        from audit import cli
+
+        day_s, _ = old_ra.day_bounds_ns("2026-11-28")
+        base_ms = day_s // old_ra.MS
+        rows = [
+            (day_s + 100 * old_ra.MS, 100, "A", 1, 1, "DATA", {
+                "time_ms": base_ms + 99, "channel": "futures.book_ticker", "event": "update",
+                "result": {"s": "BTC_USDT", "t": base_ms + 98, "b": "90000.0", "B": "10", "a": "90000.1", "A": "10"},
+            }),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            raw_dir = tdp / "raw"
+            raw_dir.mkdir()
+            dpath = raw_dir / "gate_0000.tsv.zst"
+            mpath = raw_dir / "gate_0000.manifest.json"
+            mf = write_zst_partition(dpath, rows, planned_start_ns=day_s, planned_end_ns=day_s + 900 * old_ra.NS)
+            mf["window_id"] = "2026-11-28T00:00Z"
+            mpath.write_text(json.dumps(mf), encoding="utf-8")
+
+            rc = cli.main([
+                "--exchange", old_ra.GATE,
+                "--date-utc", "2026-11-28",
+                "--source-mode", "local",
+                "--raw-dir", str(raw_dir),
+                "--window-filter", "2026-11-28T00:00Z",
+                "--checks", "cross_channel", "price_grid",
+                "--out-dir", str(tdp / "out"),
+            ])
+            self.assertEqual(rc, 0)
+            rep = json.loads((tdp / "out" / "audit_v2_gate_futures_2026-11-28.json").read_text(encoding="utf-8"))
+            self.assertEqual(rep["archive_integrity"]["partitions_scanned"], 1)
+            self.assertEqual(sorted(rep["checks"].keys()), ["cross_channel", "price_grid"])
+            self.assertEqual(rep["resource_accounting"]["duplicate_partition_scans"], 0)
+            self.assertGreater(rep["resource_accounting"]["bytes_downloaded_this_run"], 0)
+
+    def test_malformed_json_line_isolated_does_not_abort_eof(self) -> None:
+        """A single corrupted JSON line must NOT abort partition scanning before EOF."""
+        day_s, _ = old_ra.day_bounds_ns("2026-11-28")
+        base_ms = day_s // old_ra.MS
+        raw_lines = [
+            f"{day_s + 100 * old_ra.MS}\t100\tA\t1\t1\tDATA\t"
+            + json.dumps({"time_ms": base_ms + 99, "channel": "futures.book_ticker", "event": "update",
+                          "result": {"s": "BTC_USDT", "t": base_ms + 98, "b": "90000.0", "B": "10", "a": "90000.1", "A": "10"}})
+            + "\n",
+            f"{day_s + 200 * old_ra.MS}\t200\tA\t1\t2\tDATA\t{{CORRUPT_JSON_TRUNCATED\n",
+            f"{day_s + 300 * old_ra.MS}\t300\tA\t1\t3\tDATA\t"
+            + json.dumps({"time_ms": base_ms + 299, "channel": "futures.book_ticker", "event": "update",
+                          "result": {"s": "BTC_USDT", "t": base_ms + 298, "b": "90000.1", "B": "12", "a": "90000.2", "A": "12"}})
+            + "\n",
+        ]
+        blob = "".join(raw_lines).encode("utf-8")
+        comp = zstd.ZstdCompressor(level=3).compress(blob)
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            dpath = tdp / "corrupt_line.tsv.zst"
+            dpath.write_bytes(comp)
+            mf = {
+                "boot_id": "boot1",
+                "sha256": hashlib.sha256(comp).hexdigest(),
+                "bytes": len(comp),
+                "data_records": 3,
+                "meta_records": 0,
+                "first_rx_seq": 1,
+                "last_rx_seq": 3,
+                "planned_start_wall_ns": day_s,
+                "planned_end_wall_ns": day_s + 900 * old_ra.NS,
+            }
+            rep = run_exchange_day_audit(
+                exchange=old_ra.GATE, date_utc="2026-11-28",
+                source=LocalPartitionSource([("2026-11-28T00:00Z", dpath, mf)]),
+                out_dir=tdp / "out", enabled_checks=ALL_CHECKS,
+            )
+            self.assertEqual(rep["archive_integrity"]["json_parse_errors"], 1)
+            self.assertEqual(rep["archive_integrity"]["total_data_lines"], 3)
+            self.assertEqual(rep["checks"]["base_parity"]["symbols"]["BTC"]["channels"]["bbo"]["msg_count"], 2)
+            self.assertEqual(rep["anomaly_summary"]["by_category"].get("core_stream.malformed_json_line"), 1)
+
+    def test_cadence_compensated_bbo_vs_l2_avoids_false_positives_and_catches_ghost(self) -> None:
+        """Fast 20ms price trend vs 100ms Binance L2 causes 0 false positives; true stale ghost >500ms IS caught."""
+        day_s, _ = old_ra.day_bounds_ns("2026-11-28")
+        base_ms = day_s // old_ra.MS
+        rows = []
+        seq = 1
+        # Snapshot at t=0ms: bid=100.0, ask=100.1
+        rows.append((day_s + 1 * old_ra.MS, 10, "A", 1, seq, "META", {
+            "event": "REST_SNAPSHOT_ANCHOR", "endpoint": "binance_public", "conn_id": "A", "epoch": 1,
+            "symbol": "BTCUSDT",
+            "snapshot": {"lastUpdateId": 100, "E": base_ms, "T": base_ms,
+                         "bids": [["100.0", "5.0"]], "asks": [["100.1", "5.0"]]},
+        })); seq += 1
+
+        # Phase A: monotonic upward price trend every 20ms for 1s, while L2 updates every 100ms (normal cadence lag)
+        u = 100
+        last_l2_bid = 100.0
+        for step in range(50):
+            t_ms = 20 * (step + 1)
+            bid = round(100.0 + step * 0.1, 1)
+            ask = round(bid + 0.1, 1)
+            rows.append((day_s + t_ms * old_ra.MS, t_ms * 1000, "A", 1, seq, "DATA", {
+                "stream": "btcusdt@bookTicker",
+                "data": {"e": "bookTicker", "s": "BTCUSDT", "u": 1000 + step, "E": base_ms + t_ms,
+                         "b": f"{bid:.1f}", "B": "5.0", "a": f"{ask:.1f}", "A": "5.0"},
+            })); seq += 1
+            if (step + 1) % 5 == 0:
+                pu = u
+                u += 1
+                rows.append((day_s + (t_ms + 2) * old_ra.MS, (t_ms + 2) * 1000, "A", 1, seq, "DATA", {
+                    "stream": "btcusdt@depth@100ms",
+                    "data": {"e": "depthUpdate", "s": "BTCUSDT", "U": pu, "u": u, "pu": pu,
+                             "E": base_ms + t_ms, "T": base_ms + t_ms,
+                             "b": [[f"{last_l2_bid:.1f}", "0.0"], [f"{bid:.1f}", "5.0"]],
+                             "a": [[f"{round(last_l2_bid + 0.1, 1):.1f}", "0.0"], [f"{ask:.1f}", "5.0"]]},
+                })); seq += 1
+                last_l2_bid = bid
+
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            p_clean = tdp / "trend_clean.tsv.zst"
+            mf_clean = write_zst_partition(p_clean, rows, planned_start_ns=day_s, planned_end_ns=day_s + 900 * old_ra.NS)
+            rep_clean = run_exchange_day_audit(
+                exchange=old_ra.BINANCE, date_utc="2026-11-28",
+                source=LocalPartitionSource([("2026-11-28T00:00Z", p_clean, mf_clean)]),
+                out_dir=tdp / "out_clean", enabled_checks=["cross_channel"],
+                contract_specs={"BTC": {"price_tick": 0.1}},
+            )
+            bvl_clean = rep_clean["checks"]["cross_channel"]["symbols"]["BTC"]["bbo_vs_l2"]
+            self.assertEqual(bvl_clean["sustained_div_gt_1s"], 0)
+            self.assertEqual(bvl_clean["ghost_cross_episodes"], 0)
+            self.assertEqual(rep_clean["anomaly_summary"]["total_anomalies_counted"], 0)
+
+            # Phase B: now append a genuine ghost level where BBO crashes 2.0 below L2 bid for 1.2s
+            ghost_rows = list(rows)
+            for k in range(12):
+                t_ms = 2000 + k * 100
+                ghost_rows.append((day_s + t_ms * old_ra.MS, t_ms * 1000, "A", 1, seq, "DATA", {
+                    "stream": "btcusdt@bookTicker",
+                    "data": {"e": "bookTicker", "s": "BTCUSDT", "u": 2000 + k, "E": base_ms + t_ms,
+                             "b": "101.0", "B": "5.0", "a": "101.1", "A": "5.0"},
+                })); seq += 1
+            p_ghost = tdp / "trend_ghost.tsv.zst"
+            mf_ghost = write_zst_partition(p_ghost, ghost_rows, planned_start_ns=day_s, planned_end_ns=day_s + 900 * old_ra.NS)
+            rep_ghost = run_exchange_day_audit(
+                exchange=old_ra.BINANCE, date_utc="2026-11-28",
+                source=LocalPartitionSource([("2026-11-28T00:00Z", p_ghost, mf_ghost)]),
+                out_dir=tdp / "out_ghost", enabled_checks=["cross_channel"],
+                contract_specs={"BTC": {"price_tick": 0.1}},
+            )
+            bvl_ghost = rep_ghost["checks"]["cross_channel"]["symbols"]["BTC"]["bbo_vs_l2"]
+            self.assertGreaterEqual(bvl_ghost["ghost_cross_episodes"], 1)
+            self.assertGreaterEqual(
+                rep_ghost["anomaly_summary"]["by_category"].get("cross_channel.ghost_level_bbo_l2_cross", 0), 1
+            )
+
+    def test_out_of_order_trade_id_no_false_gap_dup_conflict_and_rest_samples(self) -> None:
+        """Out-of-order trade_id (100->95->101) must NOT create false gaps; dup_conflict & real gap (101->115) ARE caught."""
+        day_s, _ = old_ra.day_bounds_ns("2026-11-28")
+        base_ms = day_s // old_ra.MS
+        rows = [
+            (day_s + 100 * old_ra.MS, 100, "A", 1, 1, "DATA", {
+                "time_ms": base_ms + 100, "channel": "futures.trades", "event": "update",
+                "result": [
+                    {"id": 100, "contract": "ETH_USDT", "create_time_ms": base_ms + 90, "price": "2000.0", "size": "1.0"},
+                    {"id": 95, "contract": "ETH_USDT", "create_time_ms": base_ms + 85, "price": "1999.5", "size": "1.0"},
+                    {"id": 101, "contract": "ETH_USDT", "create_time_ms": base_ms + 92, "price": "2000.1", "size": "2.0"},
+                    # Same id=101 with conflicting price -> dup_conflict!
+                    {"id": 101, "contract": "ETH_USDT", "create_time_ms": base_ms + 92, "price": "2099.9", "size": "2.0"},
+                    # Real gap: 101 -> 115 (13 missing slots)
+                    {"id": 115, "contract": "ETH_USDT", "create_time_ms": base_ms + 99, "price": "2001.0", "size": "-3.0"},
+                ],
+            }),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            dpath = tdp / "gate_ooo.tsv.zst"
+            mf = write_zst_partition(dpath, rows, planned_start_ns=day_s, planned_end_ns=day_s + 900 * old_ra.NS)
+            rep = run_exchange_day_audit(
+                exchange=old_ra.GATE, date_utc="2026-11-28",
+                source=LocalPartitionSource([("2026-11-28T00:00Z", dpath, mf)]),
+                out_dir=tdp / "out", enabled_checks=["trade_integrity"],
+            )
+            eth = rep["checks"]["trade_integrity"]["symbols"]["ETH"]
+            self.assertEqual(eth["id_continuity"]["id_non_monotonic"], 1)
+            self.assertEqual(eth["id_continuity"]["id_gap_events"], 1)
+            self.assertEqual(eth["id_continuity"]["id_gap_missing_slots"], 13)
+            self.assertEqual(eth["dedup_summary"]["dup_conflict"], 1)
+            self.assertEqual(rep["anomaly_summary"]["by_category"].get("trade_integrity.trade_dup_conflict"), 1)
+
+            gap_lines = [
+                json.loads(line)
+                for line in (tdp / "out" / rep["artifacts"]["trade_gaps"]).read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            self.assertEqual(len(gap_lines), 1)
+            self.assertEqual(gap_lines[0]["left_id"], 101)
+            self.assertEqual(gap_lines[0]["right_id"], 115)
+            self.assertEqual(gap_lines[0]["left_price"], 2000.1)
+            self.assertEqual(gap_lines[0]["right_price"], 2001.0)
+
+            sample_lines = [
+                json.loads(line)
+                for line in (tdp / "out" / rep["artifacts"]["rest_trade_samples"]).read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            ]
+            self.assertGreaterEqual(len(sample_lines), 1)
+            self.assertEqual(sample_lines[0]["group"], "control")
+
+    def test_always_on_core_book_anomalies_without_base_parity(self) -> None:
+        """Even when base_parity is OFF, crossed BBO/L2, chain breaks, and empty L2 sides are reported."""
+        day_s, _ = old_ra.day_bounds_ns("2026-11-28")
+        base_ms = day_s // old_ra.MS
+        rows = [
+            # Crossed BBO
+            (day_s + 100 * old_ra.MS, 100, "A", 1, 1, "DATA", {
+                "stream": "btcusdt@bookTicker",
+                "data": {"e": "bookTicker", "s": "BTCUSDT", "u": 1, "E": base_ms + 99,
+                         "b": "90005.0", "B": "1.0", "a": "90001.0", "A": "1.0"},
+            }),
+            # Crossed L2 snapshot
+            (day_s + 200 * old_ra.MS, 200, "A", 1, 2, "META", {
+                "event": "REST_SNAPSHOT_ANCHOR", "endpoint": "binance_public", "conn_id": "A", "epoch": 1,
+                "symbol": "BTCUSDT",
+                "snapshot": {"lastUpdateId": 10, "E": base_ms + 195, "T": base_ms + 190,
+                             "bids": [["90005.0", "1.0"]], "asks": [["90001.0", "1.0"]]},
+            }),
+            # Valid snapshot then delta wiping all bids (empty side)
+            (day_s + 300 * old_ra.MS, 300, "A", 1, 3, "META", {
+                "event": "REST_SNAPSHOT_ANCHOR", "endpoint": "binance_public", "conn_id": "A", "epoch": 1,
+                "symbol": "BTCUSDT",
+                "snapshot": {"lastUpdateId": 20, "E": base_ms + 295, "T": base_ms + 290,
+                             "bids": [["90000.0", "1.0"]], "asks": [["90001.0", "1.0"]]},
+            }),
+            (day_s + 400 * old_ra.MS, 400, "A", 1, 4, "DATA", {
+                "stream": "btcusdt@depth@100ms",
+                "data": {"e": "depthUpdate", "s": "BTCUSDT", "U": 20, "u": 21, "pu": 20,
+                         "E": base_ms + 395, "T": base_ms + 390,
+                         "b": [["90000.0", "0.0"]], "a": []},
+            }),
+            # Chain break (pu=999 != 21)
+            (day_s + 500 * old_ra.MS, 500, "A", 1, 5, "DATA", {
+                "stream": "btcusdt@depth@100ms",
+                "data": {"e": "depthUpdate", "s": "BTCUSDT", "U": 1000, "u": 1001, "pu": 999,
+                         "E": base_ms + 495, "T": base_ms + 490,
+                         "b": [["90000.0", "1.0"]], "a": []},
+            }),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            dpath = tdp / "core_anoms.tsv.zst"
+            mf = write_zst_partition(dpath, rows, planned_start_ns=day_s, planned_end_ns=day_s + 900 * old_ra.NS)
+            rep = run_exchange_day_audit(
+                exchange=old_ra.BINANCE, date_utc="2026-11-28",
+                source=LocalPartitionSource([("2026-11-28T00:00Z", dpath, mf)]),
+                out_dir=tdp / "out", enabled_checks=["cross_channel"],  # NO base_parity!
+            )
+            cbi = rep["core_book_integrity"]["BTC"]
+            self.assertEqual(cbi["bbo_crossed"], 1)
+            self.assertEqual(cbi["l2_crossed"], 1)
+            self.assertEqual(cbi["l2_depth_collapse"], 1)
+            self.assertEqual(cbi["l2_chain_breaks"], 1)
+            cats = rep["anomaly_summary"]["by_category"]
+            self.assertEqual(cats.get("core_stream.bbo_crossed"), 1)
+            self.assertEqual(cats.get("core_stream.l2_crossed"), 1)
+            self.assertEqual(cats.get("core_stream.l2_empty_side"), 1)
+            self.assertEqual(cats.get("core_stream.l2_chain_break"), 1)
+
+    def test_bitget_rpi_touch_vs_inside_spread_and_hourly_profile(self) -> None:
+        """Distinguish Bitget RPI fills at/through maker touch vs strictly inside spread."""
+        day_s, _ = old_ra.day_bounds_ns("2026-11-28")
+        base_ms = day_s // old_ra.MS
+        rows = [
+            (day_s + 100 * old_ra.MS, 100, "A", 1, 1, "DATA", {
+                "arg": {"instType": "USDT-FUTURES", "channel": "books1", "instId": "SUIUSDT"},
+                "action": "snapshot", "ts": base_ms + 98,
+                "data": [{"b": [["2.000", "100"]], "a": [["2.004", "100"]], "ts": str(base_ms + 97), "seq": 1}],
+            }),
+            (day_s + 110 * old_ra.MS, 110, "A", 1, 2, "DATA", {
+                "arg": {"instType": "USDT-FUTURES", "channel": "books50", "instId": "SUIUSDT"},
+                "action": "snapshot", "ts": base_ms + 108,
+                "data": [{"b": [["2.000", "100"]], "a": [["2.004", "100"]], "ts": str(base_ms + 107), "seq": 1}],
+            }),
+            (day_s + 200 * old_ra.MS, 200, "A", 1, 3, "DATA", {
+                "arg": {"instType": "USDT-FUTURES", "channel": "publicTrade", "instId": "SUIUSDT"},
+                "action": "update", "ts": base_ms + 198,
+                "data": [
+                    # Buy RPI strictly inside spread (2.002 < ask 2.004) -> NOT touching maker ask
+                    {"T": str(base_ms + 195), "p": "2.002", "v": "10", "S": "buy", "i": "10", "isRPI": True},
+                    # Buy RPI at ask touch (2.004 >= ask 2.004) -> WOULD falsely fill passive maker ask!
+                    {"T": str(base_ms + 196), "p": "2.004", "v": "20", "S": "buy", "i": "11", "isRPI": True},
+                    # Normal non-RPI trade
+                    {"T": str(base_ms + 197), "p": "2.004", "v": "30", "S": "buy", "i": "12", "isRPI": False},
+                ],
+            }),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            dpath = tdp / "bitget_rpi.tsv.zst"
+            mf = write_zst_partition(dpath, rows, planned_start_ns=day_s, planned_end_ns=day_s + 900 * old_ra.NS)
+            rep = run_exchange_day_audit(
+                exchange=old_ra.BITGET, date_utc="2026-11-28",
+                source=LocalPartitionSource([("2026-11-28T00:00Z", dpath, mf)]),
+                out_dir=tdp / "out", enabled_checks=["trade_integrity"],
+                contract_specs={"SUI": {"price_tick": 0.001}},
+            )
+            sui_sp = rep["checks"]["trade_integrity"]["symbols"]["SUI"]["special_trades"]
+            self.assertEqual(sui_sp["rpi_count"], 2)
+            self.assertEqual(sui_sp["rpi_vs_bbo"]["inside_spread"], 1)
+            self.assertEqual(sui_sp["rpi_vs_bbo"]["at_touch"], 1)
+            self.assertEqual(sui_sp["rpi_touch_or_through_maker_count"], 1)
+            self.assertAlmostEqual(sui_sp["rpi_touch_or_through_maker_notional_usdt"], 2.004 * 20, places=3)
+            self.assertEqual(sui_sp["rpi_vs_l2"]["inside_spread"], 1)
+            self.assertEqual(sui_sp["rpi_vs_l2"]["at_touch"], 1)
+            self.assertAlmostEqual(sui_sp["hourly_rpi_pct"]["00"], 66.667, places=2)
+
+    def test_cross_day_rx_seq_and_l2_switch_recovery_and_price_grid_masking(self) -> None:
+        """Verify cross-day rx_seq continuity, planned L2 switch recovery, and chrony/spec masking in price_grid."""
+        day1_s, day1_e = old_ra.day_bounds_ns("2026-11-23")
+        day2_s, _ = old_ra.day_bounds_ns("2026-11-24")
+        d1_rows = [
+            (day1_e - 2000 * old_ra.MS, 100, "A", 1, 50, "META", {
+                "event": "REST_SNAPSHOT_ANCHOR", "endpoint": "binance_public", "conn_id": "A", "epoch": 1,
+                "symbol": "BTCUSDT",
+                "snapshot": {"lastUpdateId": 100, "E": (day1_e // old_ra.MS) - 2005, "T": (day1_e // old_ra.MS) - 2005,
+                             "bids": [["90000.0", "1.0"]], "asks": [["90000.1", "1.0"]]},
+            }),
+            (day1_e - 1000 * old_ra.MS, 200, "A", 1, 51, "DATA", {
+                "stream": "btcusdt@depth@100ms",
+                "data": {"e": "depthUpdate", "s": "BTCUSDT", "U": 100, "u": 101, "pu": 100,
+                         "E": (day1_e // old_ra.MS) - 1005, "T": (day1_e // old_ra.MS) - 1005,
+                         "b": [["90000.0", "2.0"]], "a": []},
+            }),
+        ]
+        # Day 2 starts with rx_seq=52 (exact continuation of 51!), then planned SWITCH + new snapshot + masked BBOs
+        d2_rows = [
+            (day2_s + 100 * old_ra.MS, 300, "A", 1, 52, "DATA", {
+                "stream": "btcusdt@depth@100ms",
+                "data": {"e": "depthUpdate", "s": "BTCUSDT", "U": 102, "u": 102, "pu": 101,
+                         "E": (day2_s // old_ra.MS) + 98, "T": (day2_s // old_ra.MS) + 95,
+                         "b": [["90000.0", "3.0"]], "a": []},
+            }),
+            # BBO at second 1 (inside chrony uncertified mask) -> should be masked out of price_grid
+            (day2_s + 1200 * old_ra.MS, 400, "A", 1, 53, "DATA", {
+                "stream": "btcusdt@bookTicker",
+                "data": {"e": "bookTicker", "s": "BTCUSDT", "u": 10, "E": (day2_s // old_ra.MS) + 1198,
+                         "b": "90000.0", "B": "1.0", "a": "90000.1", "A": "1.0"},
+            }),
+            # BBO at second 5 (clean) -> kept in price_grid
+            (day2_s + 5200 * old_ra.MS, 500, "A", 1, 54, "DATA", {
+                "stream": "btcusdt@bookTicker",
+                "data": {"e": "bookTicker", "s": "BTCUSDT", "u": 11, "E": (day2_s // old_ra.MS) + 5198,
+                         "b": "90000.0", "B": "1.0", "a": "90000.1", "A": "1.0"},
+            }),
+            # Planned SWITCH on binance_public -> triggers L2 switch recovery tracking
+            (day2_s + 6000 * old_ra.MS, 600, "A", 1, 55, "META", {
+                "event": "SWITCH", "endpoint": "binance_public", "planned": True, "reason": "planned_rotation",
+            }),
+            (day2_s + 6050 * old_ra.MS, 650, "B", 2, 56, "META", {
+                "event": "REST_SNAPSHOT_ANCHOR", "endpoint": "binance_public", "conn_id": "B", "epoch": 2,
+                "symbol": "BTCUSDT",
+                "snapshot": {"lastUpdateId": 200, "E": (day2_s // old_ra.MS) + 6045, "T": (day2_s // old_ra.MS) + 6045,
+                             "bids": [["90000.0", "3.0"]], "asks": [["90000.1", "1.0"]]},
+            }),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            p1 = tdp / "d1.tsv.zst"
+            mf1 = write_zst_partition(p1, d1_rows, planned_start_ns=day1_e - 900 * old_ra.NS, planned_end_ns=day1_e)
+            rep1 = run_exchange_day_audit(
+                exchange=old_ra.BINANCE, date_utc="2026-11-23",
+                source=LocalPartitionSource([("2026-11-23T23:45Z", p1, mf1)]),
+                out_dir=tdp / "d1", enabled_checks=DEFAULT_INCREMENTAL_CHECKS,
+            )
+            p2 = tdp / "d2.tsv.zst"
+            mf2 = write_zst_partition(p2, d2_rows, planned_start_ns=day2_s, planned_end_ns=day2_s + 900 * old_ra.NS)
+            rep2 = run_exchange_day_audit(
+                exchange=old_ra.BINANCE, date_utc="2026-11-24",
+                source=LocalPartitionSource([("2026-11-24T00:00Z", p2, mf2)]),
+                out_dir=tdp / "d2", enabled_checks=DEFAULT_INCREMENTAL_CHECKS,
+                chrony_info={"uncertified_intervals": [(day2_s + 1000 * old_ra.MS, day2_s + 3000 * old_ra.MS)]},
+                seed_checkpoint_path=tdp / "d1" / rep1["artifacts"]["day_end_checkpoint"],
+            )
+            sb = rep2["checks"]["switch_boundary"]
+            self.assertTrue(sb["cross_day_stitching"]["__exchange_rx_seq__"]["cross_day_rx_seq_continuous"])
+            self.assertEqual(sb["cross_day_stitching"]["__exchange_rx_seq__"]["cross_day_rx_seq_delta"], 0)
+            self.assertEqual(sb["switch_windows_summary"]["planned_l2"]["count"], 1)
+            snap_diff = sb["cross_day_stitching"]["BTC"]["first_snapshot_book_diff"]
+            self.assertIsNotNone(snap_diff["snapshot_gap_since_last_stitched_delta_ms"])
+            self.assertAlmostEqual(snap_diff["snapshot_gap_since_last_stitched_delta_ms"], 5950.0, places=1)
+
+            grid = load_mid_grid(tdp / "d2" / rep2["artifacts"]["mid_grid"])
+            self.assertIsNone(grid["symbols"]["BTC"]["mid_1s"][1])      # Masked by chrony uncertified
+            self.assertIsNotNone(grid["symbols"]["BTC"]["mid_1s"][5])   # Clean bucket preserved
+
+    def test_spec_diff_distinguishes_volatile_vs_target_economic_change(self) -> None:
+        from audit.spec_diff import diff_spec_snapshots
+
+        before = {
+            "serverTime": 1764115200000,
+            "symbols": [
+                {"symbol": "BTCUSDT", "status": "TRADING", "pricePrecision": 1, "quantityPrecision": 3, "filters": [{"filterType": "PRICE_FILTER", "tickSize": "0.10"}]},
+                {"symbol": "XYZUSDT", "status": "TRADING", "pricePrecision": 4},
+            ],
+        }
+        after_volatile = {
+            "serverTime": 1764137345000,
+            "symbols": [
+                {"symbol": "BTCUSDT", "status": "TRADING", "pricePrecision": 1, "quantityPrecision": 3, "filters": [{"filterType": "PRICE_FILTER", "tickSize": "0.10"}]},
+                {"symbol": "XYZUSDT", "status": "SETTLING", "pricePrecision": 4},
+            ],
+        }
+        d_vol = diff_spec_snapshots(old_ra.BINANCE, before, after_volatile)
+        self.assertEqual(d_vol["target_symbols_any_changed"], 0)
+        self.assertEqual(d_vol["target_symbols_economic_changed"], 0)
+        self.assertIn("serverTime", d_vol["top_level_changed_keys"])
+        self.assertEqual(d_vol["non_target_summary"]["changed_symbols_count"], 1)
+
+        after_econ = {
+            "serverTime": 1764137345000,
+            "symbols": [
+                {"symbol": "BTCUSDT", "status": "TRADING", "pricePrecision": 2, "quantityPrecision": 3, "filters": [{"filterType": "PRICE_FILTER", "tickSize": "0.01"}]},
+                {"symbol": "XYZUSDT", "status": "TRADING", "pricePrecision": 4},
+            ],
+        }
+        d_econ = diff_spec_snapshots(old_ra.BINANCE, before, after_econ)
+        self.assertEqual(d_econ["target_symbols_economic_changed"], 1)
+        self.assertIn("pricePrecision", d_econ["target_symbols"]["BTC"]["economic_keys_changed"])
+
+
+if __name__ == "__main__":
+    unittest.main()

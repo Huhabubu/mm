@@ -1,0 +1,81 @@
+name: Audit Phase-2 Real-Sample Acceptance (Isolated)
+
+on:
+  push:
+    branches: [audit/unified-incremental-audit]
+    paths:
+      - "audit/**"
+      - ".github/workflows/audit-phase2-real-sample-acceptance.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  real-sample-acceptance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout isolated audit branch
+        uses: actions/checkout@v4
+
+      - name: Checkout frozen collector code (read-only archive verifier)
+        uses: actions/checkout@v4
+        with:
+          ref: 78f7a69ac070cdb1d823e93a871b0801c4a1e3b7
+          path: collector_src
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install lightweight audit dependencies and rclone
+        run: |
+          python -m pip install -q zstandard==0.25.0 orjson==3.13.0
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq rclone
+
+      - name: Run unit and anomaly tests gate
+        run: |
+          python -m unittest -v audit/tests/test_unified_audit.py scripts/test_tokyo_l2_raw_audit.py
+
+      - name: Configure read-only Google Drive access
+        env:
+          QA_SERVICE_ACCOUNT: ${{ secrets.TOKYO_L2_QA_GDRIVE_SA_JSON }}
+          QA_FOLDER_ID: ${{ secrets.TOKYO_L2_QA_GDRIVE_FOLDER_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "$QA_SERVICE_ACCOUNT" || -z "$QA_FOLDER_ID" ]]; then
+            echo "::error::Missing required read-only Google Drive secrets."
+            exit 2
+          fi
+          umask 077
+          mkdir -p "$RUNNER_TEMP/tokyo-qa-auth"
+          printf '%s' "$QA_SERVICE_ACCOUNT" > "$RUNNER_TEMP/tokyo-qa-auth/service-account.json"
+          printf '[qa]\ntype = drive\nscope = drive.readonly\nservice_account_file = %s\nroot_folder_id = %s\n' \
+            "$RUNNER_TEMP/tokyo-qa-auth/service-account.json" "$QA_FOLDER_ID" \
+            > "$RUNNER_TEMP/tokyo-qa-auth/rclone.conf"
+          echo "RCLONE_CONFIG=$RUNNER_TEMP/tokyo-qa-auth/rclone.conf" >> "$GITHUB_ENV"
+          RCLONE_CONFIG="$RUNNER_TEMP/tokyo-qa-auth/rclone.conf" rclone lsf qa:meta --max-depth 1 > /dev/null
+
+      - name: Run Phase-2 real-archive small-sample acceptance (all 4 exchanges)
+        run: |
+          mkdir -p "$RUNNER_TEMP/real_accept_out"
+          python audit/real_sample_acceptance.py \
+            --remote qa: \
+            --collector-root collector_src \
+            --collector-config collector_src/collector/specs/config.trial_15m.json \
+            --collector-sha 78f7a69ac070cdb1d823e93a871b0801c4a1e3b7 \
+            --run-id trial15_20261122T0745Z \
+            --out-dir "$RUNNER_TEMP/real_accept_out"
+
+      - name: Upload sanitized acceptance summary artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase2-real-sample-acceptance
+          path: ${{ runner.temp }}/real_accept_out/phase2_real_sample_acceptance.json
+          if-no-files-found: warn
+          retention-days: 14

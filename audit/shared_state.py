@@ -1,0 +1,826 @@
+"""Shared per-exchange and per-symbol market state for single-pass incremental auditing.
+
+Reuses verified primitives from `scripts/tokyo_l2_raw_audit.py`:
+  - `FastDepthBook`
+  - `FastHistogram`
+  - `ChannelStats`
+  - `day_bounds_ns`, `norm_base_symbol`, `ALL_EXCHANGES`, `ALL_SYMBOLS`, `CHANNEL_ROLE_MAP`
+
+Maintains a single authoritative BBO, L2 orderbook (`FastDepthBook`), connection/gap
+state, and deterministic trade-deduplication state per `(exchange, symbol)` so all
+enabled check modules read consistent state from a single JSON parse.
+"""
+from __future__ import annotations
+
+from collections import Counter, deque
+import hashlib
+import math
+from typing import Any
+
+from scripts.tokyo_l2_raw_audit import (
+    ALL_EXCHANGES,
+    ALL_SYMBOLS,
+    BINANCE,
+    BITGET,
+    BYBIT,
+    CHANNEL_ROLE_MAP,
+    ChannelStats,
+    FastDepthBook,
+    FastHistogram,
+    GATE,
+    MS,
+    NS,
+    TRADE_OVERLAP_NS,
+    day_bounds_ns,
+)
+
+_INF = math.inf
+
+
+def det_hash64(text: str) -> int:
+    """Process-independent deterministic 64-bit digest (safe across checkpoint/resume)."""
+    return int.from_bytes(hashlib.blake2b(text.encode("utf-8"), digest_size=8).digest(), "little")
+
+
+def fast_histogram_to_dict(hist: FastHistogram) -> dict[str, Any]:
+    """Lossless compact serialization of `FastHistogram` (stores only non-zero bins)."""
+    nz = [[idx, c] for idx, c in enumerate(hist.counts) if c]
+    return {
+        "signed": hist.signed,
+        "n": hist.n,
+        "total": hist.total,
+        "min_val": None if math.isinf(hist.min_val) else hist.min_val,
+        "max_val": None if math.isinf(hist.max_val) else hist.max_val,
+        "neg_count": hist.neg_count,
+        "neg_min": None if math.isinf(hist.neg_min) else hist.neg_min,
+        "neg_max": None if math.isinf(hist.neg_max) else hist.neg_max,
+        "neg_sum": hist.neg_sum,
+        "nz_counts": nz,
+    }
+
+
+def fast_histogram_from_dict(data: dict[str, Any]) -> FastHistogram:
+    """Restore `FastHistogram` losslessly from `fast_histogram_to_dict`."""
+    h = FastHistogram(signed=bool(data.get("signed", False)))
+    h.n = int(data.get("n", 0))
+    h.total = float(data.get("total", 0.0))
+    h.min_val = _INF if data.get("min_val") is None else float(data["min_val"])
+    h.max_val = -_INF if data.get("max_val") is None else float(data["max_val"])
+    h.neg_count = int(data.get("neg_count", 0))
+    h.neg_min = _INF if data.get("neg_min") is None else float(data["neg_min"])
+    h.neg_max = -_INF if data.get("neg_max") is None else float(data["neg_max"])
+    h.neg_sum = float(data.get("neg_sum", 0.0))
+    counts = h.counts
+    for idx, c in data.get("nz_counts") or ():
+        counts[int(idx)] = int(c)
+    return h
+
+
+def channel_stats_to_dict(ch: ChannelStats) -> dict[str, Any]:
+    return {
+        "exchange": ch.exchange,
+        "symbol": ch.symbol,
+        "channel": ch.channel,
+        "role": ch.role,
+        "msg_count": ch.msg_count,
+        "first_wall_ns": ch.first_wall_ns,
+        "last_wall_ns": ch.last_wall_ns,
+        "prev_wall_ns": ch.prev_wall_ns,
+        "prev_valid_wall_ns": ch.prev_valid_wall_ns,
+        "interarrival_hist": fast_histogram_to_dict(ch.interarrival_hist),
+        "latency_hist": fast_histogram_to_dict(ch.latency_hist),
+        "invalid_ts_count": ch.invalid_ts_count,
+        "out_of_order_exch_ts_count": ch.out_of_order_exch_ts_count,
+        "unverified_open_ns": ch.unverified_open_ns,
+        "unverified_reason": ch.unverified_reason,
+        "unverified_planned": ch.unverified_planned,
+        "gap_open_ns": ch.gap_open_ns,
+        "gap_reason": ch.gap_reason,
+        "gap_planned": ch.gap_planned,
+        "unavailable_intervals": [[s, e] for s, e in ch.unavailable_intervals],
+        "detail_intervals": list(ch.detail_intervals),
+    }
+
+
+def channel_stats_from_dict(data: dict[str, Any]) -> ChannelStats:
+    ch = ChannelStats(
+        str(data["exchange"]),
+        str(data["symbol"]),
+        str(data["channel"]),
+        str(data["role"]),
+    )
+    ch.msg_count = int(data["msg_count"])
+    ch.first_wall_ns = data.get("first_wall_ns")
+    ch.last_wall_ns = data.get("last_wall_ns")
+    ch.prev_wall_ns = data.get("prev_wall_ns")
+    ch.prev_valid_wall_ns = data.get("prev_valid_wall_ns")
+    ch.interarrival_hist = fast_histogram_from_dict(data["interarrival_hist"])
+    ch.latency_hist = fast_histogram_from_dict(data["latency_hist"])
+    ch.invalid_ts_count = int(data.get("invalid_ts_count", 0))
+    ch.out_of_order_exch_ts_count = int(data.get("out_of_order_exch_ts_count", 0))
+    ch.unverified_open_ns = data.get("unverified_open_ns")
+    ch.unverified_reason = str(data.get("unverified_reason") or "")
+    ch.unverified_planned = bool(data.get("unverified_planned", False))
+    ch.gap_open_ns = data.get("gap_open_ns")
+    ch.gap_reason = str(data.get("gap_reason") or "")
+    ch.gap_planned = bool(data.get("gap_planned", False))
+    ch.unavailable_intervals = [(int(s), int(e)) for s, e in data.get("unavailable_intervals") or ()]
+    ch.detail_intervals = [dict(x) for x in data.get("detail_intervals") or ()]
+    return ch
+
+
+def depth_book_to_dict(book: FastDepthBook) -> dict[str, Any]:
+    return {
+        "multiplier": book.multiplier,
+        "bids": sorted([[px, qty] for px, qty in book.bids.items()], reverse=True),
+        "asks": sorted([[px, qty] for px, qty in book.asks.items()]),
+    }
+
+
+def depth_book_from_dict(data: dict[str, Any]) -> FastDepthBook:
+    book = FastDepthBook(multiplier=float(data.get("multiplier", 1.0)))
+    for px, qty in data.get("bids") or ():
+        book.bids[float(px)] = float(qty)
+    for px, qty in data.get("asks") or ():
+        book.asks[float(px)] = float(qty)
+    book._dirty_bid = True
+    book._dirty_ask = True
+    book._floor_bid = -_INF
+    book._ceil_ask = _INF
+    book.refresh_top10()
+    return book
+
+
+class SharedSymbolState:
+    """Authoritative shared orderbook, BBO, connection, and trade-dedup state for one (exchange, symbol)."""
+
+    def __init__(
+        self,
+        exchange: str,
+        symbol: str,
+        day_start_ns: int,
+        day_end_ns: int,
+        *,
+        multiplier: float = 1.0,
+        price_tick: float | None = None,
+        enable_full_trade_dedup: bool = True,
+        bbo_ring_enabled: bool = True,
+    ) -> None:
+        self.exchange = exchange
+        self.symbol = symbol
+        self.day_start_ns = day_start_ns
+        self.day_end_ns = day_end_ns
+        self.multiplier = float(multiplier)
+        self.price_tick = float(price_tick) if price_tick is not None and price_tick > 0 else None
+        self.enable_full_trade_dedup = bool(enable_full_trade_dedup)
+        self.bbo_ring_enabled = bool(bbo_ring_enabled)
+
+        bbo_ch, l2_ch, tr_ch = CHANNEL_ROLE_MAP[exchange]
+        self.bbo_channel = bbo_ch
+        self.l2_channel = l2_ch
+        self.trade_channel = tr_ch
+
+        # BBO shared state
+        self.bbo_bids: dict[float, float] = {}
+        self.bbo_asks: dict[float, float] = {}
+        self.bbo_valid = False
+        self.bbo_bid = 0.0
+        self.bbo_ask = 0.0
+        self.bbo_bid_qty = 0.0
+        self.bbo_ask_qty = 0.0
+        self.bbo_last_valid_ns: int | None = None
+        self.bbo_last_exch_ns: int | None = None
+        self.bbo_seq_prev: int | None = None
+        self.bbo_gap_open = False
+        self.bbo_unverified_open = False
+
+        # Compact 200ms-bucket historical BBO ring (last 150s) for delayed-trade alignment
+        self.bbo_ring: deque[tuple[int, float, float]] = deque()
+        self._bbo_ring_last_bucket = -1
+        # Fine-grained recent BBO window (wall_ns, bid, ask) for cadence-compensated BBO vs L2 checks
+        self.bbo_recent_window: deque[tuple[int, float, float]] = deque()
+        self._bbo_recent_window_ns = 500 * MS if exchange == BINANCE else 250 * MS
+
+        # L2 orderbook shared state (reuses verified FastDepthBook verbatim)
+        self.book = FastDepthBook(multiplier=self.multiplier)
+        self.depth_conn: tuple[str, str, int] | None = None
+        self.depth_seq: int | None = None
+        self.depth_awaiting_delta = False
+        self.depth_anchored = False
+        self.depth_valid = False
+        self.depth_last_valid_ns: int | None = None
+        self.depth_last_exch_ns: int | None = None
+        self.depth_initial_unverified_open_ns: int | None = day_start_ns
+        self.depth_unavail_open_ns: int | None = None
+        self.depth_unavail_planned = False
+        self.depth_unavail_reason = ""
+        self.depth_gap_open = False
+        self.depth_unverified_open = False
+
+        # Always-on lightweight book/BBO legality counters (available even when base_parity is off)
+        self.core_bbo_crossed = 0
+        self.core_bbo_invalid = 0
+        self.core_l2_crossed = 0
+        self.core_l2_chain_breaks = 0
+        self.core_l2_missing_anchor = 0
+        self.core_l2_depth_collapse = 0
+
+        # Cross-day seed metadata (optional, populated when seeded from day D-1 checkpoint)
+        self.seeded_from_prior_day = False
+        self.seed_prior_date: str | None = None
+        self.seed_conn: tuple[str, str, int] | None = None
+        self.seed_seq: int | None = None
+        self.seed_first_delta_checked = False
+        self.seed_first_delta_chained: bool | None = None
+        self.seed_deltas_applied = 0
+        self.seed_chain_breaks = 0
+        self.stitched_last_delta_wall_ns: int | None = None
+        self.seed_first_snapshot_diff: dict[str, Any] | None = None
+
+        # Trade shared dedup & connection tracking
+        # Keyed by deterministic 64-bit digest -> (conn_idx, first_wall_ns, payload_sig_64)
+        self.seen_trades: dict[int, tuple[int, int, int]] = {}
+        self.trade_conn_ids: dict[tuple[str, str, int], int] = {}
+        self.trade_conn_first_ns: dict[int, int] = {}
+        self.recent_conn_event_ns: list[int] = []
+        self.trade_gap_open = False
+        self.trade_unverified_open = False
+
+    def _conn_idx(self, conn_key: tuple[str, str, int], wall_ns: int) -> int:
+        idx = self.trade_conn_ids.get(conn_key)
+        if idx is None:
+            idx = len(self.trade_conn_ids)
+            self.trade_conn_ids[conn_key] = idx
+            self.trade_conn_first_ns[idx] = wall_ns
+        return idx
+
+    def record_bbo_ring(self, exch_ns: int | None, wall_ns: int, bid: float, ask: float) -> None:
+        # Maintain recent fine-grained BBO bracket window (bounded to <= 64 entries)
+        rw = self.bbo_recent_window
+        cutoff_w = wall_ns - self._bbo_recent_window_ns
+        while len(rw) > 1 and rw[0][0] < cutoff_w:
+            rw.popleft()
+        if not rw or rw[-1][1] != bid or rw[-1][2] != ask:
+            rw.append((wall_ns, bid, ask))
+            if len(rw) > 64:
+                rw.popleft()
+        else:
+            rw[-1] = (wall_ns, bid, ask)
+
+        if not self.bbo_ring_enabled:
+            return
+        ref_ms = (exch_ns if (exch_ns is not None and exch_ns > 0) else wall_ns) // MS
+        bucket = ref_ms // 200
+        ring = self.bbo_ring
+        if bucket != self._bbo_ring_last_bucket:
+            self._bbo_ring_last_bucket = bucket
+            ring.append((ref_ms, bid, ask))
+            cutoff = ref_ms - 150_000
+            while ring and ring[0][0] < cutoff:
+                ring.popleft()
+        elif ring:
+            ring[-1] = (ref_ms, bid, ask)
+
+    def recent_bbo_bounds(self, wall_ns: int) -> tuple[float, float, float, float] | None:
+        """Return (min_bid, max_bid, min_ask, max_ask) over the cadence tolerance window."""
+        rw = self.bbo_recent_window
+        if not rw:
+            return None
+        cutoff_w = wall_ns - self._bbo_recent_window_ns
+        while len(rw) > 1 and rw[0][0] < cutoff_w:
+            rw.popleft()
+        min_b = max_b = rw[0][1]
+        min_a = max_a = rw[0][2]
+        for _, b, a in rw:
+            if b < min_b:
+                min_b = b
+            if b > max_b:
+                max_b = b
+            if a < min_a:
+                min_a = a
+            if a > max_a:
+                max_a = a
+        return (min_b, max_b, min_a, max_a)
+
+    def lookup_hist_bbo(self, target_ms: int, max_stale_ms: int = 5000) -> tuple[float, float] | None:
+        ring = self.bbo_ring
+        if not ring:
+            return None
+        lo, hi = 0, len(ring) - 1
+        best = -1
+        while lo <= hi:
+            mid = (lo + hi) >> 1
+            if ring[mid][0] <= target_ms:
+                best = mid
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        if best >= 0 and (target_ms - ring[best][0]) <= max_stale_ms:
+            return (ring[best][1], ring[best][2])
+        if best + 1 < len(ring) and (ring[best + 1][0] - target_ms) <= 1000:
+            return (ring[best + 1][1], ring[best + 1][2])
+        return None
+
+    def check_delta_seq(self, seq: int, parent: int | None, first_u: int | None, awaiting_first: bool) -> bool:
+        prev = self.depth_seq
+        if prev is None:
+            return True
+        if self.exchange == BINANCE:
+            if first_u is None:
+                return False
+            if awaiting_first:
+                return first_u <= prev <= seq and first_u <= seq and seq >= prev
+            return parent == prev and first_u <= seq and seq >= prev
+        if self.exchange == GATE:
+            return parent is not None and parent == prev + 1 and seq >= parent
+        if self.exchange == BITGET:
+            if parent is None:
+                return False
+            if awaiting_first:
+                return parent <= prev <= seq and parent < seq
+            return parent == prev and parent < seq
+        # Bybit: monotonic u >= prev_u
+        return seq >= prev
+
+    def compare_book_against_snapshot(
+        self,
+        raw_bids: list | None,
+        raw_asks: list | None,
+        *,
+        snapshot_wall_ns: int | None = None,
+    ) -> dict[str, Any]:
+        """Compare current stitched book against an incoming snapshot BEFORE overwriting."""
+        snap_bids: dict[float, float] = {}
+        snap_asks: dict[float, float] = {}
+        for lv in raw_bids or ():
+            try:
+                px, qty = float(lv[0]), float(lv[1])
+                if px > 0.0 and qty > 0.0:
+                    snap_bids[px] = qty
+            except (ValueError, TypeError, IndexError):
+                continue
+        for lv in raw_asks or ():
+            try:
+                px, qty = float(lv[0]), float(lv[1])
+                if px > 0.0 and qty > 0.0:
+                    snap_asks[px] = qty
+            except (ValueError, TypeError, IndexError):
+                continue
+
+        cur_b = sorted(self.book.bids.items(), reverse=True)
+        cur_a = sorted(self.book.asks.items())
+        new_b = sorted(snap_bids.items(), reverse=True)
+        new_a = sorted(snap_asks.items())
+
+        def _top_match(a: list[tuple[float, float]], b: list[tuple[float, float]], k: int) -> bool:
+            if len(a) < k or len(b) < k:
+                return a[:k] == b[:k]
+            for i in range(k):
+                if abs(a[i][0] - b[i][0]) > 1e-12 or abs(a[i][1] - b[i][1]) > 1e-9:
+                    return False
+            return True
+
+        cur_bb = cur_b[0][0] if cur_b else None
+        cur_ba = cur_a[0][0] if cur_a else None
+        new_bb = new_b[0][0] if new_b else None
+        new_ba = new_a[0][0] if new_a else None
+        tick = self.price_tick
+
+        bb_diff_ticks = (
+            round((cur_bb - new_bb) / tick, 4)
+            if (cur_bb is not None and new_bb is not None and tick)
+            else None
+        )
+        ba_diff_ticks = (
+            round((cur_ba - new_ba) / tick, 4)
+            if (cur_ba is not None and new_ba is not None and tick)
+            else None
+        )
+        cur_b5 = sum(px * qty * self.multiplier for px, qty in cur_b[:5])
+        new_b5 = sum(px * qty * self.multiplier for px, qty in new_b[:5])
+        cur_a5 = sum(px * qty * self.multiplier for px, qty in cur_a[:5])
+        new_a5 = sum(px * qty * self.multiplier for px, qty in new_a[:5])
+        gap_ms = (
+            round(max(0, snapshot_wall_ns - self.stitched_last_delta_wall_ns) / MS, 3)
+            if (snapshot_wall_ns is not None and self.stitched_last_delta_wall_ns is not None)
+            else None
+        )
+        return {
+            "exact_top1_match": _top_match(cur_b, new_b, 1) and _top_match(cur_a, new_a, 1),
+            "exact_top5_match": _top_match(cur_b, new_b, 5) and _top_match(cur_a, new_a, 5),
+            "exact_top10_match": _top_match(cur_b, new_b, 10) and _top_match(cur_a, new_a, 10),
+            "stitched_best_bid": cur_bb,
+            "snapshot_best_bid": new_bb,
+            "stitched_best_ask": cur_ba,
+            "snapshot_best_ask": new_ba,
+            "best_bid_diff_ticks": bb_diff_ticks,
+            "best_ask_diff_ticks": ba_diff_ticks,
+            "bid_top5_notional_rel_diff": round(abs(cur_b5 - new_b5) / max(1e-9, new_b5), 6) if new_b5 > 0 else None,
+            "ask_top5_notional_rel_diff": round(abs(cur_a5 - new_a5) / max(1e-9, new_a5), 6) if new_a5 > 0 else None,
+            "stitched_deltas_applied": self.seed_deltas_applied,
+            "stitched_chain_breaks": self.seed_chain_breaks,
+            "snapshot_gap_since_last_stitched_delta_ms": gap_ms,
+        }
+
+    def classify_trade_dedup(
+        self,
+        wall_ns: int,
+        exch_ts_ns: int | None,
+        conn_key: tuple[str, str, int],
+        dedup_key: str,
+        price: float,
+        qty: float,
+        is_buy: bool,
+        is_internal: bool,
+    ) -> str:
+        """Deterministic trade deduplication returning 'new' or dup category."""
+        cidx = self._conn_idx(conn_key, wall_ns)
+        key_h = det_hash64(dedup_key)
+        val_sig = det_hash64(f"{price:.10f}|{qty:.10f}|{int(is_buy)}|{int(is_internal)}|{exch_ts_ns}")
+        prev = self.seen_trades.get(key_h)
+        if prev is not None:
+            p_cidx, _p_wall, p_sig = prev
+            if p_sig != val_sig:
+                return "dup_conflict"
+            if p_cidx == cidx:
+                return "dup_same_conn"
+            first_t = self.trade_conn_first_ns.get(cidx, wall_ns)
+            near_ev = any(abs(wall_ns - ev_ns) <= TRADE_OVERLAP_NS for ev_ns in self.recent_conn_event_ns[-8:])
+            if (wall_ns - first_t) <= TRADE_OVERLAP_NS and near_ev:
+                return "dup_handover"
+            return "dup_other_conn_late"
+        if self.enable_full_trade_dedup:
+            self.seen_trades[key_h] = (cidx, wall_ns, val_sig)
+        return "new"
+
+    def to_checkpoint(self, include_seen_trades: bool = True) -> dict[str, Any]:
+        return {
+            "symbol": self.symbol,
+            "multiplier": self.multiplier,
+            "price_tick": self.price_tick,
+            "bbo_bids": [[px, qty] for px, qty in self.bbo_bids.items()],
+            "bbo_asks": [[px, qty] for px, qty in self.bbo_asks.items()],
+            "bbo_valid": self.bbo_valid,
+            "bbo_bid": self.bbo_bid,
+            "bbo_ask": self.bbo_ask,
+            "bbo_bid_qty": self.bbo_bid_qty,
+            "bbo_ask_qty": self.bbo_ask_qty,
+            "bbo_last_valid_ns": self.bbo_last_valid_ns,
+            "bbo_last_exch_ns": self.bbo_last_exch_ns,
+            "bbo_seq_prev": self.bbo_seq_prev,
+            "bbo_gap_open": self.bbo_gap_open,
+            "bbo_unverified_open": self.bbo_unverified_open,
+            "bbo_ring": [[t, b, a] for t, b, a in self.bbo_ring],
+            "bbo_ring_last_bucket": self._bbo_ring_last_bucket,
+            "bbo_recent_window": [[t, b, a] for t, b, a in self.bbo_recent_window],
+            "book": depth_book_to_dict(self.book),
+            "depth_conn": list(self.depth_conn) if self.depth_conn is not None else None,
+            "depth_seq": self.depth_seq,
+            "depth_awaiting_delta": self.depth_awaiting_delta,
+            "depth_anchored": self.depth_anchored,
+            "depth_valid": self.depth_valid,
+            "depth_last_valid_ns": self.depth_last_valid_ns,
+            "depth_last_exch_ns": self.depth_last_exch_ns,
+            "depth_initial_unverified_open_ns": self.depth_initial_unverified_open_ns,
+            "depth_unavail_open_ns": self.depth_unavail_open_ns,
+            "depth_unavail_planned": self.depth_unavail_planned,
+            "depth_unavail_reason": self.depth_unavail_reason,
+            "depth_gap_open": self.depth_gap_open,
+            "depth_unverified_open": self.depth_unverified_open,
+            "core_bbo_crossed": self.core_bbo_crossed,
+            "core_bbo_invalid": self.core_bbo_invalid,
+            "core_l2_crossed": self.core_l2_crossed,
+            "core_l2_chain_breaks": self.core_l2_chain_breaks,
+            "core_l2_missing_anchor": self.core_l2_missing_anchor,
+            "core_l2_depth_collapse": self.core_l2_depth_collapse,
+            "seeded_from_prior_day": self.seeded_from_prior_day,
+            "seed_prior_date": self.seed_prior_date,
+            "seed_conn": list(self.seed_conn) if self.seed_conn is not None else None,
+            "seed_seq": self.seed_seq,
+            "seed_first_delta_checked": self.seed_first_delta_checked,
+            "seed_first_delta_chained": self.seed_first_delta_chained,
+            "seed_deltas_applied": self.seed_deltas_applied,
+            "seed_chain_breaks": self.seed_chain_breaks,
+            "stitched_last_delta_wall_ns": self.stitched_last_delta_wall_ns,
+            "seed_first_snapshot_diff": self.seed_first_snapshot_diff,
+            "trade_conn_ids": [[list(k), v] for k, v in self.trade_conn_ids.items()],
+            "trade_conn_first_ns": {str(k): v for k, v in self.trade_conn_first_ns.items()},
+            "recent_conn_event_ns": list(self.recent_conn_event_ns[-32:]),
+            "trade_gap_open": self.trade_gap_open,
+            "trade_unverified_open": self.trade_unverified_open,
+            "seen_trades": (
+                [[k, v[0], v[1], v[2]] for k, v in self.seen_trades.items()]
+                if include_seen_trades
+                else []
+            ),
+        }
+
+    def restore_from_checkpoint(self, data: dict[str, Any]) -> None:
+        self.bbo_bids = {float(px): float(qty) for px, qty in data.get("bbo_bids") or ()}
+        self.bbo_asks = {float(px): float(qty) for px, qty in data.get("bbo_asks") or ()}
+        self.bbo_valid = bool(data.get("bbo_valid", False))
+        self.bbo_bid = float(data.get("bbo_bid", 0.0))
+        self.bbo_ask = float(data.get("bbo_ask", 0.0))
+        self.bbo_bid_qty = float(data.get("bbo_bid_qty", 0.0))
+        self.bbo_ask_qty = float(data.get("bbo_ask_qty", 0.0))
+        self.bbo_last_valid_ns = data.get("bbo_last_valid_ns")
+        self.bbo_last_exch_ns = data.get("bbo_last_exch_ns")
+        self.bbo_seq_prev = data.get("bbo_seq_prev")
+        self.bbo_gap_open = bool(data.get("bbo_gap_open", False))
+        self.bbo_unverified_open = bool(data.get("bbo_unverified_open", False))
+        self.bbo_ring = deque((int(t), float(b), float(a)) for t, b, a in data.get("bbo_ring") or ())
+        self._bbo_ring_last_bucket = int(data.get("bbo_ring_last_bucket", -1))
+        self.bbo_recent_window = deque(
+            (int(t), float(b), float(a)) for t, b, a in data.get("bbo_recent_window") or ()
+        )
+
+        self.book = depth_book_from_dict(data["book"])
+        dc = data.get("depth_conn")
+        self.depth_conn = (str(dc[0]), str(dc[1]), int(dc[2])) if dc is not None else None
+        self.depth_seq = data.get("depth_seq")
+        self.depth_awaiting_delta = bool(data.get("depth_awaiting_delta", False))
+        self.depth_anchored = bool(data.get("depth_anchored", False))
+        self.depth_valid = bool(data.get("depth_valid", False))
+        self.depth_last_valid_ns = data.get("depth_last_valid_ns")
+        self.depth_last_exch_ns = data.get("depth_last_exch_ns")
+        self.depth_initial_unverified_open_ns = data.get("depth_initial_unverified_open_ns")
+        self.depth_unavail_open_ns = data.get("depth_unavail_open_ns")
+        self.depth_unavail_planned = bool(data.get("depth_unavail_planned", False))
+        self.depth_unavail_reason = str(data.get("depth_unavail_reason") or "")
+        self.depth_gap_open = bool(data.get("depth_gap_open", False))
+        self.depth_unverified_open = bool(data.get("depth_unverified_open", False))
+
+        self.core_bbo_crossed = int(data.get("core_bbo_crossed", 0))
+        self.core_bbo_invalid = int(data.get("core_bbo_invalid", 0))
+        self.core_l2_crossed = int(data.get("core_l2_crossed", 0))
+        self.core_l2_chain_breaks = int(data.get("core_l2_chain_breaks", 0))
+        self.core_l2_missing_anchor = int(data.get("core_l2_missing_anchor", 0))
+        self.core_l2_depth_collapse = int(data.get("core_l2_depth_collapse", 0))
+
+        self.seeded_from_prior_day = bool(data.get("seeded_from_prior_day", False))
+        self.seed_prior_date = data.get("seed_prior_date")
+        sc = data.get("seed_conn")
+        self.seed_conn = (str(sc[0]), str(sc[1]), int(sc[2])) if sc is not None else None
+        self.seed_seq = data.get("seed_seq")
+        self.seed_first_delta_checked = bool(data.get("seed_first_delta_checked", False))
+        self.seed_first_delta_chained = data.get("seed_first_delta_chained")
+        self.seed_deltas_applied = int(data.get("seed_deltas_applied", 0))
+        self.seed_chain_breaks = int(data.get("seed_chain_breaks", 0))
+        self.stitched_last_delta_wall_ns = data.get("stitched_last_delta_wall_ns")
+        self.seed_first_snapshot_diff = data.get("seed_first_snapshot_diff")
+
+        self.trade_conn_ids = {
+            (str(k[0]), str(k[1]), int(k[2])): int(v) for k, v in data.get("trade_conn_ids") or ()
+        }
+        self.trade_conn_first_ns = {
+            int(k): int(v) for k, v in (data.get("trade_conn_first_ns") or {}).items()
+        }
+        self.recent_conn_event_ns = [int(x) for x in data.get("recent_conn_event_ns") or ()]
+        self.trade_gap_open = bool(data.get("trade_gap_open", False))
+        self.trade_unverified_open = bool(data.get("trade_unverified_open", False))
+        self.seen_trades = {
+            int(k): (int(cidx), int(w), int(sig)) for k, cidx, w, sig in data.get("seen_trades") or ()
+        }
+
+    def apply_cross_day_seed(self, prior_date: str, seed_data: dict[str, Any]) -> None:
+        """Seed book + sequence from prior UTC day end checkpoint for cross-day stitching.
+
+        Preserves `depth_initial_unverified_open_ns` for reporting parity while allowing
+        `book` to track stitched deltas until the first real day-(D+1) snapshot arrives.
+        """
+        if not seed_data.get("depth_anchored") or seed_data.get("depth_seq") is None:
+            return
+        self.book = depth_book_from_dict(seed_data["book"])
+        dc = seed_data.get("depth_conn")
+        self.depth_conn = (str(dc[0]), str(dc[1]), int(dc[2])) if dc is not None else None
+        self.depth_seq = int(seed_data["depth_seq"])
+        self.depth_awaiting_delta = False
+        self.depth_anchored = True
+        self.depth_valid = bool(seed_data.get("depth_valid", False))
+        self.depth_last_valid_ns = self.day_start_ns if self.depth_valid else None
+        self.seeded_from_prior_day = True
+        self.seed_prior_date = prior_date
+        self.seed_conn = self.depth_conn
+        self.seed_seq = self.depth_seq
+
+
+class SharedExchangeState:
+    """Shared exchange-day state coordinating all 6 symbols + archive/connection integrity."""
+
+    def __init__(
+        self,
+        exchange: str,
+        date_utc: str,
+        *,
+        multipliers: dict[str, float] | None = None,
+        contract_specs: dict[str, dict[str, Any]] | None = None,
+        chrony_info: dict[str, Any] | None = None,
+        spec_isolations: dict[str, list[tuple[int, int]]] | None = None,
+        enable_full_trade_dedup: bool = True,
+        bbo_ring_enabled: bool = True,
+    ) -> None:
+        if exchange not in ALL_EXCHANGES:
+            raise ValueError(f"Unsupported exchange: {exchange!r}")
+        self.exchange = exchange
+        self.date_utc = date_utc
+        self.day_start_ns, self.day_end_ns = day_bounds_ns(date_utc)
+        self.multipliers = {s: float((multipliers or {}).get(s, 1.0)) for s in ALL_SYMBOLS}
+        self.contract_specs = dict(contract_specs or {})
+        self.chrony_info = dict(chrony_info or {})
+        self.spec_isolations = dict(spec_isolations or {})
+
+        self.symbols: dict[str, SharedSymbolState] = {}
+        for s in ALL_SYMBOLS:
+            tick = (self.contract_specs.get(s) or {}).get("price_tick")
+            self.symbols[s] = SharedSymbolState(
+                exchange,
+                s,
+                self.day_start_ns,
+                self.day_end_ns,
+                multiplier=self.multipliers[s],
+                price_tick=float(tick) if tick is not None else None,
+                enable_full_trade_dedup=enable_full_trade_dedup,
+                bbo_ring_enabled=bbo_ring_enabled,
+            )
+
+        # Archive / stream continuity
+        self.partitions_scanned = 0
+        self.completed_windows: list[str] = []
+        self.window_scan_counts: Counter[str] = Counter()
+        self.total_compressed_bytes = 0
+        self.total_lines = 0
+        self.total_data_lines = 0
+        self.total_data_escaped_lines = 0
+        self.total_meta_lines = 0
+        self.json_parse_errors = 0
+        self.first_rx_seq: int | None = None
+        self.last_rx_seq: int | None = None
+        self.prev_rx_seq: int | None = None
+        self.prev_boot_id: str | None = None
+        self.boot_ids_seen: list[str] = []
+        self.rx_seq_non_monotonic = 0
+        self.rx_seq_duplicates = 0
+        self.cross_window_seq_gaps: list[dict[str, Any]] = []
+        self.mono_regressions = 0
+        self.outside_window_timestamps = 0
+        self.manifest_mismatches: list[dict[str, Any]] = []
+        self.sha256_failures: list[str] = []
+        self.decompress_failures: list[str] = []
+        self.partition_summaries: list[dict[str, Any]] = []
+        self._prev_mono: dict[tuple[str, str, int], int] = {}
+
+        # Cross-day rx_seq stitching metadata
+        self.seed_prior_date: str | None = None
+        self.seed_last_rx_seq: int | None = None
+        self.seed_last_boot_id: str | None = None
+        self.cross_day_rx_seq_continuous: bool | None = None
+        self.cross_day_rx_seq_delta: int | None = None
+
+        # Connection / META shared state
+        self.meta_event_counts: Counter[str] = Counter()
+        self.open_dual_gap: dict[str, tuple[int, str, str]] = {}
+        self.meta_ring: deque[dict[str, Any]] = deque(maxlen=80)
+
+    def effective_scan_end_ns(self) -> int:
+        """Latest observed wall_ns across scanned partitions (prevents artificial midnight tail on partial-day runs)."""
+        for ps in reversed(self.partition_summaries):
+            w = ps.get("last_wall_ns")
+            if w is not None:
+                return min(self.day_end_ns, int(w))
+        return self.day_end_ns
+
+    def endpoint_of_meta(self, obj: dict[str, Any]) -> str:
+        ep = str(obj.get("endpoint") or "").strip()
+        return ep if ep else "public"
+
+    def affected_roles_for_endpoint(self, endpoint: str) -> tuple[str, ...]:
+        if self.exchange == BINANCE:
+            if "market" in endpoint:
+                return ("trade",)
+            if "public" in endpoint:
+                return ("bbo", "l2")
+        return ("bbo", "l2", "trade")
+
+    def to_day_end_stitch_checkpoint(self) -> dict[str, Any]:
+        """Compact end-of-day checkpoint sufficient for next-day cross-day book stitching."""
+        return {
+            "schema": "tokyo_l2_day_end_stitch_v1",
+            "exchange": self.exchange,
+            "date_utc": self.date_utc,
+            "last_rx_seq": self.last_rx_seq,
+            "last_boot_id": self.prev_boot_id,
+            "symbols": {
+                s: {
+                    "depth_anchored": st.depth_anchored,
+                    "depth_valid": st.depth_valid,
+                    "depth_seq": st.depth_seq,
+                    "depth_conn": list(st.depth_conn) if st.depth_conn is not None else None,
+                    "book": depth_book_to_dict(st.book),
+                    "bbo_valid": st.bbo_valid,
+                    "bbo_bid": st.bbo_bid,
+                    "bbo_ask": st.bbo_ask,
+                }
+                for s, st in self.symbols.items()
+            },
+        }
+
+    def apply_cross_day_seed(self, seed_ckpt: dict[str, Any]) -> None:
+        if seed_ckpt.get("exchange") != self.exchange:
+            raise ValueError(
+                f"Seed checkpoint exchange {seed_ckpt.get('exchange')!r} != {self.exchange!r}"
+            )
+        prior_date = str(seed_ckpt.get("date_utc") or "unknown")
+        self.seed_prior_date = prior_date
+        self.seed_last_rx_seq = seed_ckpt.get("last_rx_seq")
+        self.seed_last_boot_id = seed_ckpt.get("last_boot_id")
+        for s, sdata in (seed_ckpt.get("symbols") or {}).items():
+            if s in self.symbols:
+                self.symbols[s].apply_cross_day_seed(prior_date, sdata)
+
+    def to_checkpoint(self, include_seen_trades: bool = True) -> dict[str, Any]:
+        return {
+            "exchange": self.exchange,
+            "date_utc": self.date_utc,
+            "partitions_scanned": self.partitions_scanned,
+            "completed_windows": list(self.completed_windows),
+            "window_scan_counts": dict(self.window_scan_counts),
+            "total_compressed_bytes": self.total_compressed_bytes,
+            "total_lines": self.total_lines,
+            "total_data_lines": self.total_data_lines,
+            "total_data_escaped_lines": self.total_data_escaped_lines,
+            "total_meta_lines": self.total_meta_lines,
+            "json_parse_errors": self.json_parse_errors,
+            "first_rx_seq": self.first_rx_seq,
+            "last_rx_seq": self.last_rx_seq,
+            "prev_rx_seq": self.prev_rx_seq,
+            "prev_boot_id": self.prev_boot_id,
+            "boot_ids_seen": list(self.boot_ids_seen),
+            "rx_seq_non_monotonic": self.rx_seq_non_monotonic,
+            "rx_seq_duplicates": self.rx_seq_duplicates,
+            "cross_window_seq_gaps": list(self.cross_window_seq_gaps),
+            "mono_regressions": self.mono_regressions,
+            "outside_window_timestamps": self.outside_window_timestamps,
+            "manifest_mismatches": list(self.manifest_mismatches),
+            "sha256_failures": list(self.sha256_failures),
+            "decompress_failures": list(self.decompress_failures),
+            "partition_summaries": list(self.partition_summaries),
+            "prev_mono": [[list(k), v] for k, v in self._prev_mono.items()],
+            "seed_prior_date": self.seed_prior_date,
+            "seed_last_rx_seq": self.seed_last_rx_seq,
+            "seed_last_boot_id": self.seed_last_boot_id,
+            "cross_day_rx_seq_continuous": self.cross_day_rx_seq_continuous,
+            "cross_day_rx_seq_delta": self.cross_day_rx_seq_delta,
+            "meta_event_counts": dict(self.meta_event_counts),
+            "open_dual_gap": {k: list(v) for k, v in self.open_dual_gap.items()},
+            "meta_ring": list(self.meta_ring),
+            "symbols": {
+                s: st.to_checkpoint(include_seen_trades=include_seen_trades)
+                for s, st in self.symbols.items()
+            },
+        }
+
+    def restore_from_checkpoint(self, data: dict[str, Any]) -> None:
+        if data["exchange"] != self.exchange or data["date_utc"] != self.date_utc:
+            raise ValueError(
+                f"Checkpoint mismatch: expected ({self.exchange}, {self.date_utc}), "
+                f"got ({data['exchange']}, {data['date_utc']})"
+            )
+        self.partitions_scanned = int(data["partitions_scanned"])
+        self.completed_windows = list(data.get("completed_windows") or ())
+        self.window_scan_counts = Counter({str(k): int(v) for k, v in (data.get("window_scan_counts") or {}).items()})
+        self.total_compressed_bytes = int(data["total_compressed_bytes"])
+        self.total_lines = int(data["total_lines"])
+        self.total_data_lines = int(data["total_data_lines"])
+        self.total_data_escaped_lines = int(data["total_data_escaped_lines"])
+        self.total_meta_lines = int(data["total_meta_lines"])
+        self.json_parse_errors = int(data.get("json_parse_errors", 0))
+        self.first_rx_seq = data.get("first_rx_seq")
+        self.last_rx_seq = data.get("last_rx_seq")
+        self.prev_rx_seq = data.get("prev_rx_seq")
+        self.prev_boot_id = data.get("prev_boot_id")
+        self.boot_ids_seen = list(data.get("boot_ids_seen") or ())
+        self.rx_seq_non_monotonic = int(data["rx_seq_non_monotonic"])
+        self.rx_seq_duplicates = int(data["rx_seq_duplicates"])
+        self.cross_window_seq_gaps = list(data.get("cross_window_seq_gaps") or ())
+        self.mono_regressions = int(data["mono_regressions"])
+        self.outside_window_timestamps = int(data["outside_window_timestamps"])
+        self.manifest_mismatches = list(data.get("manifest_mismatches") or ())
+        self.sha256_failures = list(data.get("sha256_failures") or ())
+        self.decompress_failures = list(data.get("decompress_failures") or ())
+        self.partition_summaries = list(data.get("partition_summaries") or ())
+        self._prev_mono = {
+            (str(k[0]), str(k[1]), int(k[2])): int(v) for k, v in data.get("prev_mono") or ()
+        }
+        self.seed_prior_date = data.get("seed_prior_date")
+        self.seed_last_rx_seq = data.get("seed_last_rx_seq")
+        self.seed_last_boot_id = data.get("seed_last_boot_id")
+        self.cross_day_rx_seq_continuous = data.get("cross_day_rx_seq_continuous")
+        self.cross_day_rx_seq_delta = data.get("cross_day_rx_seq_delta")
+        self.meta_event_counts = Counter({str(k): int(v) for k, v in (data.get("meta_event_counts") or {}).items()})
+        self.open_dual_gap = {
+            str(k): (int(v[0]), str(v[1]), str(v[2])) for k, v in (data.get("open_dual_gap") or {}).items()
+        }
+        self.meta_ring = deque(data.get("meta_ring") or (), maxlen=80)
+        for s, sdata in (data.get("symbols") or {}).items():
+            if s in self.symbols:
+                self.symbols[s].restore_from_checkpoint(sdata)
