@@ -1,27 +1,27 @@
 {
-  "status": "ok",
-  "qa_status": "passed",
-  "heartbeat_status": "ok",
+  "status": "blocked",
+  "qa_status": "failed",
+  "heartbeat_status": "failed",
   "job_execution_status": "ok",
   "target_window_execution_status": "ok",
   "historical_catchup_status": "ok",
-  "active_window_ready_for_protocol_qa": true,
+  "active_window_ready_for_protocol_qa": false,
   "trigger_mode": "archive_dispatch",
-  "started_at_utc": "2026-12-01T02:55:16Z",
-  "completed_at_utc": "2026-12-01T02:56:46Z",
-  "target_window_utc": "2026-12-01T02:30Z",
-  "expected_archive_revision": "sha256:7ea668dfa98db5fb8dfaac39141fdd8126897979a9161dddd45653c3af4906ce",
-  "observed_archive_revision": "sha256:7ea668dfa98db5fb8dfaac39141fdd8126897979a9161dddd45653c3af4906ce",
+  "started_at_utc": "2026-12-01T03:08:09Z",
+  "completed_at_utc": "2026-12-01T03:10:09Z",
+  "target_window_utc": "2026-12-01T02:45Z",
+  "expected_archive_revision": "sha256:d5893cff87835a1ee1e8ab07fe3d9616177040818a12e710145f23e13dd92507",
+  "observed_archive_revision": "sha256:d5893cff87835a1ee1e8ab07fe3d9616177040818a12e710145f23e13dd92507",
   "target_revision_matched": true,
   "target_validation_error": null,
   "target_window_reused_result": false,
-  "current_window_id": "2026-12-01T02:30Z",
+  "current_window_id": "2026-12-01T02:45Z",
   "current_window_completed": true,
-  "current_window_verification_status": "passed",
-  "latest_due_window_id": "2026-12-01T02:30Z",
-  "latest_due_window_verification_status": "passed",
-  "latest_verified_window_id": "2026-12-01T02:30Z",
-  "latest_verified_window_status": "passed",
+  "current_window_verification_status": "failed",
+  "latest_due_window_id": "2026-12-01T02:45Z",
+  "latest_due_window_verification_status": "failed",
+  "latest_verified_window_id": "2026-12-01T02:45Z",
+  "latest_verified_window_status": "failed",
   "historical_data_quality_status": "has_historical_damage",
   "historical_damaged_windows": [
     "2026-11-22T08:00Z",
@@ -1078,8 +1078,27 @@
     }
   ],
   "historical_loss_manifests": [],
-  "current_damaged_windows": [],
-  "current_damaged_partitions": [],
+  "current_damaged_windows": [
+    "2026-12-01T02:45Z"
+  ],
+  "current_damaged_partitions": [
+    {
+      "source_manifest": "raw/bitget_v3/2026-12-01/bitget_v3_20261201_0245_p15m_trial15_20261122_da93ae54.manifest.json",
+      "file_name": "bitget_v3_20261201_0245_p15m_trial15_20261122_da93ae54.tsv.zst",
+      "exchange": "bitget_v3",
+      "date_utc": "2026-12-01",
+      "window_id": "2026-12-01T02:45Z",
+      "window_span_id": "2026-12-01T02:45Z__2026-12-01T03:00Z_15m",
+      "partition_minutes": 15,
+      "run_id": "trial15_20261122T0745Z",
+      "local_loss_events": 0,
+      "dropped_frames": 0,
+      "gap_start_events": 0,
+      "problems": [
+        "depth unavailable events recorded: 6"
+      ]
+    }
+  ],
   "qa_version": 2,
   "checker_commit_sha": "2e97490cf62fa80029a19c5eb0e38fc0e14f9d56",
   "effective_config_sha256": "b266588d4021978dbe1dcfe0ca29dade8584ef60a7f5de51cdba25401b0c669a",
@@ -1091,19 +1110,19 @@
   "discovery_mode": "archive_manifest_index",
   "discovery_warnings": [],
   "attempted": 4,
-  "ok": 4,
-  "blocked": 0,
+  "ok": 3,
+  "blocked": 1,
   "needs_review": 0,
   "retry_needed": 0,
   "target_retry_needed": 0,
   "historical_retry_needed": 0,
   "remaining_backlog": 0,
-  "unresolved_blocked": 59,
+  "unresolved_blocked": 60,
   "unresolved_review": 0,
-  "already_checked": 3372,
-  "eligible_manifest_count": 3376,
-  "expected_window_count": 844,
-  "window_reports_written": 844,
+  "already_checked": 3376,
+  "eligible_manifest_count": 3380,
+  "expected_window_count": 845,
+  "window_reports_written": 845,
   "day_reports_written": 10,
   "passed_windows": [
     "2026-11-22T07:45Z",
@@ -1951,7 +1970,8 @@
     "2026-11-30T16:00Z",
     "2026-11-30T17:15Z",
     "2026-11-30T19:15Z",
-    "2026-12-01T02:15Z"
+    "2026-12-01T02:15Z",
+    "2026-12-01T02:45Z"
   ],
   "review_windows": [],
   "archived_pending_qa_windows": [],
@@ -2021,7 +2041,8 @@
       "2026-11-30T16:00Z",
       "2026-11-30T17:15Z",
       "2026-11-30T19:15Z",
-      "2026-12-01T02:15Z"
+      "2026-12-01T02:15Z",
+      "2026-12-01T02:45Z"
     ],
     "verified_passed": [
       "2026-11-22T07:45Z",
@@ -2816,10 +2837,10 @@
     "verified_needs_review": []
   },
   "details": [
-    "TARGET_DISPATCH trigger=archive_dispatch run_id=trial15_20261122T0745Z target_window_utc=2026-12-01T02:30Z expected_archive_revision=sha256:7ea668dfa98db5fb8dfaac39141fdd8126897979a9161dddd45653c3af4906ce observed_archive_revision=sha256:7ea668dfa98db5fb8dfaac39141fdd8126897979a9161dddd45653c3af4906ce checker_commit=2e97490cf62fa80029a19c5eb0e38fc0e14f9d56",
-    "TARGET PASSED raw/binance_futures/2026-12-01/binance_futures_20261201_0230_p15m_trial15_20261122_da93ae54.manifest.json: 0 issues",
-    "TARGET PASSED raw/bitget_v3/2026-12-01/bitget_v3_20261201_0230_p15m_trial15_20261122_da93ae54.manifest.json: 0 issues",
-    "TARGET PASSED raw/bybit_linear/2026-12-01/bybit_linear_20261201_0230_p15m_trial15_20261122_da93ae54.manifest.json: 0 issues",
-    "TARGET PASSED raw/gate_futures/2026-12-01/gate_futures_20261201_0230_p15m_trial15_20261122_da93ae54.manifest.json: 0 issues"
+    "TARGET_DISPATCH trigger=archive_dispatch run_id=trial15_20261122T0745Z target_window_utc=2026-12-01T02:45Z expected_archive_revision=sha256:d5893cff87835a1ee1e8ab07fe3d9616177040818a12e710145f23e13dd92507 observed_archive_revision=sha256:d5893cff87835a1ee1e8ab07fe3d9616177040818a12e710145f23e13dd92507 checker_commit=2e97490cf62fa80029a19c5eb0e38fc0e14f9d56",
+    "TARGET PASSED raw/binance_futures/2026-12-01/binance_futures_20261201_0245_p15m_trial15_20261122_da93ae54.manifest.json: 0 issues",
+    "TARGET FAILED raw/bitget_v3/2026-12-01/bitget_v3_20261201_0245_p15m_trial15_20261122_da93ae54.manifest.json: 1 issues",
+    "TARGET PASSED raw/bybit_linear/2026-12-01/bybit_linear_20261201_0245_p15m_trial15_20261122_da93ae54.manifest.json: 0 issues",
+    "TARGET PASSED raw/gate_futures/2026-12-01/gate_futures_20261201_0245_p15m_trial15_20261122_da93ae54.manifest.json: 0 issues"
   ]
 }
