@@ -1,5 +1,5 @@
 {
-  "schema": "tokyo_l2_audit_v2_reconciled_summary_v1",
+  "schema": "tokyo_l2_audit_v2_reconciled_summary_v2",
   "overall_totals": {
     "exchange_days_audited": 28,
     "partitions_scanned": 2688,
@@ -12,6 +12,26 @@
     "continuity_unverified_unplanned": 24,
     "dual_conn_outage": 60,
     "planned_rotation_or_initial_unverified": 24
+  },
+  "external_trade_loss_disclosure": {
+    "legacy_reclassification_scope": "collector_and_archive_layer_only (LOCAL_LOSS, SHA-256/decompress/manifest failure, missing partition, trade dup_conflict)",
+    "legacy_confirmed_missing_data_implies_zero_exchange_trade_loss": false,
+    "gate_official_crosscheck": {
+      "source_ref": "origin/audit/gate-official-trades-20261201:reports/gate_official_trade_crosscheck_v2_20261201.json",
+      "schema": "gate_official_trade_crosscheck_v2",
+      "sample_passed": 13,
+      "sample_count": 13,
+      "gap_windows_both_boundaries": 10,
+      "windows_with_official_missing_trades": 4,
+      "official_missing_trades_confirmed": 719,
+      "official_missing_breakdown_eth_usdt": [
+        256,
+        74,
+        96,
+        293
+      ]
+    },
+    "disclosure_statement": "旧 28 份审计 JSON 重分类得到的 confirmed_missing_data=0 仅代表本地采集器/归档层未发生 LOCAL_LOSS、SHA-256/解压/manifest 损坏或分区缺失，绝不代表交易所成交无真实缺失；独立 Gate 官方 REST 成交核验已证实 10 个双边界 ID 跳号窗口中存在 719 笔真实成交缺失（4 个 ETH_USDT 多笔缺口：256+74+96+293 笔）。两类口径必须分开披露。"
   },
   "connection_event_totals": {
     "dual_gap_count": 13,

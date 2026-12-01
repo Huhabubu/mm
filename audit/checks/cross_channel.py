@@ -1,23 +1,25 @@
-"""Cross-channel consistency check (D03 Black Box #1).
+"""Cross-channel consistency check (D03 Black Box #1, Review Item 4).
 
-Checks two previously unaudited cross-channel invariants using shared BBO + L2 + Trade state:
-  1. BBO vs Reconstructed L2 Top-of-Book (Cadence-Compensated):
-     - Records raw instantaneous L2-vs-BBO match rate & signed bps diff histograms.
-     - Separates normal L2 cadence lag (e.g., Binance depth@100ms vs ~1ms bookTicker) from
-       genuine ghost levels / Bybit silent dropped frames using the shared sliding recent
-       BBO bracket window `[min_recent_bid, max_recent_bid]`, `[min_recent_ask, max_recent_ask]`.
-     - Only opens a sustained divergence / ghost-level episode when L2 best bid or ask falls
-       OUTSIDE the entire recent BBO bracket window (250ms for 20ms feeds, 500ms for Binance
-       100ms feed) — eliminating false positives during fast 1-tick price trends while retaining
-       100% sensitivity to stale resting quotes and ghost-level crosses.
+Checks BBO vs Reconstructed L2 Top-of-Book and Trade Price vs Active Book using shared state:
+  1. BBO vs Reconstructed L2 Top-of-Book (Dual Time Bases + Top-1 Quantity + Coverage):
+     - Receive-time (`recv_time`) basis: instantaneous top-1 price match & bps diff histograms,
+       cadence-compensated sliding BBO bracket `[min_recent_bid, max_recent_bid]`,
+       `[min_recent_ask, max_recent_ask]` to detect persistent ghost levels/crosses.
+     - Event-time (`event_time`) basis: aligns L2 `exch_ts_ns` against nearest BBO `exch_ts_ns`
+       within exchange-specific tolerance (`100ms` Binance, `25ms` Gate/Bybit/Bitget).
+     - Top-1 quantity consistency: whenever L2 and BBO top-1 prices agree, compares
+       `bbo_bid_qty` vs `book.bids[best_bid]` and `bbo_ask_qty` vs `book.asks[best_ask]` and
+       flags sustained (`>= 1s`, `> 10%`) top-1 quantity divergence.
+     - Explicit valid comparison coverage (frame coverage & second-level time coverage) plus
+       explicit documentation of recent-BBO-bracket detection blind spots.
   2. Trade Price vs Active BBO / Reconstructed L2 Book:
      - Tracks all valid trades AND timely trades (`total_lat < 500ms`) separately against BBO
        and L2 (`inside_spread`, `at_touch`, `<=1 tick`, `<=5 bps`, `>5/20/50 bps`).
-     - For delayed trades (`>= 500ms`), compares trade price against historical BBO at `exch_ts`
-       via the shared 200ms BBO ring buffer.
+     - For delayed trades (`>= 500ms`), compares trade price against historical BBO at `exch_ts`.
 """
 from __future__ import annotations
 
+import base64
 from typing import Any
 
 from audit.anomaly_index import AnomalyIndex
@@ -28,11 +30,36 @@ from audit.shared_state import (
     fast_histogram_from_dict,
     fast_histogram_to_dict,
 )
-from scripts.tokyo_l2_raw_audit import ALL_SYMBOLS, FastHistogram, MS
+from scripts.tokyo_l2_raw_audit import ALL_SYMBOLS, BINANCE, FastHistogram, MS, NS
 
-SUSTAINED_WARN_MS = 1000.0         # >= 1s persistent cadence-compensated divergence -> anomaly index
-GHOST_CROSS_WARN_MS = 250.0        # >= 250ms cadence-compensated ghost-level cross -> anomaly index
-EXTREME_OFFBOOK_BPS = 50.0         # > 50 bps outside both recv BBO and hist BBO -> anomaly index
+SUSTAINED_WARN_MS = 1000.0          # >= 1s persistent cadence-compensated divergence -> anomaly index
+SUSTAINED_QTY_WARN_MS = 1000.0      # >= 1s persistent same-price >10% top-1 qty divergence -> anomaly index
+QTY_DIV_REL_THRESHOLD_PCT = 10.0    # >10% relative qty diff at matching top-1 price
+GHOST_CROSS_WARN_MS = 250.0         # >= 250ms cadence-compensated ghost-level cross -> anomaly index
+EXTREME_OFFBOOK_BPS = 50.0          # > 50 bps outside both recv BBO and hist BBO -> anomaly index
+_SEC_BITSET_BYTES = 10800           # 86400 / 8 bytes
+
+
+def _set_sec_bit(buf: bytearray, sec: int) -> None:
+    if 0 <= sec < 86400:
+        buf[sec >> 3] |= 1 << (sec & 7)
+
+
+def _count_sec_bits(buf: bytearray) -> int:
+    return sum(b.bit_count() for b in buf)
+
+
+def _encode_bits(buf: bytearray) -> str:
+    return base64.b64encode(bytes(buf)).decode("ascii")
+
+
+def _decode_bits(s: str | None) -> bytearray:
+    if not s:
+        return bytearray(_SEC_BITSET_BYTES)
+    raw = base64.b64decode(s.encode("ascii"))
+    if len(raw) != _SEC_BITSET_BYTES:
+        return bytearray(_SEC_BITSET_BYTES)
+    return bytearray(raw)
 
 
 class _TradeBookAlignBuckets:
@@ -126,9 +153,23 @@ class _TradeBookAlignBuckets:
 
 class _CrossChannelSymbolState:
     __slots__ = (
+        "l2_total_frames_seen", "l2_frames_skipped_depth_invalid", "l2_frames_skipped_bbo_invalid",
+        "seen_sec_bits", "compared_sec_bits",
         "l2_compared_total", "l2_exact_both_match", "l2_exact_bid_match", "l2_exact_ask_match",
         "l2_within_cadence_bracket", "l2_outside_cadence_bracket",
         "l2_bid_diff_bps_hist", "l2_ask_diff_bps_hist", "l2_abs_mid_diff_bps_hist",
+        # Top-1 quantity consistency at matching top-1 price (Review Item 4)
+        "l2_qty_bid_compared", "l2_qty_bid_exact_match",
+        "l2_qty_ask_compared", "l2_qty_ask_exact_match",
+        "l2_qty_both_compared", "l2_qty_both_exact_match",
+        "l2_qty_rel_diff_pct_hist",
+        "qty_div_open_ns", "qty_div_max_rel_pct", "qty_div_window_id", "qty_div_sample",
+        "sustained_top1_qty_div_gt_1s", "max_qty_div_duration_ms",
+        # Event-time BBO vs L2 basis (Review Item 4)
+        "et_compared_total", "et_unmatched_no_nearby_bbo",
+        "et_exact_both_px_match", "et_qty_both_compared", "et_qty_both_exact_match",
+        "et_abs_mid_diff_bps_hist", "et_abs_time_delta_ms_hist",
+        # Sustained price divergence tracker
         "div_open_ns", "div_max_bps", "div_max_ticks", "div_ghost_crossed",
         "div_sample_bbo", "div_sample_l2", "div_window_id",
         "sustained_div_gt_250ms", "sustained_div_gt_1s", "sustained_div_gt_5s",
@@ -139,6 +180,12 @@ class _CrossChannelSymbolState:
     )
 
     def __init__(self) -> None:
+        self.l2_total_frames_seen = 0
+        self.l2_frames_skipped_depth_invalid = 0
+        self.l2_frames_skipped_bbo_invalid = 0
+        self.seen_sec_bits = bytearray(_SEC_BITSET_BYTES)
+        self.compared_sec_bits = bytearray(_SEC_BITSET_BYTES)
+
         self.l2_compared_total = 0
         self.l2_exact_both_match = 0
         self.l2_exact_bid_match = 0
@@ -148,6 +195,28 @@ class _CrossChannelSymbolState:
         self.l2_bid_diff_bps_hist = FastHistogram(signed=True)
         self.l2_ask_diff_bps_hist = FastHistogram(signed=True)
         self.l2_abs_mid_diff_bps_hist = FastHistogram(signed=False)
+
+        self.l2_qty_bid_compared = 0
+        self.l2_qty_bid_exact_match = 0
+        self.l2_qty_ask_compared = 0
+        self.l2_qty_ask_exact_match = 0
+        self.l2_qty_both_compared = 0
+        self.l2_qty_both_exact_match = 0
+        self.l2_qty_rel_diff_pct_hist = FastHistogram(signed=False)
+        self.qty_div_open_ns: int | None = None
+        self.qty_div_max_rel_pct = 0.0
+        self.qty_div_window_id = ""
+        self.qty_div_sample: dict[str, Any] | None = None
+        self.sustained_top1_qty_div_gt_1s = 0
+        self.max_qty_div_duration_ms = 0.0
+
+        self.et_compared_total = 0
+        self.et_unmatched_no_nearby_bbo = 0
+        self.et_exact_both_px_match = 0
+        self.et_qty_both_compared = 0
+        self.et_qty_both_exact_match = 0
+        self.et_abs_mid_diff_bps_hist = FastHistogram(signed=False)
+        self.et_abs_time_delta_ms_hist = FastHistogram(signed=False)
 
         self.div_open_ns: int | None = None
         self.div_max_bps = 0.0
@@ -173,6 +242,11 @@ class _CrossChannelSymbolState:
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            "l2_total_frames_seen": self.l2_total_frames_seen,
+            "l2_frames_skipped_depth_invalid": self.l2_frames_skipped_depth_invalid,
+            "l2_frames_skipped_bbo_invalid": self.l2_frames_skipped_bbo_invalid,
+            "seen_sec_bits": _encode_bits(self.seen_sec_bits),
+            "compared_sec_bits": _encode_bits(self.compared_sec_bits),
             "l2_compared_total": self.l2_compared_total,
             "l2_exact_both_match": self.l2_exact_both_match,
             "l2_exact_bid_match": self.l2_exact_bid_match,
@@ -182,6 +256,26 @@ class _CrossChannelSymbolState:
             "l2_bid_diff_bps_hist": fast_histogram_to_dict(self.l2_bid_diff_bps_hist),
             "l2_ask_diff_bps_hist": fast_histogram_to_dict(self.l2_ask_diff_bps_hist),
             "l2_abs_mid_diff_bps_hist": fast_histogram_to_dict(self.l2_abs_mid_diff_bps_hist),
+            "l2_qty_bid_compared": self.l2_qty_bid_compared,
+            "l2_qty_bid_exact_match": self.l2_qty_bid_exact_match,
+            "l2_qty_ask_compared": self.l2_qty_ask_compared,
+            "l2_qty_ask_exact_match": self.l2_qty_ask_exact_match,
+            "l2_qty_both_compared": self.l2_qty_both_compared,
+            "l2_qty_both_exact_match": self.l2_qty_both_exact_match,
+            "l2_qty_rel_diff_pct_hist": fast_histogram_to_dict(self.l2_qty_rel_diff_pct_hist),
+            "qty_div_open_ns": self.qty_div_open_ns,
+            "qty_div_max_rel_pct": self.qty_div_max_rel_pct,
+            "qty_div_window_id": self.qty_div_window_id,
+            "qty_div_sample": self.qty_div_sample,
+            "sustained_top1_qty_div_gt_1s": self.sustained_top1_qty_div_gt_1s,
+            "max_qty_div_duration_ms": self.max_qty_div_duration_ms,
+            "et_compared_total": self.et_compared_total,
+            "et_unmatched_no_nearby_bbo": self.et_unmatched_no_nearby_bbo,
+            "et_exact_both_px_match": self.et_exact_both_px_match,
+            "et_qty_both_compared": self.et_qty_both_compared,
+            "et_qty_both_exact_match": self.et_qty_both_exact_match,
+            "et_abs_mid_diff_bps_hist": fast_histogram_to_dict(self.et_abs_mid_diff_bps_hist),
+            "et_abs_time_delta_ms_hist": fast_histogram_to_dict(self.et_abs_time_delta_ms_hist),
             "div_open_ns": self.div_open_ns,
             "div_max_bps": self.div_max_bps,
             "div_max_ticks": self.div_max_ticks,
@@ -204,6 +298,11 @@ class _CrossChannelSymbolState:
         }
 
     def restore(self, data: dict[str, Any]) -> None:
+        self.l2_total_frames_seen = int(data.get("l2_total_frames_seen", 0))
+        self.l2_frames_skipped_depth_invalid = int(data.get("l2_frames_skipped_depth_invalid", 0))
+        self.l2_frames_skipped_bbo_invalid = int(data.get("l2_frames_skipped_bbo_invalid", 0))
+        self.seen_sec_bits = _decode_bits(data.get("seen_sec_bits"))
+        self.compared_sec_bits = _decode_bits(data.get("compared_sec_bits"))
         self.l2_compared_total = int(data["l2_compared_total"])
         self.l2_exact_both_match = int(data["l2_exact_both_match"])
         self.l2_exact_bid_match = int(data["l2_exact_bid_match"])
@@ -213,6 +312,32 @@ class _CrossChannelSymbolState:
         self.l2_bid_diff_bps_hist = fast_histogram_from_dict(data["l2_bid_diff_bps_hist"])
         self.l2_ask_diff_bps_hist = fast_histogram_from_dict(data["l2_ask_diff_bps_hist"])
         self.l2_abs_mid_diff_bps_hist = fast_histogram_from_dict(data["l2_abs_mid_diff_bps_hist"])
+
+        self.l2_qty_bid_compared = int(data.get("l2_qty_bid_compared", 0))
+        self.l2_qty_bid_exact_match = int(data.get("l2_qty_bid_exact_match", 0))
+        self.l2_qty_ask_compared = int(data.get("l2_qty_ask_compared", 0))
+        self.l2_qty_ask_exact_match = int(data.get("l2_qty_ask_exact_match", 0))
+        self.l2_qty_both_compared = int(data.get("l2_qty_both_compared", 0))
+        self.l2_qty_both_exact_match = int(data.get("l2_qty_both_exact_match", 0))
+        if "l2_qty_rel_diff_pct_hist" in data:
+            self.l2_qty_rel_diff_pct_hist = fast_histogram_from_dict(data["l2_qty_rel_diff_pct_hist"])
+        self.qty_div_open_ns = data.get("qty_div_open_ns")
+        self.qty_div_max_rel_pct = float(data.get("qty_div_max_rel_pct", 0.0))
+        self.qty_div_window_id = str(data.get("qty_div_window_id") or "")
+        self.qty_div_sample = data.get("qty_div_sample")
+        self.sustained_top1_qty_div_gt_1s = int(data.get("sustained_top1_qty_div_gt_1s", 0))
+        self.max_qty_div_duration_ms = float(data.get("max_qty_div_duration_ms", 0.0))
+
+        self.et_compared_total = int(data.get("et_compared_total", 0))
+        self.et_unmatched_no_nearby_bbo = int(data.get("et_unmatched_no_nearby_bbo", 0))
+        self.et_exact_both_px_match = int(data.get("et_exact_both_px_match", 0))
+        self.et_qty_both_compared = int(data.get("et_qty_both_compared", 0))
+        self.et_qty_both_exact_match = int(data.get("et_qty_both_exact_match", 0))
+        if "et_abs_mid_diff_bps_hist" in data:
+            self.et_abs_mid_diff_bps_hist = fast_histogram_from_dict(data["et_abs_mid_diff_bps_hist"])
+        if "et_abs_time_delta_ms_hist" in data:
+            self.et_abs_time_delta_ms_hist = fast_histogram_from_dict(data["et_abs_time_delta_ms_hist"])
+
         self.div_open_ns = data.get("div_open_ns")
         self.div_max_bps = float(data["div_max_bps"])
         self.div_max_ticks = float(data["div_max_ticks"])
@@ -235,13 +360,52 @@ class _CrossChannelSymbolState:
 
 
 class CrossChannelConsistencyCheck(BaseAuditCheck):
-    """Detects cadence-compensated BBO vs L2 ghost levels/divergences and off-book trades."""
+    """Detects BBO vs L2 price/qty divergences on dual time bases, coverage ratios, and off-book trades."""
 
     name = "cross_channel"
 
     def __init__(self, state: SharedExchangeState, anomalies: AnomalyIndex) -> None:
         super().__init__(state, anomalies)
         self.syms = {s: _CrossChannelSymbolState() for s in ALL_SYMBOLS}
+        self._event_time_tol_ms = 100 if state.exchange == BINANCE else 25
+        self._cadence_bracket_ms = 500 if state.exchange == BINANCE else 250
+
+    def _close_qty_divergence(self, sym: str, end_wall_ns: int, reason: str) -> None:
+        cs = self.syms[sym]
+        if cs.qty_div_open_ns is None:
+            return
+        dur_ms = max(0.0, (end_wall_ns - cs.qty_div_open_ns) / MS)
+        if dur_ms > cs.max_qty_div_duration_ms:
+            cs.max_qty_div_duration_ms = dur_ms
+        if dur_ms >= SUSTAINED_QTY_WARN_MS:
+            cs.sustained_top1_qty_div_gt_1s += 1
+            self.anomalies.add(
+                check_name=self.name,
+                severity="warning",
+                category="sustained_bbo_l2_top1_qty_divergence",
+                exchange=self.state.exchange,
+                date_utc=self.state.date_utc,
+                symbol=sym,
+                channel=self.state.symbols[sym].l2_channel,
+                window_id=cs.qty_div_window_id,
+                start_wall_ns=cs.qty_div_open_ns,
+                end_wall_ns=end_wall_ns,
+                duration_ms=dur_ms,
+                root_cause_status="unconfirmed",
+                summary=(
+                    f"BBO vs L2 top-1 qty diverged >{QTY_DIV_REL_THRESHOLD_PCT:.0f}% at matching price "
+                    f"for {dur_ms:.1f}ms (max_rel_diff={cs.qty_div_max_rel_pct:.2f}%, closed={reason})"
+                ),
+                evidence={
+                    "max_rel_diff_pct": round(cs.qty_div_max_rel_pct, 4),
+                    "sample": cs.qty_div_sample,
+                    "close_reason": reason,
+                },
+            )
+        cs.qty_div_open_ns = None
+        cs.qty_div_max_rel_pct = 0.0
+        cs.qty_div_window_id = ""
+        cs.qty_div_sample = None
 
     def _close_divergence(self, sym: str, end_wall_ns: int, reason: str) -> None:
         cs = self.syms[sym]
@@ -303,17 +467,32 @@ class CrossChannelConsistencyCheck(BaseAuditCheck):
         window_id: str,
         *,
         record_snapshot_hist: bool,
+        l2_exch_ts_ns: int | None = None,
     ) -> None:
         cs = self.syms[sym_st.symbol]
-        if (
-            not sym_st.bbo_valid
-            or not sym_st.depth_valid
-            or sym_st.bbo_gap_open
-            or sym_st.bbo_unverified_open
+        sec_idx = int((wall_ns - self.state.day_start_ns) // NS)
+        if record_snapshot_hist:
+            cs.l2_total_frames_seen += 1
+            _set_sec_bit(cs.seen_sec_bits, sec_idx)
+
+        depth_bad = (
+            not sym_st.depth_valid
             or sym_st.depth_gap_open
             or sym_st.depth_unverified_open
-        ):
+        )
+        bbo_bad = (
+            not sym_st.bbo_valid
+            or sym_st.bbo_gap_open
+            or sym_st.bbo_unverified_open
+        )
+        if depth_bad or bbo_bad:
+            if record_snapshot_hist:
+                if depth_bad:
+                    cs.l2_frames_skipped_depth_invalid += 1
+                else:
+                    cs.l2_frames_skipped_bbo_invalid += 1
             self._close_divergence(sym_st.symbol, wall_ns, "channel_invalidated")
+            self._close_qty_divergence(sym_st.symbol, wall_ns, "channel_invalidated")
             return
 
         bb = sym_st.bbo_bid
@@ -332,20 +511,26 @@ class CrossChannelConsistencyCheck(BaseAuditCheck):
         ask_diff_bps = (la - ba) / mid_bbo * 10000.0
         abs_mid_diff_bps = abs(mid_l2 - mid_bbo) / mid_bbo * 10000.0
 
-        # Cadence-compensated bracket check: has L2 best_bid/best_ask appeared in BBO within recent cadence window?
+        # Top-1 quantities
+        bbo_bq = sym_st.bbo_bid_qty
+        bbo_aq = sym_st.bbo_ask_qty
+        l2_bq = sym_st.book.bids.get(lb, 0.0)
+        l2_aq = sym_st.book.asks.get(la, 0.0)
+
+        # Cadence-compensated bracket check
         bounds = sym_st.recent_bbo_bounds(wall_ns)
         if bounds is not None:
             min_b, max_b, min_a, max_a = bounds
             bid_in_bracket = (min_b - tol) <= lb <= (max_b + tol)
             ask_in_bracket = (min_a - tol) <= la <= (max_a + tol)
             in_bracket = bid_in_bracket and ask_in_bracket
-            # Ghost cross: L2 bid strictly above ALL recent BBO asks, or L2 ask strictly below ALL recent BBO bids
             ghost_cross = (lb > max_a + tol) or (la < min_b - tol)
         else:
             in_bracket = bid_eq and ask_eq
             ghost_cross = (lb > ba + tol) or (la < bb - tol)
 
         if record_snapshot_hist:
+            _set_sec_bit(cs.compared_sec_bits, sec_idx)
             cs.l2_compared_total += 1
             if bid_eq:
                 cs.l2_exact_bid_match += 1
@@ -361,6 +546,80 @@ class CrossChannelConsistencyCheck(BaseAuditCheck):
             cs.l2_ask_diff_bps_hist.add(ask_diff_bps)
             cs.l2_abs_mid_diff_bps_hist.add(abs_mid_diff_bps)
 
+            # Top-1 qty consistency on receive-time basis when top-1 price matches
+            bq_eq = False
+            aq_eq = False
+            rel_pcts: list[float] = []
+            if bid_eq and bbo_bq > 0.0 and l2_bq > 0.0:
+                cs.l2_qty_bid_compared += 1
+                qtol = max(1e-9, 1e-6 * max(bbo_bq, l2_bq))
+                bq_eq = abs(l2_bq - bbo_bq) <= qtol
+                if bq_eq:
+                    cs.l2_qty_bid_exact_match += 1
+                rel_pcts.append(abs(l2_bq - bbo_bq) / max(1e-12, bbo_bq) * 100.0)
+            if ask_eq and bbo_aq > 0.0 and l2_aq > 0.0:
+                cs.l2_qty_ask_compared += 1
+                qtol = max(1e-9, 1e-6 * max(bbo_aq, l2_aq))
+                aq_eq = abs(l2_aq - bbo_aq) <= qtol
+                if aq_eq:
+                    cs.l2_qty_ask_exact_match += 1
+                rel_pcts.append(abs(l2_aq - bbo_aq) / max(1e-12, bbo_aq) * 100.0)
+            if bid_eq and ask_eq and bbo_bq > 0.0 and l2_bq > 0.0 and bbo_aq > 0.0 and l2_aq > 0.0:
+                cs.l2_qty_both_compared += 1
+                if bq_eq and aq_eq:
+                    cs.l2_qty_both_exact_match += 1
+            if rel_pcts:
+                cs.l2_qty_rel_diff_pct_hist.add(max(rel_pcts))
+
+            # Event-time BBO vs L2 comparison basis (Review Item 4)
+            if l2_exch_ts_ns is not None and l2_exch_ts_ns > 0:
+                et_match = sym_st.lookup_event_time_bbo(l2_exch_ts_ns // MS, self._event_time_tol_ms)
+                if et_match is None:
+                    cs.et_unmatched_no_nearby_bbo += 1
+                else:
+                    eb, ebq, ea, eaq, dt_ms = et_match
+                    cs.et_compared_total += 1
+                    cs.et_abs_time_delta_ms_hist.add(float(abs(dt_ms)))
+                    e_mid = 0.5 * (eb + ea)
+                    if e_mid > 0.0:
+                        cs.et_abs_mid_diff_bps_hist.add(abs(mid_l2 - e_mid) / e_mid * 10000.0)
+                    eb_eq = abs(lb - eb) <= tol
+                    ea_eq = abs(la - ea) <= tol
+                    if eb_eq and ea_eq:
+                        cs.et_exact_both_px_match += 1
+                        if ebq > 0.0 and l2_bq > 0.0 and eaq > 0.0 and l2_aq > 0.0:
+                            cs.et_qty_both_compared += 1
+                            ebq_eq = abs(l2_bq - ebq) <= max(1e-9, 1e-6 * max(ebq, l2_bq))
+                            eaq_eq = abs(l2_aq - eaq) <= max(1e-9, 1e-6 * max(eaq, l2_aq))
+                            if ebq_eq and eaq_eq:
+                                cs.et_qty_both_exact_match += 1
+
+        # Track sustained same-price top-1 quantity divergence across both BBO & L2 updates
+        if bid_eq and ask_eq and bbo_bq > 0.0 and l2_bq > 0.0 and bbo_aq > 0.0 and l2_aq > 0.0:
+            rel_b = abs(l2_bq - bbo_bq) / max(1e-12, bbo_bq) * 100.0
+            rel_a = abs(l2_aq - bbo_aq) / max(1e-12, bbo_aq) * 100.0
+            max_rel = max(rel_b, rel_a)
+            if max_rel > QTY_DIV_REL_THRESHOLD_PCT:
+                if cs.qty_div_open_ns is None:
+                    cs.qty_div_open_ns = wall_ns
+                    cs.qty_div_window_id = window_id
+                    cs.qty_div_max_rel_pct = max_rel
+                    cs.qty_div_sample = {
+                        "bid_px": bb, "bbo_bid_qty": bbo_bq, "l2_bid_qty": l2_bq,
+                        "ask_px": ba, "bbo_ask_qty": bbo_aq, "l2_ask_qty": l2_aq,
+                    }
+                elif max_rel > cs.qty_div_max_rel_pct:
+                    cs.qty_div_max_rel_pct = max_rel
+                    cs.qty_div_sample = {
+                        "bid_px": bb, "bbo_bid_qty": bbo_bq, "l2_bid_qty": l2_bq,
+                        "ask_px": ba, "bbo_ask_qty": bbo_aq, "l2_ask_qty": l2_aq,
+                    }
+            else:
+                self._close_qty_divergence(sym_st.symbol, wall_ns, "qty_realigned")
+        else:
+            self._close_qty_divergence(sym_st.symbol, wall_ns, "price_changed")
+
+        # Track sustained cadence-compensated price divergence
         if in_bracket:
             self._close_divergence(sym_st.symbol, wall_ns, "realigned")
         else:
@@ -404,6 +663,7 @@ class CrossChannelConsistencyCheck(BaseAuditCheck):
         if event_name in ("SWITCH", "GAP_START", "LOCAL_LOSS", "DEPTH_UNAVAILABLE", "SNAPSHOT_BRIDGE_RETRY"):
             for s in ALL_SYMBOLS:
                 self._close_divergence(s, wall_ns, f"meta:{event_name}")
+                self._close_qty_divergence(s, wall_ns, f"meta:{event_name}")
 
     def on_bbo(
         self,
@@ -440,7 +700,9 @@ class CrossChannelConsistencyCheck(BaseAuditCheck):
         window_id: str,
         outcome: dict[str, Any],
     ) -> None:
-        self._evaluate_bbo_vs_l2(sym_st, wall_ns, window_id, record_snapshot_hist=True)
+        self._evaluate_bbo_vs_l2(
+            sym_st, wall_ns, window_id, record_snapshot_hist=True, l2_exch_ts_ns=exch_ts_ns
+        )
 
     def on_trade(
         self,
@@ -473,7 +735,6 @@ class CrossChannelConsistencyCheck(BaseAuditCheck):
         if sym_st.depth_valid and not sym_st.depth_gap_open:
             cs.trade_vs_l2.record(price, sym_st.book.best_bid, sym_st.book.best_ask, sym_st.price_tick)
 
-        # For delayed trades (>=500ms), compare against historical BBO at exch_ts
         hist_dist_bps: float | None = None
         if is_delayed and exch_ts_ns is not None:
             hist_bbo = sym_st.lookup_hist_bbo(exch_ts_ns // MS)
@@ -523,12 +784,29 @@ class CrossChannelConsistencyCheck(BaseAuditCheck):
         end_ns = self.state.effective_scan_end_ns()
         for s in ALL_SYMBOLS:
             self._close_divergence(s, end_ns, "scan_end")
+            self._close_qty_divergence(s, end_ns, "scan_end")
         out: dict[str, Any] = {}
         for s in ALL_SYMBOLS:
             cs = self.syms[s]
             tot = cs.l2_compared_total
+            seen = cs.l2_total_frames_seen
+            seen_secs = _count_sec_bits(cs.seen_sec_bits)
+            comp_secs = _count_sec_bits(cs.compared_sec_bits)
+            et_tot = cs.et_compared_total
+
             out[s] = {
+                "valid_comparison_coverage": {
+                    "l2_total_frames_seen": seen,
+                    "l2_frames_compared": tot,
+                    "l2_frames_skipped_depth_invalid": cs.l2_frames_skipped_depth_invalid,
+                    "l2_frames_skipped_bbo_invalid": cs.l2_frames_skipped_bbo_invalid,
+                    "l2_comparison_frame_coverage_ratio": round(tot / seen, 6) if seen else None,
+                    "l2_seen_seconds": seen_secs,
+                    "compared_valid_seconds": comp_secs,
+                    "comparison_time_coverage_ratio": round(comp_secs / seen_secs, 6) if seen_secs else None,
+                },
                 "bbo_vs_l2": {
+                    "comparison_basis": "recv_time",
                     "l2_frames_compared": tot,
                     "exact_both_match_count": cs.l2_exact_both_match,
                     "exact_both_match_ratio": round(cs.l2_exact_both_match / tot, 6) if tot else None,
@@ -545,6 +823,49 @@ class CrossChannelConsistencyCheck(BaseAuditCheck):
                     "sustained_div_gt_5s": cs.sustained_div_gt_5s,
                     "ghost_cross_episodes": cs.ghost_cross_episodes,
                     "max_div_duration_ms": round(cs.max_div_duration_ms, 3),
+                    "top1_qty_consistency": {
+                        "bid_qty_compared_when_px_match": cs.l2_qty_bid_compared,
+                        "bid_qty_exact_match_ratio": (
+                            round(cs.l2_qty_bid_exact_match / cs.l2_qty_bid_compared, 6)
+                            if cs.l2_qty_bid_compared
+                            else None
+                        ),
+                        "ask_qty_compared_when_px_match": cs.l2_qty_ask_compared,
+                        "ask_qty_exact_match_ratio": (
+                            round(cs.l2_qty_ask_exact_match / cs.l2_qty_ask_compared, 6)
+                            if cs.l2_qty_ask_compared
+                            else None
+                        ),
+                        "both_qty_compared_when_px_match": cs.l2_qty_both_compared,
+                        "both_qty_exact_match_ratio": (
+                            round(cs.l2_qty_both_exact_match / cs.l2_qty_both_compared, 6)
+                            if cs.l2_qty_both_compared
+                            else None
+                        ),
+                        "rel_qty_diff_pct": cs.l2_qty_rel_diff_pct_hist.summary(),
+                        "sustained_top1_qty_div_gt_1s": cs.sustained_top1_qty_div_gt_1s,
+                        "max_qty_div_duration_ms": round(cs.max_qty_div_duration_ms, 3),
+                    },
+                },
+                "event_time_bbo_vs_l2": {
+                    "comparison_basis": "event_time",
+                    "max_exch_ts_delta_ms": self._event_time_tol_ms,
+                    "compared_total": et_tot,
+                    "unmatched_no_nearby_bbo": cs.et_unmatched_no_nearby_bbo,
+                    "event_time_match_coverage_ratio": (
+                        round(et_tot / (et_tot + cs.et_unmatched_no_nearby_bbo), 6)
+                        if (et_tot + cs.et_unmatched_no_nearby_bbo) > 0
+                        else None
+                    ),
+                    "exact_both_px_match_ratio": round(cs.et_exact_both_px_match / et_tot, 6) if et_tot else None,
+                    "both_qty_compared_when_px_match": cs.et_qty_both_compared,
+                    "both_qty_exact_match_ratio": (
+                        round(cs.et_qty_both_exact_match / cs.et_qty_both_compared, 6)
+                        if cs.et_qty_both_compared
+                        else None
+                    ),
+                    "abs_mid_diff_bps": cs.et_abs_mid_diff_bps_hist.summary(),
+                    "abs_exch_ts_delta_ms": cs.et_abs_time_delta_ms_hist.summary(),
                 },
                 "trade_vs_bbo": cs.trade_vs_bbo.summary(),
                 "trade_vs_bbo_timely_lt_500ms": cs.trade_vs_bbo_timely.summary(),
@@ -561,7 +882,34 @@ class CrossChannelConsistencyCheck(BaseAuditCheck):
                 },
                 "extreme_offbook_trades": cs.extreme_offbook_trades,
             }
-        return {"symbols": out}
+        return {
+            "detection_boundaries": {
+                "recv_time_cadence_bracket_window_ms": self._cadence_bracket_ms,
+                "event_time_matching_tolerance_ms": self._event_time_tol_ms,
+                "top1_qty_divergence_threshold_pct": QTY_DIV_REL_THRESHOLD_PCT,
+                "what_recent_bbo_bracket_detects": (
+                    "Persistent stale/ghost top-of-book prices outside recent BBO [min, max] range, "
+                    "ghost-level crosses (L2 bid > max recent BBO ask or L2 ask < min recent BBO bid), "
+                    "and sustained divergences >= 250ms / 1s / 5s without false positives from normal L2 push cadence."
+                ),
+                "known_blind_spots": [
+                    (
+                        f"Oscillation/mean-reversion inside the {self._cadence_bracket_ms}ms recent-BBO bracket: "
+                        "a briefly stale L2 top price that still lies inside [min_recent_bbo, max_recent_bbo] will not "
+                        "open a bracket divergence episode (inspect raw exact_both_match_ratio & event_time_bbo_vs_l2)."
+                    ),
+                    (
+                        "Same-price stale quantity drift is invisible to price-only brackets "
+                        "(explicitly monitored instead by top1_qty_consistency and sustained_top1_qty_div_gt_1s)."
+                    ),
+                    (
+                        "Depth levels 2..50 stale or ghost resting quotes cannot be detected by top-1 BBO "
+                        "comparisons (monitored instead by core_book_integrity.snapshot_comparisons and subscribed_depth bounds)."
+                    ),
+                ],
+            },
+            "symbols": out,
+        }
 
     def to_checkpoint(self) -> dict[str, Any]:
         return {"syms": {s: cs.to_dict() for s, cs in self.syms.items()}}

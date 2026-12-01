@@ -430,6 +430,7 @@ class TestUnifiedIncrementalAudit(unittest.TestCase):
                 out_dir=tdp / "d2", enabled_checks=DEFAULT_INCREMENTAL_CHECKS,
                 contract_specs={"BTC": {"price_tick": 0.1}},
                 seed_checkpoint_path=tdp / "full" / full_rep["artifacts"]["day_end_checkpoint"],
+                allow_partial_seed_for_test=True,
             )
             st_btc = d2_rep["checks"]["switch_boundary"]["cross_day_stitching"]["BTC"]
             self.assertTrue(st_btc["seeded_from_prior_day"])
@@ -851,6 +852,7 @@ class TestUnifiedIncrementalAudit(unittest.TestCase):
                 out_dir=tdp / "d2", enabled_checks=DEFAULT_INCREMENTAL_CHECKS,
                 chrony_info={"uncertified_intervals": [(day2_s + 1000 * old_ra.MS, day2_s + 3000 * old_ra.MS)]},
                 seed_checkpoint_path=tdp / "d1" / rep1["artifacts"]["day_end_checkpoint"],
+                allow_partial_seed_for_test=True,
             )
             sb = rep2["checks"]["switch_boundary"]
             self.assertTrue(sb["cross_day_stitching"]["__exchange_rx_seq__"]["cross_day_rx_seq_continuous"])
@@ -1264,6 +1266,522 @@ class TestUnifiedIncrementalAudit(unittest.TestCase):
             pt = rep["checks"]["switch_boundary"]["switch_windows_summary"]["planned_trade"]
             self.assertEqual(pt["windows_with_trade_id_skip"], 0)
             self.assertEqual(pt["total_trade_id_skipped_slots"], 0)
+
+    def test_review1_lossless_trade_gap_streaming_and_anomaly_truncation_disclosure(self) -> None:
+        """Review Item 1: Zero silent truncation of trade gaps + per-partition streaming + explicit anomaly truncation disclosure."""
+        day_s, _ = old_ra.day_bounds_ns("2026-11-28")
+        ms = old_ra.MS
+        base_ms = day_s // ms
+
+        # Partition 1: 4 big jumps (>=10 slots -> also trigger trade_id_gap anomaly) + 6 small 2-slot jumps = 10 gaps
+        # Partition 2: 4 big jumps + 6 small 2-slot jumps = 10 gaps -> total 20 trade gaps, 8 anomaly records
+        def _mk_part_rows(start_id: int, start_seq: int, offset_s: int) -> list[tuple]:
+            rows = []
+            tid = start_id
+            seq = start_seq
+            t_ms = base_ms + offset_s * 1000
+            rows.append((day_s + offset_s * old_ra.NS, seq, "A", 1, seq, "DATA", {
+                "channel": "futures.trades", "event": "update", "time_ms": t_ms,
+                "result": [{"contract": "ETH_USDT", "id": tid, "create_time_ms": t_ms - 5, "price": "3000.0", "size": 1}],
+            }))
+            for i in range(10):
+                seq += 1
+                jump = 12 if i < 4 else 3  # 11 missing slots (big) vs 2 missing slots (small)
+                tid += jump
+                t_ms += 100
+                rows.append((day_s + offset_s * old_ra.NS + (i + 1) * 100 * ms, seq, "A", 1, seq, "DATA", {
+                    "channel": "futures.trades", "event": "update", "time_ms": t_ms,
+                    "result": [{"contract": "ETH_USDT", "id": tid, "create_time_ms": t_ms - 5, "price": "3000.0", "size": 1}],
+                }))
+            return rows
+
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            p1 = tdp / "g_w0.tsv.zst"
+            p2 = tdp / "g_w1.tsv.zst"
+            mf1 = write_zst_partition(p1, _mk_part_rows(1000, 1, 10), planned_start_ns=day_s, planned_end_ns=day_s + 900 * old_ra.NS)
+            mf2 = write_zst_partition(p2, _mk_part_rows(2000, 100, 910), planned_start_ns=day_s + 900 * old_ra.NS, planned_end_ns=day_s + 1800 * old_ra.NS)
+            rep = run_exchange_day_audit(
+                exchange=old_ra.GATE, date_utc="2026-11-28",
+                source=LocalPartitionSource([("2026-11-28T00:00Z", p1, mf1), ("2026-11-28T00:15Z", p2, mf2)]),
+                out_dir=tdp / "out", enabled_checks=["trade_integrity"],
+                max_anomalies_per_category=3,
+            )
+            asum = rep["anomaly_summary"]
+            # Ordinary anomaly cap=3 -> 9 big jumps (4 in p1 + 1 cross-part jump + 4 in p2) counted, 3 stored, 6 omitted!
+            self.assertTrue(asum["any_category_truncated"])
+            trunc = asum["truncated_categories"]["trade_integrity.trade_id_gap"]
+            self.assertEqual(trunc["counted"], 9)
+            self.assertEqual(trunc["stored"], 3)
+            self.assertEqual(trunc["omitted"], 6)
+            self.assertEqual(asum["total_omitted_records"], 6)
+            # Trade gaps MUST NEVER be truncated: 10 + 1 cross-partition + 10 = 21 total gaps all preserved!
+            self.assertFalse(asum["trade_gaps_truncated"])
+            self.assertEqual(asum["trade_gaps_total_events"], 21)
+            self.assertEqual(asum["trade_gaps_stored"], 21)
+            self.assertEqual(asum["trade_gap_stream_partitions_flushed"], 2)
+            self.assertEqual(asum["trade_gap_stream_events_total"], 21)
+
+            gap_lines = (tdp / "out" / rep["artifacts"]["trade_gaps"]).read_text(encoding="utf-8").splitlines()
+            ev_lines = (tdp / "out" / rep["artifacts"]["trade_gap_events"]).read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(gap_lines), 21)
+            self.assertEqual(len(ev_lines), 21)
+
+    def test_review2_late_trade_reconciliation_and_out_of_order_boundary_metadata(self) -> None:
+        """Review Item 2: Distinguish transient vs late-reconciled vs final-missing gaps & prevent OOO boundary corruption."""
+        day_s, _ = old_ra.day_bounds_ns("2026-11-28")
+        ms = old_ra.MS
+        base_ms = day_s // ms
+
+        trades_seq = [
+            (100, "3000.0", 1),   # initial max_id=100
+            (105, "3005.0", 5),   # transient jump 100->105 (4 slots: 101..104)
+            (101, "3001.0", 11),  # late arrival shrinks [101..104] -> [102..104], left becomes 101
+            (102, "3002.0", 12),  # late arrival shrinks [102..104] -> [103..104], left becomes 102 (px=3002, qty=12)
+            (108, "3008.0", 8),   # transient jump 105->108 (2 slots: 106..107)
+            (106, "3006.0", 16),  # late arrival shrinks [106..107] -> [107..107]
+            (107, "3007.0", 17),  # late arrival FULLY reconciles [106..107]!
+            (95, "2995.0", 95),   # out-of-order old trade (<108, outside gaps): MUST NOT overwrite max_id_price (3008.0)!
+            (120, "3020.0", 20),  # transient jump 108->120 (11 slots: 109..119); left MUST be id=108, px=3008.0, qty=8.0!
+        ]
+        rows = []
+        for idx, (tid, px, sz) in enumerate(trades_seq, start=1):
+            t_ms = base_ms + idx * 100
+            rows.append((day_s + idx * 100 * ms, idx, "A", 1, idx, "DATA", {
+                "channel": "futures.trades", "event": "update", "time_ms": t_ms,
+                "result": [{"contract": "ETH_USDT", "id": tid, "create_time_ms": t_ms - 5, "price": px, "size": sz}],
+            }))
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            p = tdp / "g_reconcile.tsv.zst"
+            mf = write_zst_partition(p, rows, planned_start_ns=day_s, planned_end_ns=day_s + 900 * old_ra.NS)
+            rep = run_exchange_day_audit(
+                exchange=old_ra.GATE, date_utc="2026-11-28",
+                source=LocalPartitionSource([("2026-11-28T00:00Z", p, mf)]),
+                out_dir=tdp / "out", enabled_checks=["trade_integrity"],
+            )
+            ic = rep["checks"]["trade_integrity"]["symbols"]["ETH"]["id_continuity"]
+            self.assertEqual(ic["transient_id_gap_events"], 3)
+            self.assertEqual(ic["transient_id_missing_slots"], 17)
+            self.assertEqual(ic["late_reconciled_slots"], 4)
+            self.assertEqual(ic["late_fully_reconciled_events"], 1)
+            self.assertEqual(ic["final_missing_gap_events"], 2)
+            self.assertEqual(ic["final_missing_slots"], 13)
+
+            gaps = [
+                json.loads(ln)
+                for ln in (tdp / "out" / rep["artifacts"]["trade_gaps"]).read_text(encoding="utf-8").splitlines()
+            ]
+            self.assertEqual(len(gaps), 2)
+            # First remaining gap: 102 -> 105 (2 slots: 103, 104) with updated left boundary from late trade 102!
+            self.assertEqual((gaps[0]["left_id"], gaps[0]["right_id"], gaps[0]["missing_slots"]), (102, 105, 2))
+            self.assertEqual((gaps[0]["left_price"], gaps[0]["left_qty"]), (3002.0, 12.0))
+            self.assertEqual(gaps[0]["gap_status"], "final_missing")
+            # Second remaining gap: 108 -> 120 (11 slots) with UNCORRUPTED left boundary from trade 108 (NOT trade 95!)
+            self.assertEqual((gaps[1]["left_id"], gaps[1]["right_id"], gaps[1]["missing_slots"]), (108, 120, 11))
+            self.assertEqual((gaps[1]["left_price"], gaps[1]["left_qty"]), (3008.0, 8.0))
+            self.assertEqual((gaps[1]["right_price"], gaps[1]["right_qty"]), (3020.0, 20.0))
+
+            evs = [
+                json.loads(ln)
+                for ln in (tdp / "out" / rep["artifacts"]["trade_gap_events"]).read_text(encoding="utf-8").splitlines()
+            ]
+            self.assertEqual(sum(1 for e in evs if e["event_type"] == "transient_opened"), 3)
+            self.assertEqual(sum(1 for e in evs if e["event_type"] == "late_reconciled"), 4)
+
+    def test_review3_full_50_level_depth_bounds_and_ordered_snapshot_comparisons(self) -> None:
+        """Review Item 3: Full 50-level depth bounds + all-snapshot full-depth comparisons respecting event order."""
+        day_s, _ = old_ra.day_bounds_ns("2026-11-28")
+        ms = old_ra.MS
+        base_ms = day_s // ms
+
+        bids_50 = [[f"{90000.0 - i * 0.5:.1f}", "10.0"] for i in range(50)]
+        asks_50 = [[f"{90001.0 + i * 0.5:.1f}", "10.0"] for i in range(50)]
+        rows = [
+            # 1) Initial 50-level snapshot at seq=100
+            (day_s + 100 * ms, 100, "A", 1, 1, "DATA", {
+                "topic": "orderbook.50.BTCUSDT", "type": "snapshot", "ts": base_ms + 98, "cts": base_ms + 95,
+                "data": {"s": "BTCUSDT", "u": 100, "b": bids_50, "a": asks_50},
+            }),
+            # 2) Delta at seq=101 adds a 51st bid level (stale level beyond 50!) -> exceeds subscribed_depth=50
+            (day_s + 200 * ms, 200, "A", 1, 2, "DATA", {
+                "topic": "orderbook.50.BTCUSDT", "type": "delta", "ts": base_ms + 198, "cts": base_ms + 195,
+                "data": {"s": "BTCUSDT", "u": 101, "b": [["89900.0", "5.0"]], "a": []},
+            }),
+            # 3) Delta at seq=102 removes 51st level and modifies level-25 bid qty to 99.0
+            (day_s + 300 * ms, 300, "A", 1, 3, "DATA", {
+                "topic": "orderbook.50.BTCUSDT", "type": "delta", "ts": base_ms + 298, "cts": base_ms + 295,
+                "data": {"s": "BTCUSDT", "u": 102, "b": [["89900.0", "0"], [bids_50[24][0], "99.0"]], "a": []},
+            }),
+            # 4) Snapshot at EXACT same seq=102 where top-10 matches 100% but level-25 differs (10.0 vs 99.0)!
+            (day_s + 310 * ms, 310, "A", 1, 4, "DATA", {
+                "topic": "orderbook.50.BTCUSDT", "type": "snapshot", "ts": base_ms + 300, "cts": base_ms + 295,
+                "data": {"s": "BTCUSDT", "u": 102, "b": bids_50, "a": asks_50},
+            }),
+            # 5) Stale snapshot arriving out of order with OLDER seq=101 -> MUST be snapshot_older_than_book (no false mismatch!)
+            (day_s + 320 * ms, 320, "A", 1, 5, "DATA", {
+                "topic": "orderbook.50.BTCUSDT", "type": "snapshot", "ts": base_ms + 310, "cts": base_ms + 195,
+                "data": {"s": "BTCUSDT", "u": 101, "b": [["89999.0", "1.0"]], "a": [["90002.0", "1.0"]]},
+            }),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            p = tdp / "bybit_depth50.tsv.zst"
+            mf = write_zst_partition(p, rows, planned_start_ns=day_s, planned_end_ns=day_s + 900 * old_ra.NS)
+            rep = run_exchange_day_audit(
+                exchange=old_ra.BYBIT, date_utc="2026-11-28",
+                source=LocalPartitionSource([("2026-11-28T00:00Z", p, mf)]),
+                out_dir=tdp / "out", enabled_checks=["cross_channel"],
+                contract_specs={"BTC": {"price_tick": 0.5}},
+            )
+            cbi = rep["core_book_integrity"]["BTC"]
+            self.assertEqual(cbi["subscribed_depth"], 50)
+            self.assertEqual(cbi["l2_max_bid_levels"], 51)
+            self.assertEqual(cbi["l2_exceeds_subscribed_depth"], 1)
+            self.assertGreaterEqual(rep["anomaly_summary"]["by_category"].get("core_stream.l2_exceeds_subscribed_depth", 0), 1)
+
+            sc = cbi["snapshot_comparisons"]
+            self.assertEqual(sc["total_snapshots_checked"], 2)
+            self.assertEqual(sc["by_comparability_status"].get("exact_same_seq"), 1)
+            self.assertEqual(sc["by_comparability_status"].get("snapshot_older_than_book"), 1)
+            self.assertEqual(sc["exact_same_seq_mismatch"], 1)
+            self.assertEqual(rep["anomaly_summary"]["by_category"].get("core_stream.l2_exact_seq_snapshot_mismatch", 0), 1)
+            exact_sample = [s for s in sc["samples"] if s["comparability_status"] == "exact_same_seq"][0]
+            self.assertTrue(exact_sample["exact_top10_match"])
+            self.assertFalse(exact_sample["exact_full_depth_match"])
+            self.assertEqual(exact_sample["compared_depth_k"], 50)
+            self.assertEqual(exact_sample["matched_bid_levels_of_k"], 49)
+
+    def test_review4_cross_channel_top1_qty_dual_time_bases_coverage_and_boundaries(self) -> None:
+        """Review Item 4: BBO vs L2 top-1 qty consistency, dual recv_time/event_time bases, coverage & boundary disclosure."""
+        day_s, _ = old_ra.day_bounds_ns("2026-11-28")
+        ms = old_ra.MS
+        base_ms = day_s // ms
+        rows = [
+            # 1) Two L2 frames before BBO arrives -> skipped_bbo_invalid == 2
+            (day_s + 100 * ms, 100, "A", 1, 1, "DATA", {
+                "topic": "orderbook.50.BTCUSDT", "type": "snapshot", "ts": base_ms + 98, "cts": base_ms + 95,
+                "data": {"s": "BTCUSDT", "u": 1, "b": [["90000.0", "5.0"]], "a": [["90000.5", "4.0"]]},
+            }),
+            (day_s + 200 * ms, 200, "A", 1, 2, "DATA", {
+                "topic": "orderbook.50.BTCUSDT", "type": "delta", "ts": base_ms + 198, "cts": base_ms + 195,
+                "data": {"s": "BTCUSDT", "u": 2, "b": [["90000.0", "5.0"]], "a": []},
+            }),
+            # 2) Matching BBO & L2 at same event time (cts=base+1000) with matching price AND qty
+            (day_s + 1005 * ms, 1005, "A", 1, 3, "DATA", {
+                "topic": "orderbook.1.BTCUSDT", "type": "snapshot", "ts": base_ms + 1002, "cts": base_ms + 1000,
+                "data": {"s": "BTCUSDT", "u": 1, "b": [["90000.0", "5.0"]], "a": [["90000.5", "4.0"]]},
+            }),
+            (day_s + 1010 * ms, 1010, "A", 1, 4, "DATA", {
+                "topic": "orderbook.50.BTCUSDT", "type": "delta", "ts": base_ms + 1004, "cts": base_ms + 1002,
+                "data": {"s": "BTCUSDT", "u": 3, "b": [["90000.0", "5.0"]], "a": []},
+            }),
+            # 3) Same top-1 price, but BBO bid qty jumps to 20.0 while L2 stays stale at 5.0 for 1.5s (>10% for >=1s!)
+            (day_s + 2000 * ms, 2000, "A", 1, 5, "DATA", {
+                "topic": "orderbook.1.BTCUSDT", "type": "delta", "ts": base_ms + 1998, "cts": base_ms + 1995,
+                "data": {"s": "BTCUSDT", "u": 2, "b": [["90000.0", "20.0"]], "a": []},
+            }),
+            (day_s + 2500 * ms, 2500, "A", 1, 6, "DATA", {
+                "topic": "orderbook.50.BTCUSDT", "type": "delta", "ts": base_ms + 2498, "cts": base_ms + 2495,
+                "data": {"s": "BTCUSDT", "u": 4, "b": [["89999.5", "2.0"]], "a": []},
+            }),
+            (day_s + 3600 * ms, 3600, "A", 1, 7, "DATA", {
+                "topic": "orderbook.50.BTCUSDT", "type": "delta", "ts": base_ms + 3598, "cts": base_ms + 3595,
+                "data": {"s": "BTCUSDT", "u": 5, "b": [["90000.0", "20.0"]], "a": []},
+            }),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            p = tdp / "bybit_cc4.tsv.zst"
+            mf = write_zst_partition(p, rows, planned_start_ns=day_s, planned_end_ns=day_s + 900 * old_ra.NS)
+            rep = run_exchange_day_audit(
+                exchange=old_ra.BYBIT, date_utc="2026-11-28",
+                source=LocalPartitionSource([("2026-11-28T00:00Z", p, mf)]),
+                out_dir=tdp / "out", enabled_checks=["cross_channel"],
+                contract_specs={"BTC": {"price_tick": 0.5}},
+            )
+            cc = rep["checks"]["cross_channel"]
+            self.assertIn("known_blind_spots", cc["detection_boundaries"])
+            self.assertGreaterEqual(len(cc["detection_boundaries"]["known_blind_spots"]), 3)
+
+            btc = cc["symbols"]["BTC"]
+            cov = btc["valid_comparison_coverage"]
+            self.assertEqual(cov["l2_total_frames_seen"], 5)
+            self.assertEqual(cov["l2_frames_skipped_bbo_invalid"], 2)
+            self.assertEqual(cov["l2_frames_compared"], 3)
+            self.assertAlmostEqual(cov["l2_comparison_frame_coverage_ratio"], 0.6, places=4)
+            self.assertEqual(cov["compared_valid_seconds"], 3)
+
+            qty_c = btc["bbo_vs_l2"]["top1_qty_consistency"]
+            self.assertEqual(qty_c["both_qty_compared_when_px_match"], 3)
+            self.assertEqual(qty_c["sustained_top1_qty_div_gt_1s"], 1)
+            self.assertGreaterEqual(
+                rep["anomaly_summary"]["by_category"].get("cross_channel.sustained_bbo_l2_top1_qty_divergence", 0), 1
+            )
+
+            et = btc["event_time_bbo_vs_l2"]
+            self.assertEqual(et["comparison_basis"], "event_time")
+            self.assertGreaterEqual(et["compared_total"], 1)
+            self.assertEqual(et["exact_both_px_match_ratio"], 1.0)
+            self.assertEqual(et["both_qty_exact_match_ratio"], 1.0)
+
+    def test_review5_checkpoint_version_binding_and_strict_cross_day_seed_validation(self) -> None:
+        """Review Item 5: Checkpoint binds code/input/specs/digests; cross-day seed enforces adjacency, 96-window completeness, book validity, & rx_seq continuity."""
+        from audit.checkpoint import load_checkpoint, save_checkpoint
+
+        day1_s, day1_e = old_ra.day_bounds_ns("2026-11-23")
+        day2_s, _ = old_ra.day_bounds_ns("2026-11-24")
+        ms = old_ra.MS
+
+        d1_rows = [
+            (day1_e - 10 * old_ra.NS, 100, "A", 1, 10, "META", {
+                "event": "REST_SNAPSHOT_ANCHOR", "endpoint": "binance_public", "conn_id": "A", "epoch": 1,
+                "symbol": "BTCUSDT",
+                "snapshot": {"lastUpdateId": 100, "E": (day1_e // ms) - 10000, "T": (day1_e // ms) - 10000,
+                             "bids": [["90000.0", "2.0"]], "asks": [["90000.1", "2.0"]]},
+            }),
+        ]
+        d2_rows_gap = [
+            # Discontinuous rx_seq: 10 -> 25 (delta=14) MUST immediately revoke seed!
+            (day2_s + 100 * ms, 200, "A", 1, 25, "DATA", {
+                "stream": "btcusdt@depth@100ms",
+                "data": {"e": "depthUpdate", "s": "BTCUSDT", "U": 101, "u": 101, "pu": 100,
+                         "E": (day2_s // ms) + 98, "T": (day2_s // ms) + 95,
+                         "b": [["90000.0", "3.0"]], "a": []},
+            }),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            p1 = tdp / "d1.tsv.zst"
+            p2 = tdp / "d2.tsv.zst"
+            mf1 = write_zst_partition(p1, d1_rows, planned_start_ns=day1_e - 900 * old_ra.NS, planned_end_ns=day1_e)
+            mf2 = write_zst_partition(p2, d2_rows_gap, planned_start_ns=day2_s, planned_end_ns=day2_s + 900 * old_ra.NS)
+
+            # 1) Checkpoint provenance binding tests
+            part_rep = run_exchange_day_audit(
+                exchange=old_ra.BINANCE, date_utc="2026-11-23",
+                source=LocalPartitionSource([("2026-11-23T23:45Z", p1, mf1)]),
+                out_dir=tdp / "ckpt_test", enabled_checks=["cross_channel"],
+                contract_specs={"BTC": {"price_tick": 0.1}},
+                input_version={"archive": "v1"}, code_version="sha_v1",
+                stop_after_partitions=1,
+            )
+            self.assertEqual(part_rep["status"], "checkpointed_partial")
+            ckpt_p = Path(part_rep["checkpoint_path"])
+            # Mismatched code_version -> ValueError
+            with self.assertRaises(ValueError):
+                run_exchange_day_audit(
+                    exchange=old_ra.BINANCE, date_utc="2026-11-23",
+                    source=LocalPartitionSource([("2026-11-23T23:45Z", p1, mf1)]),
+                    out_dir=tdp / "ckpt_test", enabled_checks=["cross_channel"],
+                    contract_specs={"BTC": {"price_tick": 0.1}},
+                    input_version={"archive": "v1"}, code_version="sha_v2",
+                    checkpoint_path=ckpt_p, resume=True,
+                )
+            # Mismatched input_version -> ValueError
+            with self.assertRaises(ValueError):
+                run_exchange_day_audit(
+                    exchange=old_ra.BINANCE, date_utc="2026-11-23",
+                    source=LocalPartitionSource([("2026-11-23T23:45Z", p1, mf1)]),
+                    out_dir=tdp / "ckpt_test", enabled_checks=["cross_channel"],
+                    contract_specs={"BTC": {"price_tick": 0.1}},
+                    input_version={"archive": "v2"}, code_version="sha_v1",
+                    checkpoint_path=ckpt_p, resume=True,
+                )
+            # Mismatched contract_specs -> ValueError
+            with self.assertRaises(ValueError):
+                run_exchange_day_audit(
+                    exchange=old_ra.BINANCE, date_utc="2026-11-23",
+                    source=LocalPartitionSource([("2026-11-23T23:45Z", p1, mf1)]),
+                    out_dir=tdp / "ckpt_test", enabled_checks=["cross_channel"],
+                    contract_specs={"BTC": {"price_tick": 0.5}},
+                    input_version={"archive": "v1"}, code_version="sha_v1",
+                    checkpoint_path=ckpt_p, resume=True,
+                )
+
+            # 2) Strict cross-day seed rejection tests
+            d1_full = run_exchange_day_audit(
+                exchange=old_ra.BINANCE, date_utc="2026-11-23",
+                source=LocalPartitionSource([("2026-11-23T23:45Z", p1, mf1)]),
+                out_dir=tdp / "d1", enabled_checks=["switch_boundary"],
+                contract_specs={"BTC": {"price_tick": 0.1}},
+            )
+            seed_path = tdp / "d1" / d1_full["artifacts"]["day_end_checkpoint"]
+
+            # 2a) Incomplete prior day (<96 windows) rejected by default!
+            d2_rej_partial = run_exchange_day_audit(
+                exchange=old_ra.BINANCE, date_utc="2026-11-24",
+                source=LocalPartitionSource([("2026-11-24T00:00Z", p2, mf2)]),
+                out_dir=tdp / "d2_rej_partial", enabled_checks=["switch_boundary"],
+                contract_specs={"BTC": {"price_tick": 0.1}},
+                seed_checkpoint_path=seed_path,
+            )
+            self.assertFalse(d2_rej_partial["cross_day_seed_validation"]["accepted"])
+            self.assertFalse(d2_rej_partial["checks"]["switch_boundary"]["cross_day_stitching"]["BTC"]["seeded_from_prior_day"])
+            self.assertEqual(d2_rej_partial["anomaly_summary"]["by_category"].get("core_stream.cross_day_seed_rejected"), 1)
+
+            # 2b) Non-adjacent date (2026-11-23 -> 2026-11-25) rejected even when marked complete_96_windows!
+            seed_96 = load_checkpoint(seed_path)
+            seed_96["complete_96_windows"] = True
+            seed_96_path = tdp / "seed_96.json.gz"
+            save_checkpoint(seed_96_path, seed_96)
+            d3_nonadj = run_exchange_day_audit(
+                exchange=old_ra.BINANCE, date_utc="2026-11-25",
+                source=LocalPartitionSource([("2026-11-25T00:00Z", p2, mf2)]),
+                out_dir=tdp / "d3_nonadj", enabled_checks=["switch_boundary"],
+                contract_specs={"BTC": {"price_tick": 0.1}},
+                seed_checkpoint_path=seed_96_path,
+            )
+            self.assertFalse(d3_nonadj["cross_day_seed_validation"]["accepted"])
+            self.assertTrue(any("non_adjacent_date" in e for e in d3_nonadj["cross_day_seed_validation"]["errors"]))
+
+            # 2c) Valid complete adjacent seed, BUT Day D+1 rx_seq jumps 10 -> 25 -> revoked at stream start!
+            d2_revoked = run_exchange_day_audit(
+                exchange=old_ra.BINANCE, date_utc="2026-11-24",
+                source=LocalPartitionSource([("2026-11-24T00:00Z", p2, mf2)]),
+                out_dir=tdp / "d2_revoked", enabled_checks=["switch_boundary"],
+                contract_specs={"BTC": {"price_tick": 0.1}},
+                seed_checkpoint_path=seed_96_path,
+            )
+            self.assertTrue(d2_revoked["cross_day_seed_validation"]["revoked_at_stream_start"])
+            self.assertIn("BTC", d2_revoked["cross_day_seed_validation"]["revoked_symbols"])
+            self.assertFalse(d2_revoked["checks"]["switch_boundary"]["cross_day_stitching"]["__exchange_rx_seq__"]["cross_day_rx_seq_continuous"])
+            self.assertEqual(d2_revoked["anomaly_summary"]["by_category"].get("core_stream.cross_day_seed_revoked"), 1)
+            # Because seed was revoked before delta u=101, delta was NOT applied to a trusted seeded book!
+            self.assertEqual(d2_revoked["checks"]["switch_boundary"]["cross_day_stitching"]["BTC"]["deltas_applied_before_first_snapshot"], 0)
+
+    def test_review6_full_day_mode_requires_96_unique_windows(self) -> None:
+        """Review Item 6: full_day_mode=True MUST reject partial subset even if 100% of discovered partitions were scanned."""
+        day_s, _ = old_ra.day_bounds_ns("2026-11-28")
+        ms = old_ra.MS
+        base_ms = day_s // ms
+        r0 = [(day_s + 100 * ms, 100, "A", 1, 1, "DATA", {
+            "channel": "futures.book_ticker", "event": "update", "time_ms": base_ms + 98,
+            "result": {"s": "BTC_USDT", "b": "90000.0", "B": "1", "a": "90000.1", "A": "1", "t": base_ms + 95},
+        })]
+        r1 = [(day_s + 900 * old_ra.NS + 100 * ms, 200, "A", 1, 2, "DATA", {
+            "channel": "futures.book_ticker", "event": "update", "time_ms": base_ms + 900098,
+            "result": {"s": "BTC_USDT", "b": "90000.0", "B": "1", "a": "90000.1", "A": "1", "t": base_ms + 900095},
+        })]
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            p0, p1 = tdp / "w0.tsv.zst", tdp / "w1.tsv.zst"
+            mf0 = write_zst_partition(p0, r0, planned_start_ns=day_s, planned_end_ns=day_s + 900 * old_ra.NS)
+            mf1 = write_zst_partition(p1, r1, planned_start_ns=day_s + 900 * old_ra.NS, planned_end_ns=day_s + 1800 * old_ra.NS)
+            rep = run_exchange_day_audit(
+                exchange=old_ra.GATE, date_utc="2026-11-28",
+                source=LocalPartitionSource([("2026-11-28T00:00Z", p0, mf0), ("2026-11-28T00:15Z", p1, mf1)]),
+                out_dir=tdp / "out", enabled_checks=["cross_channel"],
+                full_day_mode=True,
+            )
+            ai = rep["archive_integrity"]
+            self.assertTrue(ai["complete_source_windows"])      # 2/2 discovered scanned
+            self.assertFalse(ai["complete_96_windows"])         # MUST NOT claim complete UTC day!
+            self.assertFalse(ai["covers_full_utc_day_bounds"])
+            self.assertEqual(len(ai["missing_full_day_windows"]), 94)
+            self.assertEqual(rep["status"], "incomplete_day")
+            self.assertEqual(rep["anomaly_summary"]["by_category"].get("core_stream.incomplete_full_day"), 1)
+
+    def test_review7_binance_aggtrade_fl_integrity(self) -> None:
+        """Review Item 7: Binance aggTrade raw first/last trade ID (f..l) continuity, overlap, and range validity."""
+        day_s, _ = old_ra.day_bounds_ns("2026-11-28")
+        ms = old_ra.MS
+        base_ms = day_s // ms
+        agg_events = [
+            (1, 100, 102),  # 3 raw trades
+            (2, 103, 105),  # contiguous (+3 raw)
+            (3, 110, 112),  # raw gap 106..109 (4 missing raw IDs) (+3 raw)
+            (4, 111, 115),  # overlaps 111..112 (+5 raw)
+            (5, 120, 118),  # invalid f > l!
+        ]
+        rows = []
+        for idx, (aid, fid, lid) in enumerate(agg_events, start=1):
+            t_ms = base_ms + idx * 100
+            rows.append((day_s + idx * 100 * ms, idx, "A", 1, idx, "DATA", {
+                "stream": "btcusdt@aggTrade",
+                "data": {"e": "aggTrade", "s": "BTCUSDT", "a": aid, "f": fid, "l": lid,
+                         "p": "90000.0", "q": "0.1", "m": False, "E": t_ms - 2, "T": t_ms - 5},
+            }))
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            p = tdp / "bin_fl.tsv.zst"
+            mf = write_zst_partition(p, rows, planned_start_ns=day_s, planned_end_ns=day_s + 900 * old_ra.NS)
+            rep = run_exchange_day_audit(
+                exchange=old_ra.BINANCE, date_utc="2026-11-28",
+                source=LocalPartitionSource([("2026-11-28T00:00Z", p, mf)]),
+                out_dir=tdp / "out", enabled_checks=["trade_integrity"],
+            )
+            fl = rep["checks"]["trade_integrity"]["symbols"]["BTC"]["id_continuity"]["binance_agg_fl_integrity"]
+            self.assertEqual(fl["agg_fl_checked_count"], 4)
+            self.assertEqual(fl["agg_raw_trades_total"], 14)
+            self.assertEqual(fl["agg_fl_invalid_ranges"], 1)
+            self.assertEqual(fl["agg_fl_overlaps"], 1)
+            self.assertEqual(fl["agg_fl_gap_events"], 1)
+            self.assertEqual(fl["agg_fl_missing_raw_ids"], 4)
+            cats = rep["anomaly_summary"]["by_category"]
+            self.assertEqual(cats.get("trade_integrity.agg_fl_raw_id_gap"), 1)
+            self.assertEqual(cats.get("trade_integrity.agg_fl_overlap"), 1)
+            self.assertEqual(cats.get("trade_integrity.agg_fl_invalid_range"), 1)
+            gaps = [
+                json.loads(ln)
+                for ln in (tdp / "out" / rep["artifacts"]["trade_gaps"]).read_text(encoding="utf-8").splitlines()
+            ]
+            self.assertEqual(len(gaps), 1)
+            self.assertEqual(gaps[0]["id_kind"], "agg_raw_fl_id")
+            self.assertEqual((gaps[0]["left_id"], gaps[0]["right_id"], gaps[0]["missing_slots"]), (105, 110, 4))
+
+    def test_review8_bybit_bitget_completeness_protocol_forbids_sampling_full_day_claim(self) -> None:
+        """Review Item 8: Non-sequential venues (Bybit/Bitget) explicitly forbid claiming full-day completeness from sampling alone."""
+        day_s, _ = old_ra.day_bounds_ns("2026-11-28")
+        ms = old_ra.MS
+        base_ms = day_s // ms
+        bybit_rows = [
+            (day_s + 100 * ms, 100, "B", 1, 1, "META", {"event": "SWITCH", "endpoint": "bybit_public", "from": "A", "to": "B", "reason": "planned_rotation"}),
+            (day_s + 150 * ms, 150, "B", 1, 2, "DATA", {
+                "topic": "publicTrade.BTCUSDT", "ts": base_ms + 148,
+                "data": [{"T": base_ms + 145, "s": "BTCUSDT", "S": "Buy", "v": "0.1", "p": "90000.0", "i": "uuid-abc-1", "BT": False, "RPI": False}],
+            }),
+        ]
+        bitget_rows = [
+            (day_s + 100 * ms, 100, "B", 1, 1, "META", {"event": "SWITCH", "endpoint": "bitget_public", "from": "A", "to": "B", "reason": "planned_rotation"}),
+            (day_s + 150 * ms, 150, "B", 1, 2, "DATA", {
+                "arg": {"instType": "USDT-FUTURES", "channel": "publicTrade", "instId": "BTCUSDT"},
+                "action": "update", "ts": base_ms + 148,
+                "data": [{"T": str(base_ms + 145), "p": "90000.0", "v": "0.1", "S": "buy", "i": "1509318950153601024", "isRPI": "no"}],
+            }),
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            tdp = Path(td)
+            for ex, rows in ((old_ra.BYBIT, bybit_rows), (old_ra.BITGET, bitget_rows)):
+                p = tdp / f"{ex}.tsv.zst"
+                mf = write_zst_partition(p, rows, planned_start_ns=day_s, planned_end_ns=day_s + 900 * old_ra.NS)
+                rep = run_exchange_day_audit(
+                    exchange=ex, date_utc="2026-11-28",
+                    source=LocalPartitionSource([("2026-11-28T00:00Z", p, mf)]),
+                    out_dir=tdp / ex, enabled_checks=["trade_integrity"],
+                )
+                proto = rep["checks"]["trade_integrity"]["venue_completeness_verification_protocol"]
+                self.assertEqual(proto["exchange"], ex)
+                self.assertFalse(proto["exact_integer_id_venue"])
+                self.assertFalse(proto["sampling_proves_full_day_completeness"])
+                self.assertTrue(len(proto["required_coverage_disclosure_fields"]) >= 4)
+
+    def test_review9_reconciled_summary_discloses_gate_official_719_missing_trades_separately(self) -> None:
+        """Review Item 9: Legacy confirmed_missing_data=0 MUST be disclosed separately from Gate official 719 missing trades."""
+        from audit.aggregator import verify_markdown_csv_consistency
+
+        rec_dir = Path(__file__).resolve().parents[2] / "audit" / "reports" / "reconciled_v2"
+        src = json.loads((rec_dir / "audit_v2_reconciled_summary_source.json").read_text(encoding="utf-8"))
+        md = (rec_dir / "audit_v2_reconciled_summary.md").read_text(encoding="utf-8")
+
+        self.assertEqual(src["anomaly_class_counts"].get("confirmed_missing_data", 0), 0)
+        ext = src["external_trade_loss_disclosure"]
+        self.assertFalse(ext["legacy_confirmed_missing_data_implies_zero_exchange_trade_loss"])
+        self.assertEqual(ext["gate_official_crosscheck"]["official_missing_trades_confirmed"], 719)
+        self.assertEqual(ext["gate_official_crosscheck"]["gap_windows_both_boundaries"], 10)
+        self.assertIn("`719` 笔官方真实成交", md)
+        self.assertIn("confirmed_missing_data=0", md)
+        self.assertEqual(verify_markdown_csv_consistency(rec_dir), [])
 
 
 if __name__ == "__main__":

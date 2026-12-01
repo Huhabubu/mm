@@ -306,8 +306,11 @@ class SharedSymbolState:
         # Fine-grained recent BBO window (wall_ns, bid, ask) for cadence-compensated BBO vs L2 checks
         self.bbo_recent_window: deque[tuple[int, float, float]] = deque()
         self._bbo_recent_window_ns = 500 * MS if exchange == BINANCE else 250 * MS
+        # Fine-grained event-time BBO window (exch_ms, bid_px, bid_qty, ask_px, ask_qty) for event-time BBO vs L2
+        self.bbo_exch_window: deque[tuple[int, float, float, float, float]] = deque()
 
         # L2 orderbook shared state (reuses verified FastDepthBook verbatim)
+        self.subscribed_depth: int | None = None if exchange == BINANCE else 50
         self.book = FastDepthBook(multiplier=self.multiplier)
         self.depth_conn: tuple[str, str, int] | None = None
         self.depth_seq: int | None = None
@@ -323,16 +326,34 @@ class SharedSymbolState:
         self.depth_gap_open = False
         self.depth_unverified_open = False
 
-        # Always-on lightweight book/BBO legality counters (available even when base_parity is off)
+        # Always-on lightweight book/BBO legality & full subscribed-depth boundary counters
         self.core_bbo_crossed = 0
         self.core_bbo_invalid = 0
         self.core_l2_crossed = 0
         self.core_l2_chain_breaks = 0
         self.core_l2_missing_anchor = 0
         self.core_l2_depth_collapse = 0
+        self.l2_max_bid_levels = 0
+        self.l2_max_ask_levels = 0
+        self.l2_min_bid_levels: int | None = None
+        self.l2_min_ask_levels: int | None = None
+        self.l2_exceeds_subscribed_depth = 0
+        self.l2_depth_below_10 = 0
+        self.l2_depth_below_50 = 0
+        self.l2_nonpositive_qty_in_book = 0
+
+        # All-snapshot comparable book diff tracking (Review Item 3: not only cross-day first snapshot!)
+        self.snapshot_comp_total = 0
+        self.snapshot_comp_by_status: Counter[str] = Counter()
+        self.snapshot_comp_exact_seq_full_match = 0
+        self.snapshot_comp_exact_seq_mismatch = 0
+        self.snapshot_comp_near_time_top1_match = 0
+        self.snapshot_comp_samples: list[dict[str, Any]] = []
 
         # Cross-day seed metadata (optional, populated when seeded from day D-1 checkpoint)
         self.seeded_from_prior_day = False
+        self.seed_trusted = False
+        self.seed_rejected_reason: str | None = None
         self.seed_prior_date: str | None = None
         self.seed_conn: tuple[str, str, int] | None = None
         self.seed_seq: int | None = None
@@ -353,6 +374,8 @@ class SharedSymbolState:
         self.trade_unverified_open = False
         # Zero-allocation 4-state flag snapshot for current trade: (is_internal_state, bt_state, rpi_state)
         self.last_trade_flag_states: tuple[str, str, str] = ("absent", "absent", "absent")
+        # Zero-allocation Binance aggTrade (f, l) raw trade ID bounds for current trade
+        self.last_agg_fl: tuple[int | None, int | None] = (None, None)
 
     def _conn_idx(self, conn_key: tuple[str, str, int], wall_ns: int) -> int:
         idx = self.trade_conn_ids.get(conn_key)
@@ -362,7 +385,15 @@ class SharedSymbolState:
             self.trade_conn_first_ns[idx] = wall_ns
         return idx
 
-    def record_bbo_ring(self, exch_ns: int | None, wall_ns: int, bid: float, ask: float) -> None:
+    def record_bbo_ring(
+        self,
+        exch_ns: int | None,
+        wall_ns: int,
+        bid: float,
+        ask: float,
+        bid_qty: float = 0.0,
+        ask_qty: float = 0.0,
+    ) -> None:
         # Maintain recent fine-grained BBO bracket window (bounded to <= 64 entries)
         rw = self.bbo_recent_window
         cutoff_w = wall_ns - self._bbo_recent_window_ns
@@ -377,6 +408,19 @@ class SharedSymbolState:
 
         if not self.bbo_ring_enabled:
             return
+        if exch_ns is not None and exch_ns > 0:
+            ex_ms = exch_ns // MS
+            ew = self.bbo_exch_window
+            cutoff_e = ex_ms - 2_000
+            while len(ew) > 1 and ew[0][0] < cutoff_e:
+                ew.popleft()
+            if ew and ew[-1][0] == ex_ms:
+                ew[-1] = (ex_ms, bid, bid_qty, ask, ask_qty)
+            else:
+                ew.append((ex_ms, bid, bid_qty, ask, ask_qty))
+                if len(ew) > 256:
+                    ew.popleft()
+
         ref_ms = (exch_ns if (exch_ns is not None and exch_ns > 0) else wall_ns) // MS
         bucket = ref_ms // 200
         ring = self.bbo_ring
@@ -388,6 +432,52 @@ class SharedSymbolState:
                 ring.popleft()
         elif ring:
             ring[-1] = (ref_ms, bid, ask)
+
+    def lookup_event_time_bbo(
+        self, target_exch_ms: int, max_delta_ms: int
+    ) -> tuple[float, float, float, float, int] | None:
+        """Return nearest `(bid, bid_qty, ask, ask_qty, delta_ms)` within `max_delta_ms` of `target_exch_ms`."""
+        ew = self.bbo_exch_window
+        if not ew:
+            return None
+        best_idx = -1
+        best_abs = max_delta_ms + 1
+        # Reverse linear scan is O(1) amortized because target_exch_ms is near the tail
+        for i in range(len(ew) - 1, -1, -1):
+            d = abs(target_exch_ms - ew[i][0])
+            if d < best_abs:
+                best_abs = d
+                best_idx = i
+            elif ew[i][0] < target_exch_ms and d > best_abs:
+                break
+        if best_idx >= 0 and best_abs <= max_delta_ms:
+            t_ms, b, bq, a, aq = ew[best_idx]
+            return (b, bq, a, aq, target_exch_ms - t_ms)
+        return None
+
+    def record_book_depth_bounds(self) -> tuple[bool, int, int]:
+        """Audit full subscribed depth boundaries on current L2 book; returns `(exceeded_cap, nb, na)`."""
+        nb = len(self.book.bids)
+        na = len(self.book.asks)
+        if nb > self.l2_max_bid_levels:
+            self.l2_max_bid_levels = nb
+        if na > self.l2_max_ask_levels:
+            self.l2_max_ask_levels = na
+        if self.l2_min_bid_levels is None or nb < self.l2_min_bid_levels:
+            self.l2_min_bid_levels = nb
+        if self.l2_min_ask_levels is None or na < self.l2_min_ask_levels:
+            self.l2_min_ask_levels = na
+        if nb < 10 or na < 10:
+            self.l2_depth_below_10 += 1
+        exceeded = False
+        cap = self.subscribed_depth
+        if cap is not None:
+            if nb < cap or na < cap:
+                self.l2_depth_below_50 += 1
+            if nb > cap or na > cap:
+                self.l2_exceeds_subscribed_depth += 1
+                exceeded = True
+        return exceeded, nb, na
 
     def recent_bbo_bounds(self, wall_ns: int) -> tuple[float, float, float, float] | None:
         """Return (min_bid, max_bid, min_ask, max_ask) over the cadence tolerance window."""
@@ -456,8 +546,15 @@ class SharedSymbolState:
         raw_asks: list | None,
         *,
         snapshot_wall_ns: int | None = None,
+        snapshot_exch_ns: int | None = None,
+        snapshot_seq: int | None = None,
+        window_id: str = "",
     ) -> dict[str, Any]:
-        """Compare current stitched book against an incoming snapshot BEFORE overwriting."""
+        """Compare current reconstructed book against an incoming snapshot BEFORE overwriting.
+
+        Respects actual snapshot-vs-delta event ordering (Review Item 3) and compares across
+        the full subscribed depth (`top_k = subscribed_depth or 50`, not only top-10).
+        """
         snap_bids: dict[float, float] = {}
         snap_asks: dict[float, float] = {}
         for lv in raw_bids or ():
@@ -480,13 +577,38 @@ class SharedSymbolState:
         new_b = sorted(snap_bids.items(), reverse=True)
         new_a = sorted(snap_asks.items())
 
+        top_k = self.subscribed_depth if self.subscribed_depth is not None else 50
+
         def _top_match(a: list[tuple[float, float]], b: list[tuple[float, float]], k: int) -> bool:
-            if len(a) < k or len(b) < k:
-                return a[:k] == b[:k]
-            for i in range(k):
-                if abs(a[i][0] - b[i][0]) > 1e-12 or abs(a[i][1] - b[i][1]) > 1e-9:
+            ak = a[:k]
+            bk = b[:k]
+            if len(ak) != len(bk):
+                return False
+            for (p1, q1), (p2, q2) in zip(ak, bk):
+                if abs(p1 - p2) > 1e-12 or abs(q1 - q2) > 1e-9:
                     return False
             return True
+
+        def _matched_count(a: list[tuple[float, float]], b: list[tuple[float, float]], k: int) -> tuple[int, float, float]:
+            n = min(len(a), len(b), k)
+            matched = 0
+            max_px_diff = 0.0
+            max_rel_qty = 0.0
+            for i in range(n):
+                p1, q1 = a[i]
+                p2, q2 = b[i]
+                pd = abs(p1 - p2)
+                if pd > max_px_diff:
+                    max_px_diff = pd
+                rq = abs(q1 - q2) / max(1e-12, abs(q2))
+                if rq > max_rel_qty:
+                    max_rel_qty = rq
+                if pd <= 1e-12 and abs(q1 - q2) <= 1e-9:
+                    matched += 1
+            return matched, max_px_diff, max_rel_qty
+
+        mb_k, max_b_px_d, max_b_rq = _matched_count(cur_b, new_b, top_k)
+        ma_k, max_a_px_d, max_a_rq = _matched_count(cur_a, new_a, top_k)
 
         cur_bb = cur_b[0][0] if cur_b else None
         cur_ba = cur_a[0][0] if cur_a else None
@@ -504,19 +626,62 @@ class SharedSymbolState:
             if (cur_ba is not None and new_ba is not None and tick)
             else None
         )
+        max_px_d_full = max(max_b_px_d, max_a_px_d)
+        max_px_diff_ticks_full = round(max_px_d_full / tick, 4) if tick else None
+
         cur_b5 = sum(px * qty * self.multiplier for px, qty in cur_b[:5])
         new_b5 = sum(px * qty * self.multiplier for px, qty in new_b[:5])
         cur_a5 = sum(px * qty * self.multiplier for px, qty in cur_a[:5])
         new_a5 = sum(px * qty * self.multiplier for px, qty in new_a[:5])
-        gap_ms = (
-            round(max(0, snapshot_wall_ns - self.stitched_last_delta_wall_ns) / MS, 3)
-            if (snapshot_wall_ns is not None and self.stitched_last_delta_wall_ns is not None)
+
+        # Event-order comparability classification
+        seq_gap = (snapshot_seq - self.depth_seq) if (snapshot_seq is not None and self.depth_seq is not None) else None
+        exch_ts_delta_ms = (
+            round((snapshot_exch_ns - self.depth_last_exch_ns) / MS, 3)
+            if (snapshot_exch_ns is not None and self.depth_last_exch_ns is not None)
             else None
         )
+        prev_wall = self.stitched_last_delta_wall_ns if self.seeded_from_prior_day and self.stitched_last_delta_wall_ns is not None else self.depth_last_valid_ns
+        wall_gap_ms = (
+            round((snapshot_wall_ns - prev_wall) / MS, 3)
+            if (snapshot_wall_ns is not None and prev_wall is not None)
+            else None
+        )
+
+        if not self.depth_anchored or not (cur_b and cur_a):
+            comp_status = "prior_book_unanchored"
+        elif (seq_gap is not None and seq_gap < 0) or (exch_ts_delta_ms is not None and exch_ts_delta_ms < -1.0):
+            comp_status = "snapshot_older_than_book"
+        elif seq_gap == 0:
+            comp_status = "exact_same_seq"
+        elif (exch_ts_delta_ms is not None and abs(exch_ts_delta_ms) <= 250.0) or (
+            wall_gap_ms is not None and 0.0 <= wall_gap_ms <= 250.0
+        ):
+            comp_status = "comparable_near_time"
+        else:
+            comp_status = "not_comparable_time_gap"
+
+        exact_top1 = _top_match(cur_b, new_b, 1) and _top_match(cur_a, new_a, 1)
+        exact_top5 = _top_match(cur_b, new_b, 5) and _top_match(cur_a, new_a, 5)
+        exact_top10 = _top_match(cur_b, new_b, 10) and _top_match(cur_a, new_a, 10)
+        exact_full = _top_match(cur_b, new_b, top_k) and _top_match(cur_a, new_a, top_k)
+
         return {
-            "exact_top1_match": _top_match(cur_b, new_b, 1) and _top_match(cur_a, new_a, 1),
-            "exact_top5_match": _top_match(cur_b, new_b, 5) and _top_match(cur_a, new_a, 5),
-            "exact_top10_match": _top_match(cur_b, new_b, 10) and _top_match(cur_a, new_a, 10),
+            "window_id": window_id,
+            "comparability_status": comp_status,
+            "compared_depth_k": top_k,
+            "prior_bid_levels": len(cur_b),
+            "prior_ask_levels": len(cur_a),
+            "snapshot_bid_levels": len(new_b),
+            "snapshot_ask_levels": len(new_a),
+            "exact_top1_match": exact_top1,
+            "exact_top5_match": exact_top5,
+            "exact_top10_match": exact_top10,
+            "exact_full_depth_match": exact_full,
+            "matched_bid_levels_of_k": mb_k,
+            "matched_ask_levels_of_k": ma_k,
+            "max_abs_px_diff_ticks_full": max_px_diff_ticks_full,
+            "max_rel_qty_diff_full": round(max(max_b_rq, max_a_rq), 6),
             "stitched_best_bid": cur_bb,
             "snapshot_best_bid": new_bb,
             "stitched_best_ask": cur_ba,
@@ -525,9 +690,41 @@ class SharedSymbolState:
             "best_ask_diff_ticks": ba_diff_ticks,
             "bid_top5_notional_rel_diff": round(abs(cur_b5 - new_b5) / max(1e-9, new_b5), 6) if new_b5 > 0 else None,
             "ask_top5_notional_rel_diff": round(abs(cur_a5 - new_a5) / max(1e-9, new_a5), 6) if new_a5 > 0 else None,
+            "snapshot_seq_gap": seq_gap,
+            "snapshot_exch_ts_delta_ms": exch_ts_delta_ms,
+            "snapshot_wall_gap_ms": wall_gap_ms,
             "stitched_deltas_applied": self.seed_deltas_applied,
             "stitched_chain_breaks": self.seed_chain_breaks,
-            "snapshot_gap_since_last_stitched_delta_ms": gap_ms,
+            "snapshot_gap_since_last_stitched_delta_ms": (
+                round(max(0, snapshot_wall_ns - self.stitched_last_delta_wall_ns) / MS, 3)
+                if (snapshot_wall_ns is not None and self.stitched_last_delta_wall_ns is not None)
+                else None
+            ),
+        }
+
+    def record_snapshot_comparison(self, diff: dict[str, Any]) -> None:
+        self.snapshot_comp_total += 1
+        st = str(diff["comparability_status"])
+        self.snapshot_comp_by_status[st] += 1
+        if st == "exact_same_seq":
+            if diff["exact_full_depth_match"]:
+                self.snapshot_comp_exact_seq_full_match += 1
+            else:
+                self.snapshot_comp_exact_seq_mismatch += 1
+        elif st == "comparable_near_time":
+            if diff["exact_top1_match"]:
+                self.snapshot_comp_near_time_top1_match += 1
+        if len(self.snapshot_comp_samples) < 20:
+            self.snapshot_comp_samples.append(diff)
+
+    def snapshot_comparison_summary(self) -> dict[str, Any]:
+        return {
+            "total_snapshots_checked": self.snapshot_comp_total,
+            "by_comparability_status": dict(sorted(self.snapshot_comp_by_status.items())),
+            "exact_same_seq_full_depth_match": self.snapshot_comp_exact_seq_full_match,
+            "exact_same_seq_mismatch": self.snapshot_comp_exact_seq_mismatch,
+            "near_time_top1_match": self.snapshot_comp_near_time_top1_match,
+            "samples": list(self.snapshot_comp_samples),
         }
 
     def classify_trade_dedup(
@@ -581,6 +778,7 @@ class SharedSymbolState:
             "bbo_ring": [[t, b, a] for t, b, a in self.bbo_ring],
             "bbo_ring_last_bucket": self._bbo_ring_last_bucket,
             "bbo_recent_window": [[t, b, a] for t, b, a in self.bbo_recent_window],
+            "bbo_exch_window": [[t, b, bq, a, aq] for t, b, bq, a, aq in self.bbo_exch_window],
             "book": depth_book_to_dict(self.book),
             "depth_conn": list(self.depth_conn) if self.depth_conn is not None else None,
             "depth_seq": self.depth_seq,
@@ -601,7 +799,23 @@ class SharedSymbolState:
             "core_l2_chain_breaks": self.core_l2_chain_breaks,
             "core_l2_missing_anchor": self.core_l2_missing_anchor,
             "core_l2_depth_collapse": self.core_l2_depth_collapse,
+            "l2_max_bid_levels": self.l2_max_bid_levels,
+            "l2_max_ask_levels": self.l2_max_ask_levels,
+            "l2_min_bid_levels": self.l2_min_bid_levels,
+            "l2_min_ask_levels": self.l2_min_ask_levels,
+            "l2_exceeds_subscribed_depth": self.l2_exceeds_subscribed_depth,
+            "l2_depth_below_10": self.l2_depth_below_10,
+            "l2_depth_below_50": self.l2_depth_below_50,
+            "l2_nonpositive_qty_in_book": self.l2_nonpositive_qty_in_book,
+            "snapshot_comp_total": self.snapshot_comp_total,
+            "snapshot_comp_by_status": dict(self.snapshot_comp_by_status),
+            "snapshot_comp_exact_seq_full_match": self.snapshot_comp_exact_seq_full_match,
+            "snapshot_comp_exact_seq_mismatch": self.snapshot_comp_exact_seq_mismatch,
+            "snapshot_comp_near_time_top1_match": self.snapshot_comp_near_time_top1_match,
+            "snapshot_comp_samples": list(self.snapshot_comp_samples),
             "seeded_from_prior_day": self.seeded_from_prior_day,
+            "seed_trusted": self.seed_trusted,
+            "seed_rejected_reason": self.seed_rejected_reason,
             "seed_prior_date": self.seed_prior_date,
             "seed_conn": list(self.seed_conn) if self.seed_conn is not None else None,
             "seed_seq": self.seed_seq,
@@ -641,6 +855,10 @@ class SharedSymbolState:
         self.bbo_recent_window = deque(
             (int(t), float(b), float(a)) for t, b, a in data.get("bbo_recent_window") or ()
         )
+        self.bbo_exch_window = deque(
+            (int(t), float(b), float(bq), float(a), float(aq))
+            for t, b, bq, a, aq in data.get("bbo_exch_window") or ()
+        )
 
         self.book = depth_book_from_dict(data["book"])
         dc = data.get("depth_conn")
@@ -664,8 +882,26 @@ class SharedSymbolState:
         self.core_l2_chain_breaks = int(data.get("core_l2_chain_breaks", 0))
         self.core_l2_missing_anchor = int(data.get("core_l2_missing_anchor", 0))
         self.core_l2_depth_collapse = int(data.get("core_l2_depth_collapse", 0))
+        self.l2_max_bid_levels = int(data.get("l2_max_bid_levels", 0))
+        self.l2_max_ask_levels = int(data.get("l2_max_ask_levels", 0))
+        self.l2_min_bid_levels = data.get("l2_min_bid_levels")
+        self.l2_min_ask_levels = data.get("l2_min_ask_levels")
+        self.l2_exceeds_subscribed_depth = int(data.get("l2_exceeds_subscribed_depth", 0))
+        self.l2_depth_below_10 = int(data.get("l2_depth_below_10", 0))
+        self.l2_depth_below_50 = int(data.get("l2_depth_below_50", 0))
+        self.l2_nonpositive_qty_in_book = int(data.get("l2_nonpositive_qty_in_book", 0))
+        self.snapshot_comp_total = int(data.get("snapshot_comp_total", 0))
+        self.snapshot_comp_by_status = Counter(
+            {str(k): int(v) for k, v in (data.get("snapshot_comp_by_status") or {}).items()}
+        )
+        self.snapshot_comp_exact_seq_full_match = int(data.get("snapshot_comp_exact_seq_full_match", 0))
+        self.snapshot_comp_exact_seq_mismatch = int(data.get("snapshot_comp_exact_seq_mismatch", 0))
+        self.snapshot_comp_near_time_top1_match = int(data.get("snapshot_comp_near_time_top1_match", 0))
+        self.snapshot_comp_samples = list(data.get("snapshot_comp_samples") or ())
 
         self.seeded_from_prior_day = bool(data.get("seeded_from_prior_day", False))
+        self.seed_trusted = bool(data.get("seed_trusted", False))
+        self.seed_rejected_reason = data.get("seed_rejected_reason")
         self.seed_prior_date = data.get("seed_prior_date")
         sc = data.get("seed_conn")
         self.seed_conn = (str(sc[0]), str(sc[1]), int(sc[2])) if sc is not None else None
@@ -690,26 +926,61 @@ class SharedSymbolState:
             int(k): (int(cidx), int(w), int(sig)) for k, cidx, w, sig in data.get("seen_trades") or ()
         }
 
-    def apply_cross_day_seed(self, prior_date: str, seed_data: dict[str, Any]) -> None:
-        """Seed book + sequence from prior UTC day end checkpoint for cross-day stitching.
+    def apply_cross_day_seed(self, prior_date: str, seed_data: dict[str, Any]) -> bool:
+        """Strictly validate and seed book + sequence from prior UTC day end checkpoint.
 
-        Preserves `depth_initial_unverified_open_ns` for reporting parity while allowing
-        `book` to track stitched deltas until the first real day-(D+1) snapshot arrives.
+        Rejects untrusted seeds (unanchored, invalid, crossed, empty side, open depth_unavail,
+        missing sequence) so corrupted prior-day state is never used as a trusted initial book.
+        Preserves `depth_initial_unverified_open_ns` for reporting parity.
         """
+        self.seed_prior_date = prior_date
         if not seed_data.get("depth_anchored") or seed_data.get("depth_seq") is None:
-            return
-        self.book = depth_book_from_dict(seed_data["book"])
+            self.seed_trusted = False
+            self.seed_rejected_reason = "prior_book_unanchored_or_missing_seq"
+            return False
+        if not seed_data.get("depth_valid", False):
+            self.seed_trusted = False
+            self.seed_rejected_reason = "prior_book_not_valid"
+            return False
+        if seed_data.get("depth_unavail_open_ns") is not None:
+            self.seed_trusted = False
+            self.seed_rejected_reason = "prior_day_ended_with_open_depth_unavail"
+            return False
+        book_dict = seed_data.get("book")
+        if not isinstance(book_dict, dict):
+            self.seed_trusted = False
+            self.seed_rejected_reason = "prior_book_payload_missing"
+            return False
+        candidate_book = depth_book_from_dict(book_dict)
+        if not candidate_book.bids or not candidate_book.asks:
+            self.seed_trusted = False
+            self.seed_rejected_reason = "prior_book_empty_side"
+            return False
+        if any(qty <= 0.0 for qty in candidate_book.bids.values()) or any(
+            qty <= 0.0 for qty in candidate_book.asks.values()
+        ):
+            self.seed_trusted = False
+            self.seed_rejected_reason = "prior_book_nonpositive_qty"
+            return False
+        if not candidate_book.refresh_top10() or candidate_book.best_bid <= 0.0 or candidate_book.best_ask <= candidate_book.best_bid:
+            self.seed_trusted = False
+            self.seed_rejected_reason = "prior_book_crossed_or_invalid_top"
+            return False
+
+        self.book = candidate_book
         dc = seed_data.get("depth_conn")
         self.depth_conn = (str(dc[0]), str(dc[1]), int(dc[2])) if dc is not None else None
         self.depth_seq = int(seed_data["depth_seq"])
         self.depth_awaiting_delta = False
         self.depth_anchored = True
-        self.depth_valid = bool(seed_data.get("depth_valid", False))
-        self.depth_last_valid_ns = self.day_start_ns if self.depth_valid else None
+        self.depth_valid = True
+        self.depth_last_valid_ns = self.day_start_ns
         self.seeded_from_prior_day = True
-        self.seed_prior_date = prior_date
+        self.seed_trusted = True
+        self.seed_rejected_reason = None
         self.seed_conn = self.depth_conn
         self.seed_seq = self.depth_seq
+        return True
 
 
 class SharedExchangeState:
@@ -777,12 +1048,13 @@ class SharedExchangeState:
         self.partition_summaries: list[dict[str, Any]] = []
         self._prev_mono: dict[tuple[str, str, int], int] = {}
 
-        # Cross-day rx_seq stitching metadata
+        # Cross-day rx_seq stitching & strict validation metadata
         self.seed_prior_date: str | None = None
         self.seed_last_rx_seq: int | None = None
         self.seed_last_boot_id: str | None = None
         self.cross_day_rx_seq_continuous: bool | None = None
         self.cross_day_rx_seq_delta: int | None = None
+        self.cross_day_seed_validation: dict[str, Any] = {}
 
         # Connection / META shared state
         self.meta_event_counts: Counter[str] = Counter()
@@ -809,18 +1081,36 @@ class SharedExchangeState:
                 return ("bbo", "l2")
         return ("bbo", "l2", "trade")
 
-    def to_day_end_stitch_checkpoint(self) -> dict[str, Any]:
-        """Compact end-of-day checkpoint sufficient for next-day cross-day book stitching."""
+    def to_day_end_stitch_checkpoint(
+        self,
+        *,
+        complete_96_windows: bool = False,
+        contract_specs_sha256: str = "",
+        code_version: str = "",
+    ) -> dict[str, Any]:
+        """End-of-day checkpoint with completeness & version provenance for strict Day D+1 validation."""
+        archive_errors = (
+            len(self.sha256_failures)
+            + len(self.decompress_failures)
+            + len(self.manifest_mismatches)
+        )
         return {
-            "schema": "tokyo_l2_day_end_stitch_v1",
+            "schema": "tokyo_l2_day_end_stitch_v2",
             "exchange": self.exchange,
             "date_utc": self.date_utc,
+            "complete_96_windows": bool(complete_96_windows),
+            "partitions_scanned": self.partitions_scanned,
+            "unique_windows_scanned": len(self.window_scan_counts),
+            "archive_error_count": archive_errors,
+            "contract_specs_sha256": contract_specs_sha256,
+            "code_version": code_version,
             "last_rx_seq": self.last_rx_seq,
             "last_boot_id": self.prev_boot_id,
             "symbols": {
                 s: {
                     "depth_anchored": st.depth_anchored,
                     "depth_valid": st.depth_valid,
+                    "depth_unavail_open_ns": st.depth_unavail_open_ns,
                     "depth_seq": st.depth_seq,
                     "depth_conn": list(st.depth_conn) if st.depth_conn is not None else None,
                     "book": depth_book_to_dict(st.book),
@@ -832,18 +1122,57 @@ class SharedExchangeState:
             },
         }
 
-    def apply_cross_day_seed(self, seed_ckpt: dict[str, Any]) -> None:
+    def revoke_cross_day_seed(self, reason: str) -> None:
+        """Immediately invalidate any trusted cross-day seeded book before Day D+1 first snapshot."""
+        revoked_syms: list[str] = []
+        for s, st in self.symbols.items():
+            if st.seeded_from_prior_day and st.seed_trusted and st.seed_first_snapshot_diff is None:
+                st.seed_trusted = False
+                st.seed_rejected_reason = reason
+                st.depth_anchored = False
+                st.depth_valid = False
+                st.depth_seq = None
+                st.depth_last_valid_ns = None
+                st.book = FastDepthBook(multiplier=st.multiplier)
+                revoked_syms.append(s)
+        self.cross_day_seed_validation["revoked_at_stream_start"] = True
+        self.cross_day_seed_validation["revocation_reason"] = reason
+        self.cross_day_seed_validation["revoked_symbols"] = revoked_syms
+
+    def apply_cross_day_seed(
+        self,
+        seed_ckpt: dict[str, Any],
+        *,
+        validation_result: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         if seed_ckpt.get("exchange") != self.exchange:
             raise ValueError(
                 f"Seed checkpoint exchange {seed_ckpt.get('exchange')!r} != {self.exchange!r}"
             )
         prior_date = str(seed_ckpt.get("date_utc") or "unknown")
         self.seed_prior_date = prior_date
+        val = dict(validation_result or {"accepted": True, "errors": []})
+        self.cross_day_seed_validation = val
+        if not val.get("accepted", False):
+            reason = "; ".join(val.get("errors") or ("seed_validation_rejected",))
+            for st in self.symbols.values():
+                st.seed_prior_date = prior_date
+                st.seed_trusted = False
+                st.seed_rejected_reason = reason
+            return val
+
         self.seed_last_rx_seq = seed_ckpt.get("last_rx_seq")
         self.seed_last_boot_id = seed_ckpt.get("last_boot_id")
+        per_sym_status: dict[str, dict[str, Any]] = {}
         for s, sdata in (seed_ckpt.get("symbols") or {}).items():
             if s in self.symbols:
-                self.symbols[s].apply_cross_day_seed(prior_date, sdata)
+                ok = self.symbols[s].apply_cross_day_seed(prior_date, sdata)
+                per_sym_status[s] = {
+                    "trusted": ok,
+                    "rejected_reason": self.symbols[s].seed_rejected_reason,
+                }
+        self.cross_day_seed_validation["per_symbol"] = per_sym_status
+        return self.cross_day_seed_validation
 
     def to_checkpoint(self, include_seen_trades: bool = True) -> dict[str, Any]:
         return {
@@ -878,6 +1207,7 @@ class SharedExchangeState:
             "seed_last_boot_id": self.seed_last_boot_id,
             "cross_day_rx_seq_continuous": self.cross_day_rx_seq_continuous,
             "cross_day_rx_seq_delta": self.cross_day_rx_seq_delta,
+            "cross_day_seed_validation": dict(self.cross_day_seed_validation),
             "meta_event_counts": dict(self.meta_event_counts),
             "open_dual_gap": {k: list(v) for k, v in self.open_dual_gap.items()},
             "meta_ring": list(self.meta_ring),
@@ -924,6 +1254,7 @@ class SharedExchangeState:
         self.seed_last_boot_id = data.get("seed_last_boot_id")
         self.cross_day_rx_seq_continuous = data.get("cross_day_rx_seq_continuous")
         self.cross_day_rx_seq_delta = data.get("cross_day_rx_seq_delta")
+        self.cross_day_seed_validation = dict(data.get("cross_day_seed_validation") or {})
         self.meta_event_counts = Counter({str(k): int(v) for k, v in (data.get("meta_event_counts") or {}).items()})
         self.open_dual_gap = {
             str(k): (int(v[0]), str(v[1]), str(v[2])) for k, v in (data.get("open_dual_gap") or {}).items()

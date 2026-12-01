@@ -405,6 +405,31 @@ def _write_csv(path: Path, rows: list[dict[str, Any]]) -> None:
         w.writerows(rows)
 
 
+EXTERNAL_TRADE_LOSS_DISCLOSURE: dict[str, Any] = {
+    "legacy_reclassification_scope": (
+        "collector_and_archive_layer_only "
+        "(LOCAL_LOSS, SHA-256/decompress/manifest failure, missing partition, trade dup_conflict)"
+    ),
+    "legacy_confirmed_missing_data_implies_zero_exchange_trade_loss": False,
+    "gate_official_crosscheck": {
+        "source_ref": "origin/audit/gate-official-trades-20261201:reports/gate_official_trade_crosscheck_v2_20261201.json",
+        "schema": "gate_official_trade_crosscheck_v2",
+        "sample_passed": 13,
+        "sample_count": 13,
+        "gap_windows_both_boundaries": 10,
+        "windows_with_official_missing_trades": 4,
+        "official_missing_trades_confirmed": 719,
+        "official_missing_breakdown_eth_usdt": [256, 74, 96, 293],
+    },
+    "disclosure_statement": (
+        "旧 28 份审计 JSON 重分类得到的 confirmed_missing_data=0 仅代表本地采集器/归档层未发生 "
+        "LOCAL_LOSS、SHA-256/解压/manifest 损坏或分区缺失，绝不代表交易所成交无真实缺失；"
+        "独立 Gate 官方 REST 成交核验已证实 10 个双边界 ID 跳号窗口中存在 719 笔真实成交缺失"
+        "（4 个 ETH_USDT 多笔缺口：256+74+96+293 笔）。两类口径必须分开披露。"
+    ),
+}
+
+
 def render_reconciled_markdown(source: dict[str, Any]) -> str:
     """Render Markdown summary strictly from the single-source-of-truth JSON dict (zero manual edits)."""
     totals = source["overall_totals"]
@@ -412,6 +437,8 @@ def render_reconciled_markdown(source: dict[str, Any]) -> str:
     hm_totals = source["hidden_metrics_totals"]
     conn_totals = source["connection_event_totals"]
     legacy = source["legacy_reconciliation"]
+    ext_disc = source.get("external_trade_loss_disclosure") or EXTERNAL_TRADE_LOSS_DISCLOSURE
+    gate_ext = ext_disc["gate_official_crosscheck"]
 
     lines = [
         "# 统一数据源审计修正汇总报告（2026-11-23 至 2026-11-29 UTC，v2 自动生成）",
@@ -425,7 +452,7 @@ def render_reconciled_markdown(source: dict[str, Any]) -> str:
         f"- 计划轮换事件修正：重分类部署版采集器（`78f7a69a`）中 `{conn_totals['legacy_misclassified_planned_standby']}` 条 `STANDBY_DISCONNECT`（`cmd_reconnect: planned_rotation` / `planned_standby_rotation`）为计划事件；修正后总计划切换 `{conn_totals['planned_switches']}`、计划备连断开 `{conn_totals['planned_standby_disconnects']}`、非计划切换 `{conn_totals['unplanned_switches']}`、非计划备连断开 `{conn_totals['unplanned_standby_disconnects']}`。",
         f"- 旧报告 vs 旧 CSV 核对：发现 `{legacy.get('md_vs_csv_diff_count', 0)}` 处数值不一致（见下表）。",
         "",
-        "## 2. 修正后五类异常分级汇总（126 个目标市场日，策略依赖频道并集）",
+        "## 2. 修正后五类异常分级汇总（126 个目标市场日，仅采集/归档层策略依赖频道并集）",
         "",
         "| 异常分级 (`audit_anomaly_class`) | 市场日数 |",
         "|---|---:|",
@@ -442,9 +469,18 @@ def render_reconciled_markdown(source: dict[str, Any]) -> str:
 
     lines.extend([
         "",
-        "## 3. Gate BTC 逐日修正对比（严格并集去重 + 五类分离）",
+        "### 2.1 重要口径隔离披露：采集/归档层 `confirmed_missing_data=0` ≠ 交易所成交无缺失",
         "",
-        "| UTC日期 | 异常分级 | 真实漏采(ms) | 双连中断(ms) | 盘口不可重建(ms) | 非计划连续未验(ms) | 日初未验(ms) | 计划轮换(ms) | 总不可用并集(ms) | 消除重叠(ms) | 全天覆盖率 |",
+        f"- **旧 28 份 JSON 重分类口径范围**：仅覆盖本地采集器与归档层（`LOCAL_LOSS`、SHA-256/解压/manifest 失败、缺失分区、冲突重复成交），不包含交易所 WS 上游成交漏推检测。",
+        f"- **独立 Gate 官方成交 REST 核验结果**（来源：`{gate_ext['source_ref']}`）："
+        f"样本核验 `{gate_ext['sample_passed']}/{gate_ext['sample_count']}` 通过；"
+        f"在 `{gate_ext['gap_windows_both_boundaries']}` 个双边界确认的 ID 跳号窗口中，已证实本地缺失 `{gate_ext['official_missing_trades_confirmed']}` 笔官方真实成交"
+        f"（分布在 `{gate_ext['windows_with_official_missing_trades']}` 个 `ETH_USDT` 窗口：`{'+'.join(str(x) for x in gate_ext['official_missing_breakdown_eth_usdt'])}` 笔）。",
+        f"- **禁止误读声明**：{ext_disc['disclosure_statement']}",
+        "",
+        "## 3. Gate BTC 逐日修正对比（严格并集去重 + 五类分离，采集/归档层）",
+        "",
+        "| UTC日期 | 异常分级 | 采集层漏采(ms) | 双连中断(ms) | 盘口不可重建(ms) | 非计划连续未验(ms) | 日初未验(ms) | 计划轮换(ms) | 总不可用并集(ms) | 消除重叠(ms) | 全天覆盖率 |",
         "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ])
     for r in source["market_day_classifications"]:
@@ -555,7 +591,7 @@ def generate_unified_reconciled_summary(
     )
 
     source: dict[str, Any] = {
-        "schema": "tokyo_l2_audit_v2_reconciled_summary_v1",
+        "schema": "tokyo_l2_audit_v2_reconciled_summary_v2",
         "overall_totals": {
             "exchange_days_audited": len(audits),
             "partitions_scanned": sum(int(d["archive_integrity"]["partitions_scanned"]) for d in audits.values()),
@@ -568,6 +604,7 @@ def generate_unified_reconciled_summary(
             ),
         },
         "anomaly_class_counts": dict(sorted(Counter(r["audit_anomaly_class"] for r in market_day_rows).items())),
+        "external_trade_loss_disclosure": EXTERNAL_TRADE_LOSS_DISCLOSURE,
         "connection_event_totals": dict(sorted(conn_totals.items())),
         "hidden_metrics_totals": dict(sorted(hm_totals.items())),
         "legacy_reconciliation": legacy_rec,
@@ -614,7 +651,16 @@ def verify_markdown_csv_consistency(out_dir: Path) -> list[str]:
             if val != csv_sum:
                 errors.append(f"hidden_metric_mismatch:{key}:md={val}:csv={csv_sum}")
 
-    # 2. Verify Gate BTC table in MD matches CSV row-for-row
+    # 2. Verify separate Gate official trade-loss disclosure is present and matches JSON source
+    ext = source.get("external_trade_loss_disclosure") or {}
+    gate_ext = ext.get("gate_official_crosscheck") or {}
+    exp_missing = gate_ext.get("official_missing_trades_confirmed")
+    if exp_missing is None or f"`{exp_missing}` 笔官方真实成交" not in md:
+        errors.append(f"external_gate_trade_loss_disclosure_missing_in_md:expected={exp_missing}")
+    if ext.get("legacy_confirmed_missing_data_implies_zero_exchange_trade_loss") is not False:
+        errors.append("external_disclosure_flag_must_be_false")
+
+    # 3. Verify Gate BTC table in MD matches CSV row-for-row
     gate_btc_csv = {
         r["date_utc"]: r
         for r in cls_csv

@@ -178,7 +178,7 @@ class UnifiedStreamReader:
                 sym_st.bbo_valid = True
                 sym_st.bbo_last_valid_ns = wall_ns
                 sym_st.bbo_last_exch_ns = exch_ts_ns
-                sym_st.record_bbo_ring(exch_ts_ns, wall_ns, bid_px, ask_px)
+                sym_st.record_bbo_ring(exch_ts_ns, wall_ns, bid_px, ask_px, bid_qty, ask_qty)
 
         for hook in self._bbo_hooks:
             hook(
@@ -239,11 +239,34 @@ class UnifiedStreamReader:
         }
 
         if is_snapshot:
-            # If seeded from prior day, compare stitched book against first real snapshot BEFORE overwriting!
-            if sym_st.seeded_from_prior_day and sym_st.seed_first_snapshot_diff is None:
-                sym_st.seed_first_snapshot_diff = sym_st.compare_book_against_snapshot(
-                    raw_bids, raw_asks, snapshot_wall_ns=wall_ns
+            # Compare reconstructed book against EVERY incoming snapshot BEFORE overwriting (Review Item 3)
+            if sym_st.book.bids and sym_st.book.asks:
+                diff = sym_st.compare_book_against_snapshot(
+                    raw_bids,
+                    raw_asks,
+                    snapshot_wall_ns=wall_ns,
+                    snapshot_exch_ns=exch_ts_ns,
+                    snapshot_seq=seq,
+                    window_id=window_id,
                 )
+                sym_st.record_snapshot_comparison(diff)
+                if diff["comparability_status"] == "exact_same_seq" and not diff["exact_full_depth_match"]:
+                    self._emit_core_anomaly(
+                        severity="error",
+                        category="l2_exact_seq_snapshot_mismatch",
+                        symbol=sym_st.symbol,
+                        channel=sym_st.l2_channel,
+                        window_id=window_id,
+                        wall_ns=wall_ns,
+                        summary=(
+                            f"L2 snapshot at exact same seq={seq} mismatched reconstructed book "
+                            f"(matched bids={diff['matched_bid_levels_of_k']}/{diff['compared_depth_k']}, "
+                            f"asks={diff['matched_ask_levels_of_k']}/{diff['compared_depth_k']})"
+                        ),
+                        evidence=diff,
+                    )
+                if sym_st.seeded_from_prior_day and sym_st.seed_first_snapshot_diff is None:
+                    sym_st.seed_first_snapshot_diff = diff
 
             sym_st.depth_conn = conn_key
             sym_st.depth_seq = seq
@@ -264,6 +287,16 @@ class UnifiedStreamReader:
                     wall_ns=wall_ns, summary=f"Crossed L2 snapshot: bid={bk.best_bid} >= ask={bk.best_ask}",
                     evidence={"best_bid": bk.best_bid, "best_ask": bk.best_ask, "seq": seq},
                 )
+            elif ok:
+                exceeded, nb, na = sym_st.record_book_depth_bounds()
+                if exceeded:
+                    self._emit_core_anomaly(
+                        severity="warning", category="l2_exceeds_subscribed_depth",
+                        symbol=sym_st.symbol, channel=sym_st.l2_channel, window_id=window_id,
+                        wall_ns=wall_ns,
+                        summary=f"L2 snapshot exceeded subscribed depth {sym_st.subscribed_depth} (bids={nb}, asks={na})",
+                        evidence={"bid_levels": nb, "ask_levels": na, "subscribed_depth": sym_st.subscribed_depth, "seq": seq},
+                    )
 
             if sym_st.depth_initial_unverified_open_ns is not None:
                 s = sym_st.depth_initial_unverified_open_ns
@@ -393,6 +426,16 @@ class UnifiedStreamReader:
                             wall_ns=wall_ns, summary=f"L2 book empty side after delta (bids={len(bk.bids)}, asks={len(bk.asks)})",
                             evidence={"bid_levels": len(bk.bids), "ask_levels": len(bk.asks), "seq": seq},
                         )
+                    else:
+                        exceeded, nb, na = sym_st.record_book_depth_bounds()
+                        if exceeded:
+                            self._emit_core_anomaly(
+                                severity="warning", category="l2_exceeds_subscribed_depth",
+                                symbol=sym_st.symbol, channel=sym_st.l2_channel, window_id=window_id,
+                                wall_ns=wall_ns,
+                                summary=f"L2 book exceeded subscribed depth {sym_st.subscribed_depth} after delta (bids={nb}, asks={na})",
+                                evidence={"bid_levels": nb, "ask_levels": na, "subscribed_depth": sym_st.subscribed_depth, "seq": seq},
+                            )
                     sym_st.depth_valid = ok and (sym_st.depth_unavail_open_ns is None)
                     sym_st.depth_last_valid_ns = wall_ns if sym_st.depth_valid else None
                     sym_st.depth_last_exch_ns = exch_ts_ns if sym_st.depth_valid else None
@@ -417,9 +460,11 @@ class UnifiedStreamReader:
         is_rpi: bool,
         window_id: str,
         flag_states: tuple[str, str, str] = ("absent", "absent", "absent"),
+        agg_fl: tuple[int | None, int | None] = (None, None),
     ) -> None:
         sym_st.trade_unverified_open = False
         sym_st.last_trade_flag_states = flag_states
+        sym_st.last_agg_fl = agg_fl
         invalid_trade = not (math.isfinite(price) and math.isfinite(qty) and price > 0.0 and qty > 0.0)
         dedup_status = "invalid"
         if not invalid_trade:
@@ -676,12 +721,19 @@ class UnifiedStreamReader:
                 outer_ns = int(outer_ms) * MS if outer_ms is not None else None
                 raw_s = str(s_raw or base)
                 tid_str = str(data["a"])
+                f_raw = data.get("f")
+                l_raw = data.get("l")
+                agg_fl = (
+                    int(f_raw) if f_raw is not None else None,
+                    int(l_raw) if l_raw is not None else None,
+                )
                 self._process_trade(
                     st.symbols[base], wall_ns, exch_ns, outer_ns, (boot_id, conn, epoch),
                     f"{raw_s}:{tid_str}", tid_str,
                     float(data["p"]), float(data["q"]),
                     is_buy=not bool(data.get("m", False)),
                     is_internal=False, is_bt=False, is_rpi=False, window_id=window_id,
+                    agg_fl=agg_fl,
                 )
             return
 
@@ -1001,13 +1053,47 @@ class UnifiedStreamReader:
                             p_first_seq = rx_seq
                             if st.first_rx_seq is None:
                                 st.first_rx_seq = rx_seq
-                                if (
-                                    st.seed_last_rx_seq is not None
-                                    and st.seed_last_boot_id == boot_id
-                                ):
-                                    delta = rx_seq - st.seed_last_rx_seq - 1
-                                    st.cross_day_rx_seq_delta = delta
-                                    st.cross_day_rx_seq_continuous = (delta == 0)
+                                if st.seed_last_rx_seq is not None:
+                                    if st.seed_last_boot_id != boot_id:
+                                        st.cross_day_rx_seq_delta = None
+                                        st.cross_day_rx_seq_continuous = False
+                                        reason = f"boot_id_changed:{st.seed_last_boot_id}->{boot_id}"
+                                        st.revoke_cross_day_seed(reason)
+                                        self._emit_core_anomaly(
+                                            severity="warning",
+                                            category="cross_day_seed_revoked",
+                                            symbol="ALL",
+                                            channel="ALL",
+                                            window_id=window_id,
+                                            wall_ns=wall_ns,
+                                            summary=f"Cross-day seed revoked at Day D+1 start: {reason}",
+                                            evidence={"reason": reason, "first_rx_seq": rx_seq},
+                                        )
+                                    else:
+                                        delta = rx_seq - st.seed_last_rx_seq - 1
+                                        st.cross_day_rx_seq_delta = delta
+                                        st.cross_day_rx_seq_continuous = (delta == 0)
+                                        if delta != 0:
+                                            reason = f"rx_seq_discontinuous:delta={delta}"
+                                            st.revoke_cross_day_seed(reason)
+                                            self._emit_core_anomaly(
+                                                severity="warning",
+                                                category="cross_day_seed_revoked",
+                                                symbol="ALL",
+                                                channel="ALL",
+                                                window_id=window_id,
+                                                wall_ns=wall_ns,
+                                                summary=(
+                                                    f"Cross-day seed revoked at Day D+1 start: "
+                                                    f"seed_last_rx_seq={st.seed_last_rx_seq} -> first_rx_seq={rx_seq} (delta={delta})"
+                                                ),
+                                                evidence={
+                                                    "reason": reason,
+                                                    "seed_last_rx_seq": st.seed_last_rx_seq,
+                                                    "first_rx_seq": rx_seq,
+                                                    "delta": delta,
+                                                },
+                                            )
                             if (
                                 st.prev_rx_seq is not None
                                 and st.prev_boot_id == boot_id
@@ -1131,6 +1217,7 @@ class UnifiedStreamReader:
         summary = {
             "window_id": window_id,
             "sha256_ok": sha_ok,
+            "actual_sha256": actual_sha,
             "bytes": byte_count,
             "data_lines": p_data,
             "data_escaped_lines": p_data_escaped,
@@ -1152,4 +1239,6 @@ class UnifiedStreamReader:
         st.partition_summaries.append(summary)
         for hook in self._part_end_hooks:
             hook(window_id, summary)
+        if self.anomalies is not None:
+            self.anomalies.flush_partition_trade_gaps(window_id)
         return summary

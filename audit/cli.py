@@ -58,6 +58,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--checkpoint-path", type=Path, default=None)
     ap.add_argument("--resume", action="store_true")
     ap.add_argument("--seed-checkpoint", type=Path, default=None)
+    ap.add_argument("--full-day", action="store_true", help="Enforce strict 96-window UTC day completeness (default when --window-filter is omitted)")
+    ap.add_argument("--partial-day", action="store_true", help="Allow partial-window runs without flagging incomplete_day")
     ap.add_argument("--git-sha", default="")
     ap.add_argument("--collector-sha", default="")
     args = ap.parse_args(argv)
@@ -69,6 +71,7 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     wfilter = set(args.window_filter) if args.window_filter else None
+    full_day_mode = True if args.full_day else (False if (args.partial_day or wfilter is not None) else True)
     multipliers: dict[str, float] | None = None
     contract_specs: dict[str, dict[str, Any]] | None = None
     chrony_info: dict[str, Any] | None = None
@@ -122,13 +125,17 @@ def main(argv: list[str] | None = None) -> int:
             resume=args.resume,
             seed_checkpoint_path=args.seed_checkpoint,
             input_version={"git_sha": args.git_sha, "collector_sha": args.collector_sha},
+            code_version=args.git_sha or None,
+            full_day_mode=full_day_mode,
         )
         print(
             "UNIFIED_AUDIT_DONE",
             json.dumps({
+                "status": report["status"],
                 "exchange": report["exchange"],
                 "date_utc": report["date_utc"],
                 "partitions": report["archive_integrity"]["partitions_scanned"],
+                "complete_96_windows": report["archive_integrity"]["complete_96_windows"],
                 "lines": report["archive_integrity"]["total_lines"],
                 "anomalies": report["anomaly_summary"]["total_anomalies_counted"],
                 "trade_gaps": report["anomaly_summary"]["trade_gaps_total_events"],
