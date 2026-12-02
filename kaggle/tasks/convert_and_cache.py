@@ -949,7 +949,6 @@ def run_grouped_batch_convert_and_cache(
     `gdrive_cache` with throttled rclone, cleans local scratch, and verifies clean-dir reuse.
     """
     ub._ensure_sys_path()
-    import hourly_incremental_qa as archive
     from tokyo_l2_bt_cache import (
         CACHE_SCHEMA_V2,
         compute_exchange_cache_key,
@@ -957,15 +956,7 @@ def run_grouped_batch_convert_and_cache(
         source_partitions_digest,
         write_exchange_cache_manifest,
     )
-    from tokyo_l2_bt_fetch import WINDOWS_PER_DAY_15M, day_start_s, fetch_meta, find_day_report
-    from tokyo_l2_bt_stream_convert import (
-        MultiSymbolBinanceBBOExtractor,
-        MultiSymbolFollowerConverter,
-        frozen_sort_key,
-        verify_cross_day_continuity_batch,
-    )
     from tokyo_l2_eligibility import assert_not_holdout_date
-    from tokyo_l2_exchange_adapters import load_live_contract_from_meta, to_native_symbol
 
     ordered_dates = sorted({str(d).strip() for d in dates if str(d).strip()})
     if not ordered_dates:
@@ -1035,6 +1026,16 @@ def run_grouped_batch_convert_and_cache(
     try:
         if not skip_kaggle_setup:
             report["setup"]["kaggle"] = ub.setup_kaggle_runtime()
+        import hourly_incremental_qa as archive
+        from tokyo_l2_bt_fetch import WINDOWS_PER_DAY_15M, day_start_s, fetch_meta, find_day_report
+        from tokyo_l2_bt_stream_convert import (
+            MultiSymbolBinanceBBOExtractor,
+            MultiSymbolFollowerConverter,
+            frozen_sort_key,
+            verify_cross_day_continuity_batch,
+        )
+        from tokyo_l2_exchange_adapters import load_live_contract_from_meta, to_native_symbol
+
         dep_versions = {
             k: report["setup"].get("kaggle", {}).get(k)
             for k in ("hftbacktest", "numpy", "zstandard", "rclone_version")
@@ -1789,18 +1790,7 @@ def run_focused_real_parity_check(
 ) -> dict[str, Any]:
     """Section 6.1 focused real-data parity check on real Tokyo L2 partitions before full batch runs."""
     ub._ensure_sys_path()
-    import numpy as np
-    import hourly_incremental_qa as archive
-    from hftbacktest.data.validation import validate_event_order
-    from tokyo_l2_bt_fetch import day_start_s, fetch_meta, find_day_report
-    from tokyo_l2_bt_stream_convert import (
-        MultiSymbolBinanceBBOExtractor,
-        MultiSymbolFollowerConverter,
-        StreamConverter,
-        frozen_sort_key,
-    )
     from tokyo_l2_eligibility import assert_not_holdout_date
-    from tokyo_l2_exchange_adapters import load_live_contract_from_meta, to_native_symbol
 
     assert_not_holdout_date(date_utc, stage5c_authorized=False)
     out_dir = Path(out_dir)
@@ -1829,6 +1819,18 @@ def run_focused_real_parity_check(
     try:
         if not skip_kaggle_setup:
             report["setup"] = _sanitize_report_secrets(ub.setup_kaggle_runtime())
+        import numpy as np
+        import hourly_incremental_qa as archive
+        from hftbacktest.data.validation import validate_event_order
+        from tokyo_l2_bt_fetch import day_start_s, fetch_meta, find_day_report
+        from tokyo_l2_bt_stream_convert import (
+            MultiSymbolBinanceBBOExtractor,
+            MultiSymbolFollowerConverter,
+            StreamConverter,
+            frozen_sort_key,
+        )
+        from tokyo_l2_exchange_adapters import load_live_contract_from_meta, to_native_symbol
+
         collector_cfg = json.loads(Path(collector_config_path).read_text(encoding="utf-8"))
         day_start_sec = day_start_s(date_utc)
         day_start_ns = day_start_sec * ub.NS
