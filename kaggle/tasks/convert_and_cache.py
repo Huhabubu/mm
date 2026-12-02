@@ -9,7 +9,10 @@ upload throttling `--transfers 1 --checkers 2 --tpslimit 2 --bwlimit 10M`.
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import gc
+import hashlib
+import importlib
 import json
 import os
 from pathlib import Path
@@ -1032,7 +1035,7 @@ def run_grouped_batch_convert_and_cache(
             dep_versions = dict(setup_info)
         dep_versions["collector_sha"] = "78f7a69ac070cdb1d823e93a871b0801c4a1e3b7"
         import hourly_incremental_qa as archive
-        from tokyo_l2_bt_fetch import WINDOWS_PER_DAY_15M, day_start_s, fetch_meta, find_day_report
+        from tokyo_l2_bt_fetch import WINDOWS_PER_DAY_15M, _safe_rel, day_start_s, fetch_meta, find_day_report
         from tokyo_l2_bt_stream_convert import (
             MultiSymbolBinanceBBOExtractor,
             MultiSymbolFollowerConverter,
@@ -1823,7 +1826,7 @@ def run_focused_real_parity_check(
         import numpy as np
         import hourly_incremental_qa as archive
         from hftbacktest.data.validation import validate_event_order
-        from tokyo_l2_bt_fetch import day_start_s, fetch_meta, find_day_report
+        from tokyo_l2_bt_fetch import _safe_rel, day_start_s, fetch_meta, find_day_report
         from tokyo_l2_bt_stream_convert import (
             MultiSymbolBinanceBBOExtractor,
             MultiSymbolFollowerConverter,
