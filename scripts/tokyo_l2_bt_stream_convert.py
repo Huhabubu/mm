@@ -295,7 +295,16 @@ def discover_partitions(fetched: Path, making_exchange: str = FOLLOWER) -> list[
 
 
 CROSS_DAY_SEED_SCHEMA = "tokyo_l2_cross_day_book_seed_v1"
-ECONOMIC_CONTRACT_FIELDS = ("tick_size", "lot_size", "min_qty", "contract_multiplier", "legal_tick_size")
+ECONOMIC_CONTRACT_FIELDS = (
+    "tick_size",
+    "legal_quote_tick",
+    "legal_tick_size",
+    "lot_size",
+    "min_order_size",
+    "min_qty",
+    "contract_value",
+    "contract_multiplier",
+)
 
 
 def extract_economic_contract_spec(spec: dict[str, Any] | None) -> dict[str, Any]:
