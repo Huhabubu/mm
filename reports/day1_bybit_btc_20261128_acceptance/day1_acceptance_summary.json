@@ -1,0 +1,587 @@
+{
+  "task": "tokyo_l2_day1_bybit_btc_acceptance",
+  "status": "complete",
+  "started_utc": "2026-12-02T09:27:46Z",
+  "config_path": "/tmp/tokyo_l2_code/repo/configs/tokyo_l2_20261128_bybit_btc_day1_acceptance.json",
+  "phase_a_convert_v2": {
+    "status": "complete",
+    "elapsed_s": 2096.9,
+    "summary": {
+      "total_exchange_entries": 2,
+      "completed_entries": 2,
+      "cache_hits": 0,
+      "converted_and_uploaded": 2,
+      "reuse_verifications_passed": 2,
+      "failed_entries": 0,
+      "total_remote_bytes": 381149432,
+      "all_entries_complete": true,
+      "disk_free_gib": {
+        "/kaggle/working": 19.5,
+        "/tmp": 2512.96
+      }
+    },
+    "entries": [
+      {
+        "exchange": "binance_futures",
+        "cache_role": "signal_bbo",
+        "base_symbol": "BTC",
+        "date_utc": "2026-11-28",
+        "cache_key": "11e7a7d968772d6a1decf3f5",
+        "cache_hit": false,
+        "cache_reason": "converted_and_uploaded_v2",
+        "stream_status": "ok",
+        "download_elapsed_s": 170.7,
+        "convert_elapsed_s": 917.04,
+        "remote_dir": "converted_hbt/binance_futures/BTC/2026-11-28/11e7a7d968772d6a1decf3f5",
+        "total_bytes": 207510826,
+        "npz_validation": {
+          "binance_bbo": {
+            "ok": true,
+            "rows": 26526344,
+            "columns": [
+              "local_ts_ns",
+              "exch_ts_ns",
+              "bid_px",
+              "bid_qty",
+              "ask_px",
+              "ask_qty",
+              "mid_px"
+            ],
+            "first_local_ts_ns": 1795824000029938131,
+            "last_local_ts_ns": 1795910399955856391,
+            "mid_min": 58902.2,
+            "mid_max": 60241.75
+          }
+        },
+        "reuse_verification": {
+          "ok": true,
+          "elapsed_s": 34.81,
+          "cache_reason": "remote_cache_v2_hit_verified",
+          "remote_fetch": {
+            "schema": "tokyo_l2_converted_cache_v2",
+            "tier": "formal",
+            "exchange": "binance_futures",
+            "cache_role": "signal_bbo",
+            "remote_dir": "converted_hbt/binance_futures/BTC/2026-11-28/11e7a7d968772d6a1decf3f5",
+            "cache_key": "11e7a7d968772d6a1decf3f5",
+            "download_elapsed_s": 28.13,
+            "downloaded_bytes": 207509075,
+            "files_downloaded": [
+              "binance_bbo_BTC_20261128.npz",
+              "binance_bbo_report.json"
+            ]
+          },
+          "npz_validation": {
+            "binance_bbo": {
+              "ok": true,
+              "rows": 26526344,
+              "columns": [
+                "local_ts_ns",
+                "exch_ts_ns",
+                "bid_px",
+                "bid_qty",
+                "ask_px",
+                "ask_qty",
+                "mid_px"
+              ],
+              "first_local_ts_ns": 1795824000029938131,
+              "last_local_ts_ns": 1795910399955856391,
+              "mid_min": 58902.2,
+              "mid_max": 60241.75
+            }
+          },
+          "reuse_temp_cleaned": true
+        },
+        "local_temp_cleaned": true
+      },
+      {
+        "exchange": "bybit_linear",
+        "cache_role": "maker_market",
+        "base_symbol": "BTC",
+        "date_utc": "2026-11-28",
+        "cache_key": "d333f404f4eee77cecd4d81a",
+        "cache_hit": false,
+        "cache_reason": "converted_and_uploaded_v2",
+        "stream_status": "ok",
+        "download_elapsed_s": 105.78,
+        "convert_elapsed_s": 526.39,
+        "remote_dir": "converted_hbt/bybit_linear/BTC/2026-11-28/d333f404f4eee77cecd4d81a",
+        "total_bytes": 173638606,
+        "npz_validation": {
+          "follower_l1_bbo": {
+            "ok": true,
+            "rows": 1225991,
+            "columns": [
+              "local_ts_ns",
+              "exch_ts_ns",
+              "bid_px",
+              "bid_qty",
+              "ask_px",
+              "ask_qty",
+              "mid_px"
+            ],
+            "first_local_ts_ns": 1795824000021041153,
+            "last_local_ts_ns": 1795910399778919892,
+            "mid_min": 58892.5,
+            "mid_max": 60245.149999999994
+          },
+          "follower_l2_edges": {
+            "ok": true,
+            "rows": 2854240,
+            "columns": [
+              "local_ts_ns",
+              "best_bid",
+              "edge_bid_50",
+              "best_ask",
+              "edge_ask_50",
+              "visible_bid_levels",
+              "visible_ask_levels"
+            ],
+            "first_local_ts_ns": 1795824000420196083,
+            "last_local_ts_ns": 1795910399857279528
+          },
+          "follower_l2_hbt": {
+            "ok": true,
+            "rows": 18605995,
+            "event_order_valid": true,
+            "snapshot_rows": 200,
+            "depth_delta_rows": 17393666,
+            "trade_rows": 1212126,
+            "buy_trade_rows": 602386,
+            "sell_trade_rows": 609740,
+            "clear_rows": 3,
+            "first_snapshot_local_ts_ns": 1795824000420196083,
+            "exch_ahead_of_local_rows": 0,
+            "px_min": 58885.1,
+            "px_max": 60253.5
+          }
+        },
+        "reuse_verification": {
+          "ok": true,
+          "elapsed_s": 58.57,
+          "cache_reason": "remote_cache_v2_hit_verified",
+          "remote_fetch": {
+            "schema": "tokyo_l2_converted_cache_v2",
+            "tier": "formal",
+            "exchange": "bybit_linear",
+            "cache_role": "maker_market",
+            "remote_dir": "converted_hbt/bybit_linear/BTC/2026-11-28/d333f404f4eee77cecd4d81a",
+            "cache_key": "d333f404f4eee77cecd4d81a",
+            "download_elapsed_s": 50.26,
+            "downloaded_bytes": 173635431,
+            "files_downloaded": [
+              "bybit_linear_l1_BTC_20261128.npz",
+              "bybit_linear_l2_edges_BTC_20261128.npz",
+              "bybit_linear_l2_BTC_20261128.npz",
+              "contract_spec.json",
+              "stream_report.json"
+            ]
+          },
+          "npz_validation": {
+            "follower_l1_bbo": {
+              "ok": true,
+              "rows": 1225991,
+              "columns": [
+                "local_ts_ns",
+                "exch_ts_ns",
+                "bid_px",
+                "bid_qty",
+                "ask_px",
+                "ask_qty",
+                "mid_px"
+              ],
+              "first_local_ts_ns": 1795824000021041153,
+              "last_local_ts_ns": 1795910399778919892,
+              "mid_min": 58892.5,
+              "mid_max": 60245.149999999994
+            },
+            "follower_l2_edges": {
+              "ok": true,
+              "rows": 2854240,
+              "columns": [
+                "local_ts_ns",
+                "best_bid",
+                "edge_bid_50",
+                "best_ask",
+                "edge_ask_50",
+                "visible_bid_levels",
+                "visible_ask_levels"
+              ],
+              "first_local_ts_ns": 1795824000420196083,
+              "last_local_ts_ns": 1795910399857279528
+            },
+            "follower_l2_hbt": {
+              "ok": true,
+              "rows": 18605995,
+              "event_order_valid": true,
+              "snapshot_rows": 200,
+              "depth_delta_rows": 17393666,
+              "trade_rows": 1212126,
+              "buy_trade_rows": 602386,
+              "sell_trade_rows": 609740,
+              "clear_rows": 3,
+              "first_snapshot_local_ts_ns": 1795824000420196083,
+              "exch_ahead_of_local_rows": 0,
+              "px_min": 58885.1,
+              "px_max": 60253.5
+            }
+          },
+          "reuse_temp_cleaned": true
+        },
+        "local_temp_cleaned": true
+      }
+    ]
+  },
+  "phase_b_backtest": {
+    "status": "complete",
+    "elapsed_s": 488.3,
+    "date_utc": "2026-11-28",
+    "cache": {
+      "schema": "tokyo_l2_converted_cache_v2",
+      "tier": "formal",
+      "cache_hit": true,
+      "signal_cache_hit": true,
+      "maker_cache_hit": true,
+      "reason": "v2_decoupled_hit(signal=remote_cache_v2_hit_verified,maker=remote_cache_v2_hit_verified)",
+      "signal_cache_key": "11e7a7d968772d6a1decf3f5",
+      "maker_cache_key": "d333f404f4eee77cecd4d81a"
+    },
+    "raw_download_elapsed_s": 0.0,
+    "convert_elapsed_s": 0.0,
+    "initial_book_check": {
+      "initial_book_valid_before_trading": true,
+      "warmup_seconds": 600,
+      "first_hbt_local_ts_ns": 1795824000048550751,
+      "last_hbt_local_ts_ns": 1795910399857279528,
+      "first_snapshot_local_ts_ns": 1795824000420196083,
+      "first_snapshot_offset_from_day_start_ms": 420.196,
+      "trade_start_ns": 1795824600000000000,
+      "shared_first_eligible_entry_ns": 1795824600041000000
+    },
+    "isolation_summary": {
+      "enabled": true,
+      "windows_count": 2,
+      "windows_ns": [
+        [
+          1795824000412081120,
+          1795824001470435813
+        ],
+        [
+          1795867200411966478,
+          1795867201615319846
+        ]
+      ],
+      "any_model_affected_by_isolation_fill": false
+    },
+    "isolation_audit_by_model": {
+      "glft": {
+        "isolation_enabled": true,
+        "isolation_windows_count": 2,
+        "intervals_entered": 1,
+        "decisions_in_isolation": 292,
+        "cancels_issued": 2,
+        "submits_blocked": 292,
+        "resting_orders_at_entry": 2,
+        "fills_during_isolation_engine": 0,
+        "fills_during_isolation_verified": 0,
+        "fills_during_isolation_notional_usdt": 0.0,
+        "anomaly_isolation_affected": false,
+        "instant_cancel_assumed": false,
+        "state_reset_performed": false
+      },
+      "both_1p0": {
+        "isolation_enabled": true,
+        "isolation_windows_count": 2,
+        "intervals_entered": 1,
+        "decisions_in_isolation": 292,
+        "cancels_issued": 2,
+        "submits_blocked": 292,
+        "resting_orders_at_entry": 2,
+        "fills_during_isolation_engine": 0,
+        "fills_during_isolation_verified": 0,
+        "fills_during_isolation_notional_usdt": 0.0,
+        "anomaly_isolation_affected": false,
+        "instant_cancel_assumed": false,
+        "state_reset_performed": false
+      },
+      "defensive_1p0": {
+        "isolation_enabled": true,
+        "isolation_windows_count": 2,
+        "intervals_entered": 1,
+        "decisions_in_isolation": 292,
+        "cancels_issued": 2,
+        "submits_blocked": 292,
+        "resting_orders_at_entry": 2,
+        "fills_during_isolation_engine": 0,
+        "fills_during_isolation_verified": 0,
+        "fills_during_isolation_notional_usdt": 0.0,
+        "anomaly_isolation_affected": false,
+        "instant_cancel_assumed": false,
+        "state_reset_performed": false
+      },
+      "risk_side_pause": {
+        "isolation_enabled": true,
+        "isolation_windows_count": 2,
+        "intervals_entered": 1,
+        "decisions_in_isolation": 292,
+        "cancels_issued": 2,
+        "submits_blocked": 292,
+        "resting_orders_at_entry": 2,
+        "fills_during_isolation_engine": 0,
+        "fills_during_isolation_verified": 0,
+        "fills_during_isolation_notional_usdt": 0.0,
+        "anomaly_isolation_affected": false,
+        "instant_cancel_assumed": false,
+        "state_reset_performed": false
+      }
+    },
+    "stage3_parity_verified": true,
+    "stage3_category_counts": {
+      "inactive_or_no_effect": 8160,
+      "threatened": 1451,
+      "opposite": 70
+    },
+    "stage5a_table": [
+      {
+        "date": "2026-11-28",
+        "model": "glft",
+        "fills": 9681,
+        "buy_fills": 4840,
+        "sell_fills": 4841,
+        "turnover_usdt": 575941.0642999994,
+        "gross_marked_pnl_usdt": -48.119450000000185,
+        "gross_pnl_bps": -0.8354926047595638,
+        "breakeven_maker_bps": -0.8354926047595638,
+        "fee_usdt_2bps": 115.18821286000006,
+        "net_marked_pnl_usdt_2bps": -163.30766286000025,
+        "net_pnl_bps_2bps": -2.8354926047595668,
+        "fee_scenarios": {
+          "zero_fee_0bps": {
+            "maker_fee_bps": 0.0,
+            "fee_usdt": 0.0,
+            "net_pnl_usdt": -48.119450000000185,
+            "net_pnl_bps": -0.8354926047595638
+          },
+          "maker_plus2p0bps": {
+            "maker_fee_bps": 2.0,
+            "fee_usdt": 115.18821285999988,
+            "net_pnl_usdt": -163.30766286000005,
+            "net_pnl_bps": -2.835492604759563
+          },
+          "maker_minus0p5bps": {
+            "maker_fee_bps": -0.5,
+            "fee_usdt": -28.79705321499997,
+            "net_pnl_usdt": -19.322396785000215,
+            "net_pnl_bps": -0.33549260475956366
+          }
+        },
+        "total_markout_100ms_bps": -0.604299762187113,
+        "total_markout_500ms_bps": -0.7272810790064761,
+        "total_markout_1000ms_bps": -0.758313443062784,
+        "position_std_contracts": 0.0008733957723112323,
+        "rms_inventory_contracts": 0.0008734023213830353,
+        "mean_abs_inventory_contracts": 0.0005949547667990208,
+        "max_abs_position_contracts": 0.005,
+        "end_position_contracts": -0.001,
+        "submits": 122563,
+        "cancels": 105860,
+        "modify_requests": 0,
+        "max_order_ops_per_s": 299,
+        "signal_activations": 0,
+        "ties_excluded": 0,
+        "stage1_spread_capture_usdt": 27.189799999999664,
+        "stage1_inventory_price_pnl_usdt": -75.30924999999915,
+        "stage1_accounting_closed": true,
+        "delta_vs_glft_gross_usdt": 0.0,
+        "delta_vs_glft_net_2bps_usdt": 0.0,
+        "delta_vs_glft_fills": 0
+      },
+      {
+        "date": "2026-11-28",
+        "model": "both_1p0",
+        "fills": 8313,
+        "buy_fills": 4156,
+        "sell_fills": 4157,
+        "turnover_usdt": 494540.03010000044,
+        "gross_marked_pnl_usdt": -40.900649999999786,
+        "gross_pnl_bps": -0.827044273680521,
+        "breakeven_maker_bps": -0.827044273680521,
+        "fee_usdt_2bps": 98.90800602000007,
+        "net_marked_pnl_usdt_2bps": -139.80865601999986,
+        "net_pnl_bps_2bps": -2.827044273680521,
+        "fee_scenarios": {
+          "zero_fee_0bps": {
+            "maker_fee_bps": 0.0,
+            "fee_usdt": 0.0,
+            "net_pnl_usdt": -40.900649999999786,
+            "net_pnl_bps": -0.827044273680521
+          },
+          "maker_plus2p0bps": {
+            "maker_fee_bps": 2.0,
+            "fee_usdt": 98.90800602000009,
+            "net_pnl_usdt": -139.8086560199999,
+            "net_pnl_bps": -2.8270442736805212
+          },
+          "maker_minus0p5bps": {
+            "maker_fee_bps": -0.5,
+            "fee_usdt": -24.727001505000022,
+            "net_pnl_usdt": -16.173648494999764,
+            "net_pnl_bps": -0.32704427368052097
+          }
+        },
+        "total_markout_100ms_bps": -0.589589350438742,
+        "total_markout_500ms_bps": -0.7149143633028731,
+        "total_markout_1000ms_bps": -0.7466414700564898,
+        "position_std_contracts": 0.0008101747500075679,
+        "rms_inventory_contracts": 0.0008103427526810906,
+        "mean_abs_inventory_contracts": 0.0005327250180104924,
+        "max_abs_position_contracts": 0.005,
+        "end_position_contracts": -0.001,
+        "submits": 133568,
+        "cancels": 122302,
+        "modify_requests": 0,
+        "max_order_ops_per_s": 265,
+        "signal_activations": 6887,
+        "ties_excluded": 0,
+        "stage1_spread_capture_usdt": 23.709549999999066,
+        "stage1_inventory_price_pnl_usdt": -64.61019999999881,
+        "stage1_accounting_closed": true,
+        "delta_vs_glft_gross_usdt": 7.2188000000004,
+        "delta_vs_glft_net_2bps_usdt": 23.49900684000039,
+        "delta_vs_glft_fills": -1368
+      },
+      {
+        "date": "2026-11-28",
+        "model": "defensive_1p0",
+        "fills": 8213,
+        "buy_fills": 4106,
+        "sell_fills": 4107,
+        "turnover_usdt": 488593.9376000002,
+        "gross_marked_pnl_usdt": -40.2161500000001,
+        "gross_pnl_bps": -0.8230996519838949,
+        "breakeven_maker_bps": -0.8230996519838949,
+        "fee_usdt_2bps": 97.7187875200001,
+        "net_marked_pnl_usdt_2bps": -137.9349375200002,
+        "net_pnl_bps_2bps": -2.8230996519838962,
+        "fee_scenarios": {
+          "zero_fee_0bps": {
+            "maker_fee_bps": 0.0,
+            "fee_usdt": 0.0,
+            "net_pnl_usdt": -40.2161500000001,
+            "net_pnl_bps": -0.8230996519838949
+          },
+          "maker_plus2p0bps": {
+            "maker_fee_bps": 2.0,
+            "fee_usdt": 97.71878752000003,
+            "net_pnl_usdt": -137.93493752000012,
+            "net_pnl_bps": -2.823099651983895
+          },
+          "maker_minus0p5bps": {
+            "maker_fee_bps": -0.5,
+            "fee_usdt": -24.42969688000001,
+            "net_pnl_usdt": -15.78645312000009,
+            "net_pnl_bps": -0.32309965198389484
+          }
+        },
+        "total_markout_100ms_bps": -0.5888925946612228,
+        "total_markout_500ms_bps": -0.7142047633403735,
+        "total_markout_1000ms_bps": -0.7429934138596456,
+        "position_std_contracts": 0.000805262348916017,
+        "rms_inventory_contracts": 0.0008054377383901192,
+        "mean_abs_inventory_contracts": 0.0005277995986038111,
+        "max_abs_position_contracts": 0.005,
+        "end_position_contracts": -0.001,
+        "submits": 128080,
+        "cancels": 116961,
+        "modify_requests": 0,
+        "max_order_ops_per_s": 254,
+        "signal_activations": 6887,
+        "ties_excluded": 0,
+        "stage1_spread_capture_usdt": 23.95264999999905,
+        "stage1_inventory_price_pnl_usdt": -64.16879999999892,
+        "stage1_accounting_closed": true,
+        "delta_vs_glft_gross_usdt": 7.903300000000087,
+        "delta_vs_glft_net_2bps_usdt": 25.372725340000045,
+        "delta_vs_glft_fills": -1468
+      },
+      {
+        "date": "2026-11-28",
+        "model": "risk_side_pause",
+        "fills": 8059,
+        "buy_fills": 4029,
+        "sell_fills": 4030,
+        "turnover_usdt": 479439.5989000006,
+        "gross_marked_pnl_usdt": -39.52005000000018,
+        "gross_pnl_bps": -0.8242967433368619,
+        "breakeven_maker_bps": -0.8242967433368619,
+        "fee_usdt_2bps": 95.88791978000005,
+        "net_marked_pnl_usdt_2bps": -135.40796978000023,
+        "net_pnl_bps_2bps": -2.8242967433368604,
+        "fee_scenarios": {
+          "zero_fee_0bps": {
+            "maker_fee_bps": 0.0,
+            "fee_usdt": 0.0,
+            "net_pnl_usdt": -39.52005000000018,
+            "net_pnl_bps": -0.8242967433368619
+          },
+          "maker_plus2p0bps": {
+            "maker_fee_bps": 2.0,
+            "fee_usdt": 95.88791978000013,
+            "net_pnl_usdt": -135.40796978000031,
+            "net_pnl_bps": -2.824296743336862
+          },
+          "maker_minus0p5bps": {
+            "maker_fee_bps": -0.5,
+            "fee_usdt": -23.971979945000033,
+            "net_pnl_usdt": -15.54807005500015,
+            "net_pnl_bps": -0.32429674333686187
+          }
+        },
+        "total_markout_100ms_bps": -0.593394965478992,
+        "total_markout_500ms_bps": -0.7150970881157812,
+        "total_markout_1000ms_bps": -0.7418852404923542,
+        "position_std_contracts": 0.0007975941751423551,
+        "rms_inventory_contracts": 0.0007977271565185505,
+        "mean_abs_inventory_contracts": 0.0005210233590319587,
+        "max_abs_position_contracts": 0.005,
+        "end_position_contracts": -0.001,
+        "submits": 114985,
+        "cancels": 105110,
+        "modify_requests": 0,
+        "max_order_ops_per_s": 162,
+        "signal_activations": 6887,
+        "ties_excluded": 0,
+        "stage1_spread_capture_usdt": 22.53894999999912,
+        "stage1_inventory_price_pnl_usdt": -62.05899999999899,
+        "stage1_accounting_closed": true,
+        "delta_vs_glft_gross_usdt": 8.599400000000003,
+        "delta_vs_glft_net_2bps_usdt": 27.89969308000002,
+        "delta_vs_glft_fills": -1622
+      }
+    ],
+    "written_reports": {
+      "json": "unified_report.json",
+      "models_summary.csv": "models_summary.csv",
+      "stage1_attribution.csv": "stage1_attribution.csv",
+      "stage2_markout.csv": "stage2_markout.csv",
+      "stage3_shadow.csv": "stage3_shadow.csv",
+      "stage5b_same_fill.csv": "stage5b_same_fill.csv",
+      "anomalies.csv": "anomalies.csv",
+      "markdown": "research_report.md"
+    }
+  },
+  "acceptance_checks": {
+    "phase_a_all_entries_complete": true,
+    "phase_a_reuse_verified": true,
+    "phase_b_v2_cache_hit": true,
+    "phase_b_zero_raw_download_and_convert": true,
+    "initial_book_valid_before_600s_warmup": true,
+    "all_models_accounting_closed": true,
+    "all_models_causality_passed": true,
+    "stage3_shadow_parity_verified": true,
+    "isolation_enabled": true,
+    "any_model_affected_by_isolation_fill": false
+  },
+  "elapsed_s": 2585.3,
+  "finished_utc": "2026-12-02T10:10:52Z"
+}

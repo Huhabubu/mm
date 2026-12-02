@@ -1,0 +1,18 @@
+=== PHASE A: DECOUPLED V2 CONVERT & PERSIST ===
+CONVERT_AND_CACHE_V2_DONE {"total_exchange_entries": 2, "completed_entries": 2, "cache_hits": 0, "converted_and_uploaded": 2, "reuse_verifications_passed": 2, "failed_entries": 0, "total_remote_bytes": 381149432, "all_entries_complete": true, "disk_free_gib": {"/kaggle/working": 19.5, "/tmp": 2512.96}}
+=== PHASE B: FULL-DAY HFTBACKTEST FROM V2 CACHE ===
+REMOTE_CACHE_V2_HIT 2026-11-28 binance_futures signal_bbo 11e7a7d968772d6a1decf3f5
+REMOTE_CACHE_V2_HIT 2026-11-28 bybit_linear maker_market d333f404f4eee77cecd4d81a
+WITNESS_DONE date=2026-11-28 shared_start_ns=1795824600041000000 elapsed=35.13s
+MODEL_START 2026-11-28 glft
+MODEL_DONE 2026-11-28 glft fills=9681 gross=-48.1195 net2bps=-163.3077 iso_fills=0 elapsed=63.33s
+MODEL_START 2026-11-28 both_1p0
+MODEL_DONE 2026-11-28 both_1p0 fills=8313 gross=-40.9006 net2bps=-139.8087 iso_fills=0 elapsed=38.48s
+MODEL_START 2026-11-28 defensive_1p0
+MODEL_DONE 2026-11-28 defensive_1p0 fills=8213 gross=-40.2162 net2bps=-137.9349 iso_fills=0 elapsed=38.73s
+MODEL_START 2026-11-28 risk_side_pause
+MODEL_DONE 2026-11-28 risk_side_pause fills=8059 gross=-39.5201 net2bps=-135.4080 iso_fills=0 elapsed=41.28s
+STAGE3_SHADOW_START 2026-11-28
+STAGE3_SHADOW_DONE 2026-11-28 parity=True counts={'inactive_or_no_effect': 8160, 'threatened': 1451, 'opposite': 70}
+UNIFIED_COMPLETE {"unified_backtest_complete": true, "experiment_name": "tokyo_l2_20261128_binance_bybit_btc_day1_acceptance", "signal_exchange": "binance_futures", "making_exchange": "bybit_linear", "base_symbol": "BTC", "eval_dates": ["2026-11-28"], "models_configured": ["glft", "both_1p0", "defensive_1p0", "risk_side_pause"], "stages_configured": ["stage1", "stage2", "stage3", "stage4", "stage5a", "stage5b", "stage5c"], "stage4_authorized": false, "stage5c_authorized": false, "disk_free_gib": {"/kaggle/working": 19.5, "/tmp": 2512.96}}
+DAY1_ACCEPTANCE_COMPLETE {"phase_a_all_entries_complete": true, "phase_a_reuse_verified": true, "phase_b_v2_cache_hit": true, "phase_b_zero_raw_download_and_convert": true, "initial_book_valid_before_600s_warmup": true, "all_models_accounting_closed": true, "all_models_causality_passed": true, "stage3_shadow_parity_verified": true, "isolation_enabled": true, "any_model_affected_by_isolation_fill": false}

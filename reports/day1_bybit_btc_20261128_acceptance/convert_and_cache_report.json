@@ -1,0 +1,603 @@
+{
+  "task": "tokyo_l2_convert_and_cache_v2_decoupled",
+  "schema": "tokyo_l2_converted_cache_v2",
+  "tier": "formal",
+  "status": "complete",
+  "started_utc": "2026-12-02T09:27:46Z",
+  "backtest_executed": false,
+  "readonly_raw_config_modified": false,
+  "setup": {
+    "hftbacktest": "2.4.4",
+    "numpy": "2.1.3",
+    "zstandard": "0.23.0",
+    "rclone_version": "rclone v1.68.2",
+    "remote_gdrive_cache": {
+      "enabled": true,
+      "status": "ready",
+      "upload_on_miss": true,
+      "remote_prefix": "npz_cache",
+      "upload_throttle_flags": [
+        "--transfers",
+        "1",
+        "--checkers",
+        "2",
+        "--tpslimit",
+        "2",
+        "--bwlimit",
+        "10M"
+      ],
+      "credential_meta": {
+        "remote_name": "gdrive_cache",
+        "type": "drive",
+        "scope": "drive.file",
+        "root_folder_id": "<REDACTED_GDRIVE_CACHE_FOLDER_ID>",
+        "root_folder_id_injected": false,
+        "has_client_id": true,
+        "has_client_secret": true,
+        "has_access_token": true,
+        "has_refresh_token": true,
+        "token_expiry_utc": "2026-11-30T23:30:45.3891267+08:00",
+        "single_section_verified": true,
+        "credential_source": "private_dataset",
+        "dataset_dir": "tokyo-l2-gdrive-cache-cred"
+      }
+    }
+  },
+  "items": [
+    {
+      "date_utc": "2026-11-28",
+      "exchange": "binance_futures",
+      "cache_role": "signal_bbo",
+      "base_symbol": "BTC",
+      "tier": "formal",
+      "converter_version": "stream_convert_v3_v2",
+      "cache_key": "11e7a7d968772d6a1decf3f5",
+      "source_sha256": "da18fc85545f0bd6b194dab1ed012835041ac2a22bd954b78096f613d3def594",
+      "archive_revision_digest": "aef356ccd73c4f88b4ebf7acc73938857f84bccb009a30f40015b45173fcf405",
+      "compressed_bytes": 3343060758,
+      "npz_validation_pre_upload": {
+        "binance_bbo": {
+          "ok": true,
+          "rows": 26526344,
+          "columns": [
+            "local_ts_ns",
+            "exch_ts_ns",
+            "bid_px",
+            "bid_qty",
+            "ask_px",
+            "ask_qty",
+            "mid_px"
+          ],
+          "first_local_ts_ns": 1795824000029938131,
+          "last_local_ts_ns": 1795910399955856391,
+          "mid_min": 58902.2,
+          "mid_max": 60241.75
+        }
+      },
+      "cache_reason": "converted_and_uploaded_v2",
+      "stream_status": "ok",
+      "stream_exch_ahead_of_local": {},
+      "stream_order_diagnostics": null,
+      "stream_event_histogram": null,
+      "stream_hbt_time_range": null,
+      "status": "complete",
+      "cache_hit": false,
+      "download_elapsed_s": 170.7,
+      "convert_elapsed_s": 917.04,
+      "elapsed_s": 1215.55,
+      "peak_rss_mb": 4609.4,
+      "remote_fetch": {
+        "schema": "tokyo_l2_converted_cache_v2",
+        "tier": "formal",
+        "exchange": "binance_futures",
+        "cache_role": "signal_bbo",
+        "remote_dir": "converted_hbt/binance_futures/BTC/2026-11-28/11e7a7d968772d6a1decf3f5",
+        "cache_key": "11e7a7d968772d6a1decf3f5",
+        "download_elapsed_s": 2.79,
+        "downloaded_bytes": 0,
+        "files_downloaded": []
+      },
+      "remote_upload": {
+        "uploaded": true,
+        "already_present": false,
+        "verified": true,
+        "schema": "tokyo_l2_converted_cache_v2",
+        "tier": "formal",
+        "remote_dir": "converted_hbt/binance_futures/BTC/2026-11-28/11e7a7d968772d6a1decf3f5",
+        "cache_key": "11e7a7d968772d6a1decf3f5",
+        "upload_throttle_flags": [
+          "--transfers",
+          "1",
+          "--checkers",
+          "2",
+          "--tpslimit",
+          "2",
+          "--bwlimit",
+          "10M"
+        ],
+        "upload_elapsed_s": 46.4,
+        "verify_elapsed_s": 9.71,
+        "total_bytes": 207510826,
+        "files": {
+          "binance_bbo_BTC_20261128.npz": {
+            "bytes": 207507908,
+            "md5": "daf57a143319fa77c56947484e14a27f",
+            "sha256": "5f4945c87b9d0c3d067a3df66477453efe849c5c2a296156779070f8c954e079",
+            "verified": true
+          },
+          "binance_bbo_report.json": {
+            "bytes": 1167,
+            "md5": "67414474f7c8a20b7e863cb14a695544",
+            "sha256": "88c4b64d41b9f226e7aae2ce25cd7644c5dce778c7247367d73c8d085888610b",
+            "verified": true
+          },
+          "cache_manifest.json": {
+            "bytes": 1751,
+            "md5": "55f25c091ef73fc7657fa07b01fb0fe3",
+            "sha256": "73a5053f4ab25fe30de87524b011fafd4fc8dd41006357f1f460d8f4dc0d6589",
+            "verified": true
+          }
+        },
+        "manifest_roundtrip_sha256_verified": true
+      },
+      "manifest": {
+        "schema": "tokyo_l2_converted_cache_v2",
+        "tier": "formal",
+        "cache_key": "11e7a7d968772d6a1decf3f5",
+        "exchange": "binance_futures",
+        "cache_role": "signal_bbo",
+        "base_symbol": "BTC",
+        "date_utc": "2026-11-28",
+        "source_sha256": "da18fc85545f0bd6b194dab1ed012835041ac2a22bd954b78096f613d3def594",
+        "source_partition_count": 96,
+        "archive_revision_digest": "aef356ccd73c4f88b4ebf7acc73938857f84bccb009a30f40015b45173fcf405",
+        "converter_sha256": "9d9f073be892d04a03481be1999ef2a24d3e92c93ebdab3262f8ea9fd360ed0a",
+        "converter_version": "stream_convert_v3_v2",
+        "dependency_versions": {
+          "hftbacktest": "2.4.4",
+          "numpy": "2.1.3",
+          "zstandard": "0.23.0",
+          "rclone_version": "rclone v1.68.2",
+          "collector_sha": "78f7a69ac070cdb1d823e93a871b0801c4a1e3b7"
+        },
+        "contract_spec_sha256": "",
+        "contract_spec_summary": null,
+        "qa_binding": {
+          "qa_state_sha": "d2108d1073ba6237c5a7a6a71714d39db046bda1",
+          "qa_rules_main_sha": "2b2cd1045629d63c56174a24653c2437e8001794",
+          "expected_protocol_rules_sha": "9e9dfb0f32482e3d0cc93fb66a05ff08963aed0f9d3d06ba889554f3bd1f9274",
+          "run_id": "trial15_20261122T0745Z",
+          "audit_digest": "unified_7day_final_e2b8c52b",
+          "eligibility_status": "tier1_formal_eligible"
+        },
+        "eligibility_status": "tier1_formal_eligible",
+        "stream_status": "ok",
+        "artifacts": {
+          "binance_bbo": {
+            "file": "binance_bbo_BTC_20261128.npz",
+            "rows": 26526344,
+            "bytes": 207507908,
+            "sha256": "5f4945c87b9d0c3d067a3df66477453efe849c5c2a296156779070f8c954e079"
+          }
+        },
+        "aux_files": {
+          "stream_report": {
+            "file": "binance_bbo_report.json",
+            "bytes": 1167,
+            "sha256": "88c4b64d41b9f226e7aae2ce25cd7644c5dce778c7247367d73c8d085888610b"
+          }
+        }
+      },
+      "local_temp_cleaned": true,
+      "reuse_verification": {
+        "ok": true,
+        "elapsed_s": 34.81,
+        "cache_reason": "remote_cache_v2_hit_verified",
+        "remote_fetch": {
+          "schema": "tokyo_l2_converted_cache_v2",
+          "tier": "formal",
+          "exchange": "binance_futures",
+          "cache_role": "signal_bbo",
+          "remote_dir": "converted_hbt/binance_futures/BTC/2026-11-28/11e7a7d968772d6a1decf3f5",
+          "cache_key": "11e7a7d968772d6a1decf3f5",
+          "download_elapsed_s": 28.13,
+          "downloaded_bytes": 207509075,
+          "files_downloaded": [
+            "binance_bbo_BTC_20261128.npz",
+            "binance_bbo_report.json"
+          ]
+        },
+        "npz_validation": {
+          "binance_bbo": {
+            "ok": true,
+            "rows": 26526344,
+            "columns": [
+              "local_ts_ns",
+              "exch_ts_ns",
+              "bid_px",
+              "bid_qty",
+              "ask_px",
+              "ask_qty",
+              "mid_px"
+            ],
+            "first_local_ts_ns": 1795824000029938131,
+            "last_local_ts_ns": 1795910399955856391,
+            "mid_min": 58902.2,
+            "mid_max": 60241.75
+          }
+        },
+        "reuse_temp_cleaned": true
+      }
+    },
+    {
+      "date_utc": "2026-11-28",
+      "exchange": "bybit_linear",
+      "cache_role": "maker_market",
+      "base_symbol": "BTC",
+      "tier": "formal",
+      "converter_version": "stream_convert_v3_v2",
+      "cache_key": "d333f404f4eee77cecd4d81a",
+      "source_sha256": "88535905c8691337026372e75755d285cb7d040ff936aa726da18383c969542e",
+      "archive_revision_digest": "aef356ccd73c4f88b4ebf7acc73938857f84bccb009a30f40015b45173fcf405",
+      "compressed_bytes": 1311490573,
+      "npz_validation_pre_upload": {
+        "follower_l1_bbo": {
+          "ok": true,
+          "rows": 1225991,
+          "columns": [
+            "local_ts_ns",
+            "exch_ts_ns",
+            "bid_px",
+            "bid_qty",
+            "ask_px",
+            "ask_qty",
+            "mid_px"
+          ],
+          "first_local_ts_ns": 1795824000021041153,
+          "last_local_ts_ns": 1795910399778919892,
+          "mid_min": 58892.5,
+          "mid_max": 60245.149999999994
+        },
+        "follower_l2_edges": {
+          "ok": true,
+          "rows": 2854240,
+          "columns": [
+            "local_ts_ns",
+            "best_bid",
+            "edge_bid_50",
+            "best_ask",
+            "edge_ask_50",
+            "visible_bid_levels",
+            "visible_ask_levels"
+          ],
+          "first_local_ts_ns": 1795824000420196083,
+          "last_local_ts_ns": 1795910399857279528
+        },
+        "follower_l2_hbt": {
+          "ok": true,
+          "rows": 18605995,
+          "event_order_valid": true,
+          "snapshot_rows": 200,
+          "depth_delta_rows": 17393666,
+          "trade_rows": 1212126,
+          "buy_trade_rows": 602386,
+          "sell_trade_rows": 609740,
+          "clear_rows": 3,
+          "first_snapshot_local_ts_ns": 1795824000420196083,
+          "exch_ahead_of_local_rows": 0,
+          "px_min": 58885.1,
+          "px_max": 60253.5
+        }
+      },
+      "cache_reason": "converted_and_uploaded_v2",
+      "stream_status": "ok",
+      "stream_exch_ahead_of_local": {
+        "binance_bbo": 0,
+        "bybit_linear": 0
+      },
+      "stream_order_diagnostics": {
+        "input_rows": 18537378,
+        "ordered_rows": 18605995,
+        "split_extra_rows": 68616,
+        "local_only_book_clears": 1,
+        "raw_exch_ts_reversals": 1597,
+        "raw_local_ts_reversals": 0,
+        "first_raw_exch_reversal": {
+          "axis": "exch_ts",
+          "prev_index": 9551,
+          "curr_index": 9552,
+          "prev_ev": "0x10000001",
+          "curr_ev": "0x20000002",
+          "prev_exch_ts": 1795824051072000000,
+          "curr_exch_ts": 1795824051070000000,
+          "prev_local_ts": 1795824051079126923,
+          "curr_local_ts": 1795824051079127828,
+          "total_reversals": 1597
+        },
+        "first_raw_local_reversal": null
+      },
+      "stream_event_histogram": {
+        "clear|-|both": 2,
+        "clear|-|local": 1,
+        "depth|buy|both": 8744319,
+        "depth|buy|exch": 20394,
+        "depth|buy|local": 20394,
+        "depth|sell|both": 8565617,
+        "depth|sell|exch": 21471,
+        "depth|sell|local": 21471,
+        "snapshot|buy|both": 100,
+        "snapshot|sell|both": 100,
+        "trade|buy|both": 577978,
+        "trade|buy|exch": 12204,
+        "trade|buy|local": 12204,
+        "trade|sell|both": 580646,
+        "trade|sell|exch": 14547,
+        "trade|sell|local": 14547
+      },
+      "stream_hbt_time_range": {
+        "first_local_ts": 1795824000048550751,
+        "last_local_ts": 1795910399857279528
+      },
+      "status": "complete",
+      "cache_hit": false,
+      "download_elapsed_s": 105.78,
+      "convert_elapsed_s": 526.39,
+      "elapsed_s": 778.19,
+      "peak_rss_mb": 6602.1,
+      "remote_fetch": {
+        "schema": "tokyo_l2_converted_cache_v2",
+        "tier": "formal",
+        "exchange": "bybit_linear",
+        "cache_role": "maker_market",
+        "remote_dir": "converted_hbt/bybit_linear/BTC/2026-11-28/d333f404f4eee77cecd4d81a",
+        "cache_key": "d333f404f4eee77cecd4d81a",
+        "download_elapsed_s": 3.25,
+        "downloaded_bytes": 0,
+        "files_downloaded": []
+      },
+      "remote_upload": {
+        "uploaded": true,
+        "already_present": false,
+        "verified": true,
+        "schema": "tokyo_l2_converted_cache_v2",
+        "tier": "formal",
+        "remote_dir": "converted_hbt/bybit_linear/BTC/2026-11-28/d333f404f4eee77cecd4d81a",
+        "cache_key": "d333f404f4eee77cecd4d81a",
+        "upload_throttle_flags": [
+          "--transfers",
+          "1",
+          "--checkers",
+          "2",
+          "--tpslimit",
+          "2",
+          "--bwlimit",
+          "10M"
+        ],
+        "upload_elapsed_s": 53.28,
+        "verify_elapsed_s": 9.75,
+        "total_bytes": 173638606,
+        "files": {
+          "bybit_linear_l1_BTC_20261128.npz": {
+            "bytes": 15829454,
+            "md5": "0edf5f40f8cc128e378a0b576de498d7",
+            "sha256": "40226bef85e9792ffdfefecaff02ef9c7f3cb77a56a6d7c9f2889a10d659e06d",
+            "verified": true
+          },
+          "bybit_linear_l2_edges_BTC_20261128.npz": {
+            "bytes": 17813523,
+            "md5": "3436d6d80a5f5a7b009650c7a4489ca4",
+            "sha256": "e75d922e63118b844bbfeab5f90e41670e50b20dcbbd7fa7d0c61c351e785e85",
+            "verified": true
+          },
+          "bybit_linear_l2_BTC_20261128.npz": {
+            "bytes": 139764091,
+            "md5": "d53b2af90e72f298c527c95cce87ac94",
+            "sha256": "15a26bf7873f42e8af163b38337a9946402058ecc507a3a07d6f846063771602",
+            "verified": true
+          },
+          "contract_spec.json": {
+            "bytes": 1110,
+            "md5": "758d2a80dc879978e4345707d96d4fba",
+            "sha256": "e787faa880b059a99dc0148cd2e86227cb9756487da9f9ff0b4837a85276f05f",
+            "verified": true
+          },
+          "stream_report.json": {
+            "bytes": 227253,
+            "md5": "69819fac6c3e052a13d5760d78e29f4c",
+            "sha256": "2ecd02581f6fc914927b43752a1c688d257615496e149c43687e669aeb067f78",
+            "verified": true
+          },
+          "cache_manifest.json": {
+            "bytes": 3175,
+            "md5": "3440672599b63134daf08dcabc9e7733",
+            "sha256": "47907f6fbe2b9d31c200e88f95da04cf5403569e72755c876847d87511c8355f",
+            "verified": true
+          }
+        },
+        "manifest_roundtrip_sha256_verified": true
+      },
+      "manifest": {
+        "schema": "tokyo_l2_converted_cache_v2",
+        "tier": "formal",
+        "cache_key": "d333f404f4eee77cecd4d81a",
+        "exchange": "bybit_linear",
+        "cache_role": "maker_market",
+        "base_symbol": "BTC",
+        "date_utc": "2026-11-28",
+        "source_sha256": "88535905c8691337026372e75755d285cb7d040ff936aa726da18383c969542e",
+        "source_partition_count": 96,
+        "archive_revision_digest": "aef356ccd73c4f88b4ebf7acc73938857f84bccb009a30f40015b45173fcf405",
+        "converter_sha256": "9d9f073be892d04a03481be1999ef2a24d3e92c93ebdab3262f8ea9fd360ed0a",
+        "converter_version": "stream_convert_v3_v2",
+        "dependency_versions": {
+          "hftbacktest": "2.4.4",
+          "numpy": "2.1.3",
+          "zstandard": "0.23.0",
+          "rclone_version": "rclone v1.68.2",
+          "collector_sha": "78f7a69ac070cdb1d823e93a871b0801c4a1e3b7"
+        },
+        "contract_spec_sha256": "0e6080ad45bbbb1fb4dd073c5c2f6def09ef76e07af70c52b3602aebcc9f113f",
+        "contract_spec_summary": {
+          "exchange": "bybit_linear",
+          "native_symbol": "BTCUSDT",
+          "base_symbol": "BTC",
+          "tick_size": 0.1,
+          "legal_quote_tick": 0.1,
+          "quote_tick_mult": 1,
+          "lot_size": 0.001,
+          "min_order_size": 0.001,
+          "contract_value": 1.0,
+          "lot_source": "qtyStep",
+          "api_maker_fee_rate": 0.0,
+          "api_taker_fee_rate": 0.0,
+          "raw_fields": {
+            "symbol": "BTCUSDT",
+            "priceFilter": {
+              "minPrice": "0.10",
+              "maxPrice": "1999999.80",
+              "tickSize": "0.10"
+            },
+            "lotSizeFilter": {
+              "maxOrderQty": "1500.000",
+              "minOrderQty": "0.001",
+              "qtyStep": "0.001",
+              "postOnlyMaxOrderQty": "1500.000",
+              "maxMktOrderQty": "150.000",
+              "minNotionalValue": "5"
+            }
+          }
+        },
+        "qa_binding": {
+          "qa_state_sha": "d2108d1073ba6237c5a7a6a71714d39db046bda1",
+          "qa_rules_main_sha": "2b2cd1045629d63c56174a24653c2437e8001794",
+          "expected_protocol_rules_sha": "9e9dfb0f32482e3d0cc93fb66a05ff08963aed0f9d3d06ba889554f3bd1f9274",
+          "run_id": "trial15_20261122T0745Z",
+          "audit_digest": "unified_7day_final_e2b8c52b",
+          "eligibility_status": "tier1_formal_eligible"
+        },
+        "eligibility_status": "tier1_formal_eligible",
+        "stream_status": "ok",
+        "artifacts": {
+          "follower_l1_bbo": {
+            "file": "bybit_linear_l1_BTC_20261128.npz",
+            "rows": 1225991,
+            "bytes": 15829454,
+            "sha256": "40226bef85e9792ffdfefecaff02ef9c7f3cb77a56a6d7c9f2889a10d659e06d"
+          },
+          "follower_l2_edges": {
+            "file": "bybit_linear_l2_edges_BTC_20261128.npz",
+            "rows": 2854240,
+            "bytes": 17813523,
+            "sha256": "e75d922e63118b844bbfeab5f90e41670e50b20dcbbd7fa7d0c61c351e785e85"
+          },
+          "follower_l2_hbt": {
+            "file": "bybit_linear_l2_BTC_20261128.npz",
+            "rows": 18605995,
+            "bytes": 139764091,
+            "sha256": "15a26bf7873f42e8af163b38337a9946402058ecc507a3a07d6f846063771602"
+          }
+        },
+        "aux_files": {
+          "stream_report": {
+            "file": "stream_report.json",
+            "bytes": 227253,
+            "sha256": "2ecd02581f6fc914927b43752a1c688d257615496e149c43687e669aeb067f78"
+          },
+          "contract_spec": {
+            "file": "contract_spec.json",
+            "bytes": 1110,
+            "sha256": "e787faa880b059a99dc0148cd2e86227cb9756487da9f9ff0b4837a85276f05f"
+          }
+        }
+      },
+      "local_temp_cleaned": true,
+      "reuse_verification": {
+        "ok": true,
+        "elapsed_s": 58.57,
+        "cache_reason": "remote_cache_v2_hit_verified",
+        "remote_fetch": {
+          "schema": "tokyo_l2_converted_cache_v2",
+          "tier": "formal",
+          "exchange": "bybit_linear",
+          "cache_role": "maker_market",
+          "remote_dir": "converted_hbt/bybit_linear/BTC/2026-11-28/d333f404f4eee77cecd4d81a",
+          "cache_key": "d333f404f4eee77cecd4d81a",
+          "download_elapsed_s": 50.26,
+          "downloaded_bytes": 173635431,
+          "files_downloaded": [
+            "bybit_linear_l1_BTC_20261128.npz",
+            "bybit_linear_l2_edges_BTC_20261128.npz",
+            "bybit_linear_l2_BTC_20261128.npz",
+            "contract_spec.json",
+            "stream_report.json"
+          ]
+        },
+        "npz_validation": {
+          "follower_l1_bbo": {
+            "ok": true,
+            "rows": 1225991,
+            "columns": [
+              "local_ts_ns",
+              "exch_ts_ns",
+              "bid_px",
+              "bid_qty",
+              "ask_px",
+              "ask_qty",
+              "mid_px"
+            ],
+            "first_local_ts_ns": 1795824000021041153,
+            "last_local_ts_ns": 1795910399778919892,
+            "mid_min": 58892.5,
+            "mid_max": 60245.149999999994
+          },
+          "follower_l2_edges": {
+            "ok": true,
+            "rows": 2854240,
+            "columns": [
+              "local_ts_ns",
+              "best_bid",
+              "edge_bid_50",
+              "best_ask",
+              "edge_ask_50",
+              "visible_bid_levels",
+              "visible_ask_levels"
+            ],
+            "first_local_ts_ns": 1795824000420196083,
+            "last_local_ts_ns": 1795910399857279528
+          },
+          "follower_l2_hbt": {
+            "ok": true,
+            "rows": 18605995,
+            "event_order_valid": true,
+            "snapshot_rows": 200,
+            "depth_delta_rows": 17393666,
+            "trade_rows": 1212126,
+            "buy_trade_rows": 602386,
+            "sell_trade_rows": 609740,
+            "clear_rows": 3,
+            "first_snapshot_local_ts_ns": 1795824000420196083,
+            "exch_ahead_of_local_rows": 0,
+            "px_min": 58885.1,
+            "px_max": 60253.5
+          }
+        },
+        "reuse_temp_cleaned": true
+      }
+    }
+  ],
+  "summary": {
+    "total_exchange_entries": 2,
+    "completed_entries": 2,
+    "cache_hits": 0,
+    "converted_and_uploaded": 2,
+    "reuse_verifications_passed": 2,
+    "failed_entries": 0,
+    "total_remote_bytes": 381149432,
+    "all_entries_complete": true,
+    "disk_free_gib": {
+      "/kaggle/working": 19.5,
+      "/tmp": 2512.96
+    }
+  },
+  "finished_utc": "2026-12-02T10:02:43Z"
+}
