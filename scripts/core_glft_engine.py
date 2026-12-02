@@ -61,7 +61,8 @@ def run_core_glft(engine, binance_visible_ns, binance_mid, trade_steps,
                          depth_is_20_level_snapshot=False,
                          diagnostics=None, quote_tick_mult=1,
                          cross_timestamp_tie_mode="legacy_ns",
-                         audit_intervals_ns=None, audit_counts=None):
+                         audit_intervals_ns=None, audit_counts=None,
+                         isolation_intervals_ns=None, isolation_stats=None):
     """Two sigma gates + Binance-origin anchor; HBT retains all matching/queues."""
     if not np.isfinite(beta) or beta < 0 or beta > 1:
         raise ValueError("Invalid beta")
@@ -101,6 +102,20 @@ def run_core_glft(engine, binance_visible_ns, binance_mid, trade_steps,
                 or audit_counts.shape[1] < 3):
             raise ValueError("audit_intervals_ns (N,2) and audit_counts (N,3) mismatch")
         n_audit = len(audit_intervals_ns)
+    iso_arr = np.empty((0, 2), np.int64)
+    n_iso = 0
+    if isolation_intervals_ns is not None:
+        if isolation_intervals_ns.shape[1] != 2:
+            raise ValueError("isolation_intervals_ns must have shape (M, 2)")
+        n_iso = len(isolation_intervals_ns)
+        for jj in range(n_iso):
+            if isolation_intervals_ns[jj, 1] < isolation_intervals_ns[jj, 0]:
+                raise ValueError("isolation_intervals_ns has end < start")
+            if jj > 0 and isolation_intervals_ns[jj, 0] < isolation_intervals_ns[jj - 1, 1]:
+                raise ValueError("isolation_intervals_ns must be sorted and disjoint")
+        iso_arr = isolation_intervals_ns
+    if isolation_stats is not None and len(isolation_stats) < 6:
+        raise ValueError("isolation_stats requires at least 6 int64 slots")
     # Always use concrete arrays: Numba must compile the disabled lock path too.
     book_locals = np.empty(0,np.int64)
     book_exchanges = np.empty(0,np.int64)
@@ -220,9 +235,20 @@ def run_core_glft(engine, binance_visible_ns, binance_mid, trade_steps,
                 raise ValueError("Diagnostic probe timestamps must increase")
     probe_rows = np.full((n_probes, 25), np.nan)
     probe_idx = 0
+    iso_idx = 0
+    prev_in_isolation = False
+    iso_live_entered = False
+    iso_intervals_entered = 0
+    iso_decisions = 0
+    iso_cancels_issued = 0
+    iso_submits_blocked = 0
+    iso_resting_orders_at_entry = 0
+    iso_fills_during = 0
 
     now = t0
     while now < t_stop:
+        while iso_idx < n_iso and iso_arr[iso_idx, 1] <= now:
+            iso_idx += 1
         next_binance = t_stop
         if idx < len(binance_visible_ns):
             next_binance = binance_visible_ns[idx]
@@ -232,6 +258,11 @@ def run_core_glft(engine, binance_visible_ns, binance_mid, trade_steps,
                 due = min(due, probe_ns[probe_idx])
         if wait_book_after_fill and awaiting_market_sync and book_idx < len(book_locals):
             due = min(due, max(now, book_locals[book_idx]))
+        if iso_idx < n_iso:
+            if now < iso_arr[iso_idx, 0]:
+                due = min(due, iso_arr[iso_idx, 0])
+            elif now < iso_arr[iso_idx, 1]:
+                due = min(due, iso_arr[iso_idx, 1])
         feed_status = 0
         if due > now:
             # Relative timeout in nanoseconds: do NOT pass an epoch timestamp.
@@ -439,8 +470,16 @@ def run_core_glft(engine, binance_visible_ns, binance_mid, trade_steps,
                 probe_rows[probe_idx, 24] = float(last_shadow_gate_mid)
                 probe_idx += 1
 
+        while iso_idx < n_iso and iso_arr[iso_idx, 1] <= now:
+            iso_idx += 1
+        in_isolation = (iso_idx < n_iso and iso_arr[iso_idx, 0] <= now < iso_arr[iso_idx, 1])
+        iso_edge_event = (in_isolation != prev_in_isolation)
+        prev_in_isolation = in_isolation
+        if not in_isolation:
+            iso_live_entered = False
+
         if sample_count > TRAIN and (feed_status == 2 or feed_status == 3 or
-                                       signal_event or sample_event):
+                                       signal_event or sample_event or iso_edge_event):
             # Observe live inventory peaks at every event, not only 100ms samples.
             max_position = max(max_position, abs(engine.position(0)))
             # Always collect fills BEFORE discarding inactive orders.
@@ -461,6 +500,12 @@ def run_core_glft(engine, binance_visible_ns, binance_mid, trade_steps,
                         buy_fills += 1
                     else:
                         sell_fills += 1
+                    if n_iso > 0:
+                        for jj in range(n_iso):
+                            if ((iso_arr[jj, 0] <= order.exch_timestamp < iso_arr[jj, 1])
+                                    or (iso_arr[jj, 0] <= now < iso_arr[jj, 1])):
+                                iso_fills_during += 1
+                                break
             if wait_book_after_fill and feed_status == 3:
                 latest_position = engine.position(0)
                 if latest_position != last_observed_position:
@@ -485,6 +530,49 @@ def run_core_glft(engine, binance_visible_ns, binance_mid, trade_steps,
             if (forced_start_ns > 0 and now >= forced_start_ns and
                     not np.isfinite(half)):
                 raise ValueError("Forced shared start has no valid GLFT calibration")
+
+            if in_isolation:
+                # Anomaly isolation: pause new submissions & signal activation, issue REAL
+                # latency-respecting cancels on resting orders, and NEVER reset inventory/PnL.
+                active_origin = False
+                iso_decisions += 1
+                prev_submits_iso = submits
+                prev_cancels_iso = cancels
+                first_live_entry = not iso_live_entered
+                if first_live_entry:
+                    iso_live_entered = True
+                    iso_intervals_entered += 1
+                orders_iso = engine.orders(0)
+                it_iso = orders_iso.values()
+                while it_iso.has_next():
+                    order = it_iso.get()
+                    if first_live_entry and order.status != FILLED:
+                        iso_resting_orders_at_entry += 1
+                    if order.side == BUY and order.cancellable and now - bid_action >= min_requote_ns:
+                        engine.cancel(0, order.order_id, False)
+                        if diagnostics is not None:
+                            op_head, op_tail, max_ops = note_order_operation(
+                                op_times, op_head, op_tail, now, max_ops)
+                        bid_action = now
+                        cancels += 1
+                        iso_cancels_issued += 1
+                    elif order.side == SELL and order.cancellable and now - ask_action >= min_requote_ns:
+                        engine.cancel(0, order.order_id, False)
+                        if diagnostics is not None:
+                            op_head, op_tail, max_ops = note_order_operation(
+                                op_times, op_head, op_tail, now, max_ops)
+                        ask_action = now
+                        cancels += 1
+                        iso_cancels_issued += 1
+                iso_submits_blocked += 1
+                decisions += 1
+                if audit_intervals_ns is not None:
+                    for ai in range(n_audit):
+                        if audit_intervals_ns[ai, 0] <= now < audit_intervals_ns[ai, 1]:
+                            audit_counts[ai, 0] += 1
+                            audit_counts[ai, 1] += submits - prev_submits_iso
+                            audit_counts[ai, 2] += cancels - prev_cancels_iso
+                continue
 
             book = engine.depth(0)
             bid, ask = book.best_bid_tick, book.best_ask_tick
@@ -658,6 +746,19 @@ def run_core_glft(engine, binance_visible_ns, binance_mid, trade_steps,
                 buy_fills += 1
             else:
                 sell_fills += 1
+            if n_iso > 0:
+                for jj in range(n_iso):
+                    if ((iso_arr[jj, 0] <= order.exch_timestamp < iso_arr[jj, 1])
+                            or (iso_arr[jj, 0] <= now < iso_arr[jj, 1])):
+                        iso_fills_during += 1
+                        break
+    if isolation_stats is not None:
+        isolation_stats[0] = iso_intervals_entered
+        isolation_stats[1] = iso_decisions
+        isolation_stats[2] = iso_cancels_issued
+        isolation_stats[3] = iso_submits_blocked
+        isolation_stats[4] = iso_resting_orders_at_entry
+        isolation_stats[5] = iso_fills_during
     if diagnostics is not None:
         # Denominator is the observed post-warmup trading session, not pretrade.
         begin = t0+TRAIN*STEP_NS

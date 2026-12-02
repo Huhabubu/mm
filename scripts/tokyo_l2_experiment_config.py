@@ -102,7 +102,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "supplementary_maker_rates_bps": [2.0, -0.5],
     },
     "cache": {
+        "schema": "v1",
+        "tier": "formal",
         "reuse_converted": True,
+        "require_cache_hit": False,
         "cache_input_dir": None,
         "converter_version": "stream_convert_v3",
         "remote_gdrive_cache": {
@@ -115,6 +118,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "tpslimit": 2,
             "bwlimit": "10M",
         },
+    },
+    "isolation": {
+        "enabled": False,
+        "unplanned_recovery_ns": 1_000_000_000,
+        "planned_recovery_ns": 500_000_000,
+        "include_planned_depth_clears": True,
     },
     "execution": {
         "batch_windows": 8,
@@ -174,6 +183,11 @@ def validate_config(raw: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("at least one date must be configured in dates.{eval_dates,train_dates,holdout_dates}")
     if len(set(eval_dates)) != len(eval_dates):
         raise ValueError(f"duplicate dates in eval_dates: {eval_dates}")
+    for d in eval_dates + train_dates:
+        if d >= "2026-11-30" and not bool(cfg["stage5c"].get("authorized", False)):
+            raise ValueError(
+                f"Holdout red-line guard: date {d!r} >= '2026-11-30' is strictly forbidden in eval/train dates"
+            )
     if set(train_dates) & set(eval_dates):
         raise ValueError(f"Stage 4 leakage guard: train_dates {train_dates} overlaps eval_dates {eval_dates}")
     if set(holdout_dates) & (set(eval_dates) | set(train_dates)):

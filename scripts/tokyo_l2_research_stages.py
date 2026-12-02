@@ -1195,6 +1195,7 @@ def run_models_on_arrays(
     roi_low: float,
     roi_high: float,
     episodes: list[tuple[int, int]] | None = None,
+    isolation_intervals: list[tuple[int, int]] | None = None,
     witness_stop_ns: int | None = None,
     control_params: dict[str, dict[str, float]] | None = None,
     stage4_lock: dict[str, Any] | None = None,
@@ -1206,7 +1207,7 @@ def run_models_on_arrays(
     Preserves 100% bit-for-bit parity with `kaggle/tasks/full_day_glft.py::run_three_models_on_arrays`
     when invoked with identical Gate BTC parameters.
     """
-    from hftbacktest import BacktestAsset, Recorder, ROIVectorMarketDepthBacktest
+    from hftbacktest import BacktestAsset, DEPTH_SNAPSHOT_EVENT, Recorder, ROIVectorMarketDepthBacktest
     from core_glft_engine import run_core_glft
     from cross_exchange_signal import exact_moments_5s
     from execution_metrics import summarize
@@ -1217,8 +1218,11 @@ def run_models_on_arrays(
     lat = cfg["latency"]
     oc = cfg["order_controls"]
     fees_cfg = cfg["fees"]
+    iso_cfg = cfg.get("isolation") or {}
     spec = normalize_contract_spec(contract_spec)
     episodes = list(episodes or [])
+    iso_enabled = bool(iso_cfg.get("enabled", False))
+    active_iso_list = list(isolation_intervals or []) if iso_enabled else []
     stages_set = set(cfg["stages"])
 
     extra_delay_ns = int(lat["binance_extra_visible_delay_ns"])
@@ -1230,17 +1234,45 @@ def run_models_on_arrays(
     trade_minutes = int(strat["trade_minutes"])
     trade_steps = int(trade_minutes * 600)
 
+    # 0. Verify initial L2 book snapshot exists before warmup ends (Supplemental #4)
+    trade_start_ns = int(day_start_ns) + train_minutes * 60 * NS
+    with np.load(hbt_path, allow_pickle=False) as _zh:
+        _hd = _zh["data"]
+        _snap_mask = (_hd["ev"].astype(np.uint64) & np.uint64(0xFF)) == np.uint64(DEPTH_SNAPSHOT_EVENT)
+        _snap_ts = _hd["local_ts"][_snap_mask]
+        _first_snap_ns = int(_snap_ts[0]) if len(_snap_ts) else -1
+        _hbt_first_local_ns = int(_hd["local_ts"][0]) if len(_hd) else -1
+        _hbt_last_local_ns = int(_hd["local_ts"][-1]) if len(_hd) else -1
+    if _first_snap_ns < 0 or _first_snap_ns >= trade_start_ns:
+        raise ValueError(
+            f"Initial L2 book invalid before 600s warmup end: first_snapshot_local_ts_ns={_first_snap_ns}, "
+            f"trade_start_ns={trade_start_ns}"
+        )
+    initial_book_check = {
+        "initial_book_valid_before_trading": True,
+        "warmup_seconds": train_minutes * 60,
+        "first_hbt_local_ts_ns": _hbt_first_local_ns,
+        "last_hbt_local_ts_ns": _hbt_last_local_ns,
+        "first_snapshot_local_ts_ns": _first_snap_ns,
+        "first_snapshot_offset_from_day_start_ms": round((_first_snap_ns - int(day_start_ns)) / 1e6, 3),
+        "trade_start_ns": trade_start_ns,
+    }
+
     # 1. Signal visible clock (0ms extra delay for Tokyo L2; 2.5ms for Tardis legacy)
     bbo_loc = np.asarray(bbo_local_ns, dtype=np.int64)
     binance_visible_ns = np.ascontiguousarray(bbo_loc + extra_delay_ns, dtype=np.int64)
     binance_mid = np.ascontiguousarray(bbo_mid, dtype=np.float64)
     if extra_delay_ns == 0 and not np.array_equal(binance_visible_ns, bbo_loc):
         raise AssertionError("Binance visible clock must equal raw local_ts_ns when extra delay is 0ms")
+    if len(binance_visible_ns) > 1 and bool(np.any(np.diff(binance_visible_ns) < 0)):
+        raise ValueError("Causality check failed: binance_visible_ns is not non-decreasing")
 
     # 2. Maker L1 unlock clock (strictly conservative filter for any rare exch_ts > local_ts)
     m_loc = np.asarray(maker_l1_local_ns, dtype=np.int64)
     m_exc = np.asarray(maker_l1_exch_ns, dtype=np.int64)
     m_mid = np.asarray(maker_l1_mid, dtype=np.float64)
+    if len(m_loc) > 1 and bool(np.any(np.diff(m_loc) < 0)):
+        raise ValueError("Causality check failed: maker_l1_local_ns is not non-decreasing")
     exch_ahead_mask = m_exc > m_loc
     exch_ahead_count = int(exch_ahead_mask.sum())
     exch_ahead_max_ns = int((m_exc[exch_ahead_mask] - m_loc[exch_ahead_mask]).max()) if exch_ahead_count else 0
@@ -1255,7 +1287,6 @@ def run_models_on_arrays(
     # 3. Strictly causal 600s time-weighted basis & sigma on 5s clock
     bin_ts_dedup, bin_mid_dedup = dedup_last_by_ts(binance_visible_ns, binance_mid)
     maker_ts_dedup, maker_mid_dedup = dedup_last_by_ts(m_loc, m_mid)
-    trade_start_ns = int(day_start_ns) + train_minutes * 60 * NS
     trade_stop_ns = min(int(day_end_ns), trade_start_ns + trade_minutes * 60 * NS)
     grid_stop_ns = min(trade_stop_ns, int(min(bin_ts_dedup[-1], maker_ts_dedup[-1])) + 1)
     grid, basis, sigma, cov = exact_moments_5s(
@@ -1292,6 +1323,10 @@ def run_models_on_arrays(
             .last_trades_capacity(20_000)
         )
 
+    iso_iv_arr = (
+        np.asarray(active_iso_list, dtype=np.int64).reshape(-1, 2)
+        if active_iso_list else None
+    )
     core_options = {
         "min_requote_ns": min_requote_ns,
         "fit_mode": str(strat["fit_mode"]),
@@ -1304,6 +1339,7 @@ def run_models_on_arrays(
         "gate_book_exchange_ns": book_exchanges,
         "depth_is_20_level_snapshot": False,
         "forced_start_ns": 0,
+        "isolation_intervals_ns": iso_iv_arr,
     }
 
     # 4. Shared calibration witness (cap=0, feed-only)
@@ -1329,6 +1365,7 @@ def run_models_on_arrays(
         raise RuntimeError("no valid first physical GLFT calibration in witness")
     witness_s = round(time.time() - t_wit, 2)
     core_options["forced_start_ns"] = shared_start
+    initial_book_check["shared_first_eligible_entry_ns"] = int(shared_start)
     print("WITNESS_DONE", f"date={date_utc}", f"shared_start_ns={shared_start}", f"elapsed={witness_s}s", flush=True)
 
     # Resolve Stage 4 locked control parameters if authorized
@@ -1444,6 +1481,7 @@ def run_models_on_arrays(
         recorder = Recorder(engine.num_assets, trade_steps + 100)
         diag = np.zeros(12, dtype=np.float64)
         audit_counts = np.zeros((len(audit_iv_arr), 3), dtype=np.int64)
+        iso_stats = np.zeros(6, dtype=np.int64)
         try:
             raw = run_core_glft(
                 engine, binance_visible_ns, binance_mid, trade_steps,
@@ -1454,6 +1492,7 @@ def run_models_on_arrays(
                 diagnostics=diag,
                 audit_intervals_ns=(audit_iv_arr if len(audit_iv_arr) else None),
                 audit_counts=(audit_counts if len(audit_iv_arr) else None),
+                isolation_stats=iso_stats,
                 **core_options,
             )
             if diag[5] != 1:
@@ -1543,6 +1582,47 @@ def run_models_on_arrays(
                 annotated, episodes, audit_counts, probe_arr, raw[-2][4], effective_begin
             )
 
+            # Explicit causality & isolation audit (never hides/resets fills or state)
+            n_f = int(len(fills["local_observed_ns"]))
+            exch_le_local_ok = bool(np.all(fills["exchange_timestamp_ns"] <= fills["local_observed_ns"])) if n_f else True
+            fills_post_warmup_ok = bool(np.all(fills["local_observed_ns"] >= effective_begin)) if n_f else True
+            causality_checks = {
+                "all_fills_exch_le_local": exch_le_local_ok,
+                "all_fills_post_warmup": fills_post_warmup_ok,
+                "binance_visible_non_decreasing": True,
+                "maker_l1_non_decreasing": True,
+                "basis_grid_strictly_causal": bool(len(grid) == 0 or int(grid[0]) >= trade_start_ns),
+                "initial_book_valid_before_trading": True,
+            }
+            if not all(causality_checks.values()):
+                raise RuntimeError(f"{name}: causality verification failed: {causality_checks}")
+
+            iso_fill_mask = np.zeros(n_f, dtype=bool)
+            for s_iso, e_iso in active_iso_list:
+                iso_fill_mask |= (
+                    ((fills["exchange_timestamp_ns"] >= int(s_iso)) & (fills["exchange_timestamp_ns"] < int(e_iso)))
+                    | ((fills["local_observed_ns"] >= int(s_iso)) & (fills["local_observed_ns"] < int(e_iso)))
+                )
+            iso_fill_count = int(iso_fill_mask.sum())
+            iso_fill_notional = float(
+                np.sum(fills["exec_price"][iso_fill_mask] * fills["exec_qty"][iso_fill_mask] * scenario["ctval"])
+            ) if iso_fill_count else 0.0
+            isolation_audit = {
+                "isolation_enabled": iso_enabled,
+                "isolation_windows_count": len(active_iso_list),
+                "intervals_entered": int(iso_stats[0]),
+                "decisions_in_isolation": int(iso_stats[1]),
+                "cancels_issued": int(iso_stats[2]),
+                "submits_blocked": int(iso_stats[3]),
+                "resting_orders_at_entry": int(iso_stats[4]),
+                "fills_during_isolation_engine": int(iso_stats[5]),
+                "fills_during_isolation_verified": iso_fill_count,
+                "fills_during_isolation_notional_usdt": round(iso_fill_notional, 6),
+                "anomaly_isolation_affected": bool(iso_fill_count > 0),
+                "instant_cancel_assumed": False,
+                "state_reset_performed": False,
+            }
+
             origin_filter = {
                 k: int(v) for k, v in zip(
                     ("binance_price_update_groups", "eligible_gap_checks",
@@ -1577,6 +1657,8 @@ def run_models_on_arrays(
                 "binance_origin_filter": origin_filter,
                 "trading": trading,
                 "accounting_checks": accounting_checks,
+                "causality_checks": causality_checks,
+                "isolation_audit": isolation_audit,
                 "fill_quality": quality,
                 "anomaly_impact": anomaly_impact,
                 "initial_parameters": summary.get("initial_parameters"),
@@ -1605,6 +1687,7 @@ def run_models_on_arrays(
                 f"fills={trading['engine_fills']}",
                 f"gross={gross:.4f}",
                 f"net2bps={net_2bps:.4f}",
+                f"iso_fills={iso_fill_count}",
                 f"elapsed={model_entry['elapsed_s']}s",
                 flush=True,
             )
@@ -1703,6 +1786,16 @@ def run_models_on_arrays(
     return {
         "date_utc": date_utc,
         "effective_parameters": effective_parameters,
+        "initial_book_check": initial_book_check,
+        "isolation_summary": {
+            "enabled": iso_enabled,
+            "windows_count": len(active_iso_list),
+            "windows_ns": [[int(s), int(e)] for s, e in active_iso_list],
+            "any_model_affected_by_isolation_fill": any(
+                bool((m.get("isolation_audit") or {}).get("anomaly_isolation_affected"))
+                for m in models_out.values()
+            ),
+        },
         "witness_elapsed_s": witness_s,
         "basis_grid_points": int(len(grid)),
         "basis_finite_points": int(np.isfinite(basis).sum()),

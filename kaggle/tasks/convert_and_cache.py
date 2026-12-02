@@ -271,9 +271,18 @@ def run_convert_and_cache(
 
 
 def _validate_reloaded_npz_bundle(cache_dir: Path, manifest: dict[str, Any]) -> dict[str, Any]:
-    """Actually open every downloaded NPZ artifact and verify dtype, row count, and HBT event order."""
+    """Actually open every downloaded NPZ artifact and verify dtype, row count, units, sides, and HBT event order."""
     import numpy as np
-    from hftbacktest import event_dtype, validate_event_order
+    from hftbacktest import (
+        BUY_EVENT,
+        DEPTH_CLEAR_EVENT,
+        DEPTH_EVENT,
+        DEPTH_SNAPSHOT_EVENT,
+        SELL_EVENT,
+        TRADE_EVENT,
+        event_dtype,
+    )
+    from hftbacktest.data.validation import validate_event_order
 
     checks: dict[str, Any] = {}
     for kind, info in sorted((manifest.get("artifacts") or {}).items()):
@@ -286,19 +295,81 @@ def _validate_reloaded_npz_bundle(cache_dir: Path, manifest: dict[str, Any]) -> 
                 if int(len(data)) != int(info["rows"]):
                     raise ValueError(f"{fpath.name}: rows {len(data)} != manifest {info['rows']}")
                 validate_event_order(data)
-                checks[kind] = {"ok": True, "rows": int(len(data)), "event_order_valid": True}
+                ev = data["ev"].astype(np.uint64)
+                ev_kind = ev & np.uint64(0xFF)
+                snap_mask = ev_kind == np.uint64(DEPTH_SNAPSHOT_EVENT)
+                depth_mask = ev_kind == np.uint64(DEPTH_EVENT)
+                trade_mask = ev_kind == np.uint64(TRADE_EVENT)
+                clear_mask = ev_kind == np.uint64(DEPTH_CLEAR_EVENT)
+                buy_trades = int(np.sum(trade_mask & ((ev & np.uint64(BUY_EVENT)) != 0)))
+                sell_trades = int(np.sum(trade_mask & ((ev & np.uint64(SELL_EVENT)) != 0)))
+                snap_rows = int(np.sum(snap_mask))
+                depth_rows = int(np.sum(depth_mask))
+                trade_rows = int(np.sum(trade_mask))
+                clear_rows = int(np.sum(clear_mask))
+                if snap_rows == 0:
+                    raise ValueError(f"{fpath.name}: missing DEPTH_SNAPSHOT_EVENT rows")
+                non_clear = ~clear_mask
+                if bool(np.any(non_clear)):
+                    px = data["px"][non_clear]
+                    qty = data["qty"][non_clear]
+                    if bool(np.any(~np.isfinite(px) | (px <= 0.0))):
+                        raise ValueError(f"{fpath.name}: non-positive or non-finite price on non-clear HBT event")
+                    if bool(np.any(~np.isfinite(qty) | (qty < 0.0))):
+                        raise ValueError(f"{fpath.name}: negative or non-finite qty on non-clear HBT event")
+                if trade_rows > 0:
+                    tqty = data["qty"][trade_mask]
+                    if bool(np.any(~np.isfinite(tqty) | (tqty <= 0.0))):
+                        raise ValueError(f"{fpath.name}: non-positive trade qty")
+                exch_ts = data["exch_ts"]
+                local_ts = data["local_ts"]
+                valid_both_ts = (exch_ts > 0) & (local_ts > 0)
+                exch_ahead = int(np.sum(valid_both_ts & (exch_ts > local_ts)))
+                first_snap_local_ts = int(local_ts[snap_mask][0]) if snap_rows else None
+                checks[kind] = {
+                    "ok": True,
+                    "rows": int(len(data)),
+                    "event_order_valid": True,
+                    "snapshot_rows": snap_rows,
+                    "depth_delta_rows": depth_rows,
+                    "trade_rows": trade_rows,
+                    "buy_trade_rows": buy_trades,
+                    "sell_trade_rows": sell_trades,
+                    "clear_rows": clear_rows,
+                    "first_snapshot_local_ts_ns": first_snap_local_ts,
+                    "exch_ahead_of_local_rows": exch_ahead,
+                    "px_min": float(data["px"][non_clear].min()) if bool(np.any(non_clear)) else None,
+                    "px_max": float(data["px"][non_clear].max()) if bool(np.any(non_clear)) else None,
+                }
             else:
                 cols = list(z.files)
                 rows = int(len(z[cols[0]])) if cols else 0
                 if rows != int(info["rows"]):
                     raise ValueError(f"{fpath.name}: rows {rows} != manifest {info['rows']}")
+                extra: dict[str, Any] = {}
                 if "local_ts_ns" in z.files and rows > 0:
                     ts = z["local_ts_ns"]
                     if str(ts.dtype) != "int64":
                         raise ValueError(f"{fpath.name}: local_ts_ns dtype {ts.dtype} != int64")
                     if bool(np.any(ts[1:] < ts[:-1])):
                         raise ValueError(f"{fpath.name}: local_ts_ns not non-decreasing")
-                checks[kind] = {"ok": True, "rows": rows, "columns": cols}
+                    extra["first_local_ts_ns"] = int(ts[0])
+                    extra["last_local_ts_ns"] = int(ts[-1])
+                if {"bid_px", "ask_px", "bid_qty", "ask_qty", "mid_px"}.issubset(z.files) and rows > 0:
+                    bp = z["bid_px"]
+                    ap = z["ask_px"]
+                    bq = z["bid_qty"]
+                    aq = z["ask_qty"]
+                    mp = z["mid_px"]
+                    if bool(np.any(~np.isfinite(bp) | ~np.isfinite(ap) | (bp <= 0.0) | (ap <= bp))):
+                        raise ValueError(f"{fpath.name}: invalid or crossed BBO prices")
+                    if bool(np.any(~np.isfinite(bq) | ~np.isfinite(aq) | (bq <= 0.0) | (aq <= 0.0))):
+                        raise ValueError(f"{fpath.name}: non-positive BBO quantities")
+                    if bool(np.any(np.abs(mp - 0.5 * (bp + ap)) > 1e-8 * np.maximum(1.0, mp))):
+                        raise ValueError(f"{fpath.name}: mid_px != 0.5*(bid_px + ask_px)")
+                    extra["mid_min"] = float(mp.min())
+                    extra["mid_max"] = float(mp.max())
+                checks[kind] = {"ok": True, "rows": rows, "columns": cols, **extra}
     return checks
 
 

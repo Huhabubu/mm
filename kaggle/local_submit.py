@@ -22,6 +22,7 @@ ALLOWED_TASKS = frozenset({
     "kaggle/tasks/unified_backtest.py",
     "kaggle/tasks/gdrive_cache_probe.py",
     "kaggle/tasks/convert_and_cache.py",
+    "kaggle/tasks/day1_bybit_acceptance.py",
     "kaggle/tasks/raw_data_audit.py",
     "kaggle/tasks/gate_trade_latency_diag.py",
 })
@@ -225,8 +226,8 @@ def main():
         raise ValueError(f"--cred-dataset is required for {task}")
     if is_cache_probe and not args.cache_cred_dataset:
         raise ValueError("--cache-cred-dataset is required for kaggle/tasks/gdrive_cache_probe.py")
-    if task == "kaggle/tasks/convert_and_cache.py" and not args.cache_cred_dataset:
-        raise ValueError("--cache-cred-dataset is required for kaggle/tasks/convert_and_cache.py")
+    if task in ("kaggle/tasks/convert_and_cache.py", "kaggle/tasks/day1_bybit_acceptance.py") and not args.cache_cred_dataset:
+        raise ValueError(f"--cache-cred-dataset is required for {task}")
     if args.nb_dir.exists() and any(args.nb_dir.iterdir()):
         raise ValueError("--nb-dir must be empty")
     args.nb_dir.mkdir(parents=True, exist_ok=True)

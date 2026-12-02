@@ -205,8 +205,6 @@ def _parse_gate_payload(obj: dict[str, Any], wall_ns: int, base_symbol: str) -> 
 
 
 def _parse_bybit_payload(obj: dict[str, Any], wall_ns: int, base_symbol: str) -> dict[str, Any] | None:
-    from qa_convert import TRADE_FLAG_BYBIT_BT, TRADE_FLAG_RPI
-
     topic = str(obj.get("topic") or "")
     if not topic:
         return None
@@ -239,21 +237,26 @@ def _parse_bybit_payload(obj: dict[str, Any], wall_ns: int, base_symbol: str) ->
         if sym != base_symbol:
             return None
         exch_ms = int(obj.get("cts") or obj.get("ts") or (wall_ns // 1_000_000))
-        bids = _parse_px_qty_pairs(data.get("b") or [])
-        asks = _parse_px_qty_pairs(data.get("a") or [])
+        bids = [(p, q) for p, q in _parse_px_qty_pairs(data.get("b") or []) if q > 0.0 and p > 0.0]
+        asks = [(p, q) for p, q in _parse_px_qty_pairs(data.get("a") or []) if q > 0.0 and p > 0.0]
         if not (bids and asks):
+            return {"kind": "ignored_non_update", "coverage_obj": obj}
+        best_bid = max(bids, key=lambda x: x[0])
+        best_ask = min(asks, key=lambda x: x[0])
+        if best_bid[0] >= best_ask[0]:
             return {"kind": "ignored_non_update", "coverage_obj": obj}
         return {
             "kind": "l1",
             "exch_ts_ns": exch_ms * 1_000_000,
-            "bid_px": bids[0][0],
-            "bid_qty": bids[0][1],
-            "ask_px": asks[0][0],
-            "ask_qty": asks[0][1],
+            "bid_px": best_bid[0],
+            "bid_qty": best_bid[1],
+            "ask_px": best_ask[0],
+            "ask_qty": best_ask[1],
             "coverage_obj": obj,
         }
 
     if topic.startswith("publicTrade."):
+        from qa_convert import TRADE_FLAG_BYBIT_BT, TRADE_FLAG_RPI
         trades = obj.get("data") or []
         if not isinstance(trades, list):
             return None

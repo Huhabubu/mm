@@ -1,0 +1,40 @@
+{
+  "task": "kaggle/tasks/day1_bybit_acceptance.py",
+  "args": [
+    "--config",
+    "configs/tokyo_l2_20261128_bybit_btc_day1_acceptance.json",
+    "--audit-digest",
+    "unified_7day_final_e2b8c52b",
+    "--eligibility-status",
+    "tier1_formal_eligible",
+    "--transfers",
+    "1",
+    "--checkers",
+    "2",
+    "--tpslimit",
+    "2",
+    "--bwlimit",
+    "10M"
+  ],
+  "files": [
+    "configs/tokyo_l2_20261128_bybit_btc_day1_acceptance.json",
+    "scripts/tokyo_l2_eligibility.py",
+    "scripts/tokyo_l2_exchange_adapters.py",
+    "scripts/tokyo_l2_experiment_config.py",
+    "scripts/tokyo_l2_bt_cache.py",
+    "scripts/tokyo_l2_gdrive_cache.py",
+    "scripts/tokyo_l2_research_stages.py",
+    "scripts/tokyo_l2_report_writer.py",
+    "scripts/tokyo_l2_bt_fetch.py",
+    "scripts/tokyo_l2_bt_convert.py",
+    "scripts/tokyo_l2_bt_stream_convert.py",
+    "scripts/core_glft_engine.py",
+    "scripts/core_glft_rules.py",
+    "scripts/glft_calibration.py",
+    "scripts/execution_metrics.py",
+    "scripts/cross_exchange_signal.py",
+    "scripts/fill_quality.py"
+  ],
+  "timeout_minutes": 180,
+  "note": "Day-1 end-to-end acceptance: 2026-11-28 Binance BTC (signal_bbo) + Bybit BTC (maker_market) v2 cache persist/reuse + full-day hftbacktest."
+}

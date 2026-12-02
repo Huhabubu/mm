@@ -313,6 +313,13 @@ def _audit_staged_protocol(
         "production_qa_window_statuses_all_exchanges": statuses,
         "strategy_channels_affected_windows": sorted(strategy_affected_windows),
         "strategy_channel_intervals": strategy_intervals,
+        "independent_strategy_channel_qa_passed": (
+            binding_ok
+            and not [
+                iv for iv in strategy_intervals
+                if iv.get("category") == "confirmed_data_gap"
+            ]
+        ),
         "stage3_strict_qa_passed": (
             binding_ok and not strategy_intervals and statuses.get("passed") == len(windows)
         ),
@@ -727,6 +734,265 @@ def _fetch_and_convert_drive_day(
     }
 
 
+def _fetch_decoupled_v2_day(
+    *,
+    cfg: dict[str, Any],
+    date_utc: str,
+    collector_config_path: Path,
+    cache_input_dir: Path | None,
+    day_scratch: Path,
+    remote_cache: Any | None = None,
+) -> dict[str, Any]:
+    """Fetch and fail-closed verify decoupled per-exchange v2 NPZ caches (`signal_bbo` + `maker_market`)."""
+    import hourly_incremental_qa as archive
+    from data_coverage import effective_config_hash
+    from tokyo_l2_bt_cache import (
+        CACHE_SCHEMA_V2,
+        compute_exchange_cache_key,
+        converter_code_sha256,
+        source_partitions_digest,
+        verify_exchange_cache_dir,
+    )
+    from tokyo_l2_bt_fetch import (
+        WINDOWS_PER_DAY_15M,
+        day_start_s,
+        fetch_meta,
+        find_day_report,
+        integrity_gate,
+    )
+    from tokyo_l2_eligibility import assert_not_holdout_date
+    from tokyo_l2_exchange_adapters import (
+        contract_spec_digest,
+        load_live_contract_from_meta,
+        normalize_contract_spec,
+    )
+    from hftbacktest import event_dtype
+    from hftbacktest.data.validation import validate_event_order
+    import numpy as np
+
+    assert_not_holdout_date(date_utc, stage5c_authorized=bool(cfg["stage5c"].get("authorized", False)))
+
+    sig_ex = cfg["signal_exchange"]
+    mak_ex = cfg["making_exchange"]
+    exchanges = (sig_ex, mak_ex)
+    base_sym = cfg["base_symbol"]
+    mak_native = cfg["making_native_symbol"]
+    day_start_sec = day_start_s(date_utc)
+    day_start_ns = day_start_sec * NS
+    day_end_ns = day_start_ns + DAY_NS
+    tier = str(cfg["cache"].get("tier") or "formal")
+    conv_ver = str(cfg["cache"]["converter_version"])
+    if not conv_ver.endswith("_v2"):
+        conv_ver = conv_ver + "_v2"
+
+    collector_cfg = json.loads(collector_config_path.read_text(encoding="utf-8"))
+    cfg_hash = effective_config_hash(collector_cfg)
+
+    qa_day_info: dict[str, Any] = {"present": False}
+    run_id = ""
+    if QA_DAYS.is_dir():
+        try:
+            rpath = find_day_report(QA_DAYS, date_utc, None)
+            day_doc = json.loads(rpath.read_text(encoding="utf-8"))
+            run_id = str(day_doc["run_id"])
+            gate = integrity_gate(day_doc, exchanges, cfg_hash, date_utc)
+            qa_day_info = {
+                "present": True,
+                "report_file": rpath.name,
+                "run_id": run_id,
+                "production_qa_status_all_exchanges": day_doc.get("qa_status"),
+                "strategy_exchanges_gate": gate,
+            }
+        except Exception as exc:
+            qa_day_info = {"present": False, "error": f"{type(exc).__name__}: {exc}"}
+
+    candidates, disc_mode, warnings, _, index_run_id = archive._discover_verified_candidates(
+        REMOTE, collector_cfg, since_date=date_utc, since_start_s=day_start_sec,
+        run_id_filter=(run_id or None), download_retries=3, sleeper=time.sleep,
+    )
+    if disc_mode != "archive_manifest_index":
+        raise RuntimeError(f"verified archive index unavailable: mode={disc_mode}, warnings={warnings}")
+    sig_cands = sorted(
+        [c for c in candidates if c["exchange"] == sig_ex and c["date_utc"] == date_utc],
+        key=lambda x: str(x["window_id"]),
+    )
+    mak_cands = sorted(
+        [c for c in candidates if c["exchange"] == mak_ex and c["date_utc"] == date_utc],
+        key=lambda x: str(x["window_id"]),
+    )
+    if len(sig_cands) != WINDOWS_PER_DAY_15M or len(mak_cands) != WINDOWS_PER_DAY_15M:
+        raise RuntimeError(
+            f"Incomplete verified archive windows for {date_utc}: "
+            f"{sig_ex}={len(sig_cands)}, {mak_ex}={len(mak_cands)}, need {WINDOWS_PER_DAY_15M}"
+        )
+
+    cands_by_window: dict[str, list[dict[str, Any]]] = {}
+    for c in sig_cands + mak_cands:
+        cands_by_window.setdefault(str(c["window_id"]), []).append(c)
+    protocol_audit = _audit_staged_protocol(cands_by_window, run_id, sig_ex, mak_ex, base_sym)
+
+    meta_root = day_scratch / "meta_root"
+    meta_root.mkdir(parents=True, exist_ok=True)
+    meta_files = fetch_meta(REMOTE, date_utc, exchanges, meta_root)
+
+    cspec_cfg = cfg["contract_spec"]
+    if cspec_cfg["mode"] == "explicit":
+        contract_spec = normalize_contract_spec(cspec_cfg["explicit"])
+        contract_provenance = {"mode": "explicit", "spec_sha256": contract_spec_digest(contract_spec)}
+    else:
+        live = load_live_contract_from_meta(
+            REMOTE, meta_root / "meta", mak_ex, mak_native, day_start_ns,
+            quote_tick_mult=int(cspec_cfg.get("quote_tick_mult", 1)),
+            hbt_tick_size_override=cspec_cfg.get("hbt_tick_size_override"),
+        )
+        contract_spec = live["contract"]
+        contract_provenance = {
+            "mode": "auto_live",
+            "meta_file": live["meta_file"],
+            "reply_wall_ns": live["reply_wall_ns"],
+            "raw_sha256": live["raw_sha256"],
+            "spec_sha256": live["spec_sha256"],
+        }
+
+    import tokyo_l2_bt_stream_convert as _sc_mod
+    scripts_dir = Path(_sc_mod.__file__).resolve().parent
+    conv_sha = converter_code_sha256([
+        scripts_dir / "tokyo_l2_bt_stream_convert.py",
+        scripts_dir / "tokyo_l2_bt_convert.py",
+        scripts_dir / "tokyo_l2_exchange_adapters.py",
+    ])
+    sig_src_sha = source_partitions_digest(sig_cands)
+    mak_src_sha = source_partitions_digest(mak_cands)
+    spec_sha = contract_spec_digest(contract_spec)
+
+    sig_key = compute_exchange_cache_key(
+        exchange=sig_ex, cache_role="signal_bbo", base_symbol=base_sym, date_utc=date_utc,
+        source_sha256=sig_src_sha, converter_sha256=conv_sha, converter_version=conv_ver,
+        contract_spec_sha256="", tier=tier,
+    )
+    mak_key = compute_exchange_cache_key(
+        exchange=mak_ex, cache_role="maker_market", base_symbol=base_sym, date_utc=date_utc,
+        source_sha256=mak_src_sha, converter_sha256=conv_sha, converter_version=conv_ver,
+        contract_spec_sha256=spec_sha, tier=tier,
+    )
+
+    def _resolve_one(
+        exchange: str, role: str, src_sha: str, cspec_sha: str, key: str
+    ) -> tuple[Path, dict[str, Any], str, dict[str, Any] | None]:
+        local_dst = day_scratch / f"v2_{role}_{key}"
+        probes: list[Path] = []
+        if cache_input_dir is not None:
+            probes.extend([
+                Path(cache_input_dir) / exchange / base_sym / date_utc / key,
+                Path(cache_input_dir) / key,
+                Path(cache_input_dir),
+            ])
+        for cand_dir in probes:
+            ok, reason, man = verify_exchange_cache_dir(
+                cand_dir,
+                exchange=exchange, cache_role=role, base_symbol=base_sym, date_utc=date_utc,
+                source_sha256=src_sha, converter_sha256=conv_sha, converter_version=conv_ver,
+                contract_spec_sha256=cspec_sha, tier=tier,
+            )
+            if ok and man is not None:
+                return cand_dir, man, reason, None
+        if remote_cache is not None:
+            ok_r, r_reason, r_man, r_stats = remote_cache.try_fetch_verified_exchange_cache(
+                local_dst,
+                exchange=exchange, cache_role=role, base_symbol=base_sym, date_utc=date_utc,
+                source_sha256=src_sha, converter_sha256=conv_sha, converter_version=conv_ver,
+                contract_spec_sha256=cspec_sha, tier=tier,
+            )
+            if ok_r and r_man is not None:
+                print("REMOTE_CACHE_V2_HIT", date_utc, exchange, role, key, flush=True)
+                return local_dst, r_man, r_reason, r_stats
+            raise RuntimeError(
+                f"Decoupled v2 cache miss for {exchange} {base_sym} {date_utc} ({role}, key={key}): {r_reason}"
+            )
+        raise RuntimeError(f"Decoupled v2 cache unavailable for {exchange} {base_sym} {date_utc} ({role}, key={key})")
+
+    sig_dir, sig_man, sig_reason, sig_rstats = _resolve_one(sig_ex, "signal_bbo", sig_src_sha, "", sig_key)
+    mak_dir, mak_man, mak_reason, mak_rstats = _resolve_one(mak_ex, "maker_market", mak_src_sha, spec_sha, mak_key)
+
+    sig_art = sig_man["artifacts"]["binance_bbo"]
+    mak_hbt_art = mak_man["artifacts"]["follower_l2_hbt"]
+    mak_l1_art = mak_man["artifacts"]["follower_l1_bbo"]
+    arts = {
+        "binance_bbo": sig_dir / sig_art["file"],
+        "follower_l2_hbt": mak_dir / mak_hbt_art["file"],
+        "follower_l1_bbo": mak_dir / mak_l1_art["file"],
+    }
+    if "follower_l2_edges" in mak_man["artifacts"]:
+        arts["follower_l2_edges"] = mak_dir / mak_man["artifacts"]["follower_l2_edges"]["file"]
+
+    # Validate official HBT event ordering on reloaded v2 maker array
+    with np.load(arts["follower_l2_hbt"], allow_pickle=False) as zh:
+        hd = zh["data"]
+        if hd.dtype != event_dtype:
+            raise ValueError(f"v2 follower_l2_hbt dtype mismatch: {hd.dtype}")
+        validate_event_order(hd)
+
+    sig_report = json.loads((sig_dir / sig_man["aux_files"]["stream_report"]["file"]).read_text(encoding="utf-8"))
+    mak_report = json.loads((mak_dir / mak_man["aux_files"]["stream_report"]["file"]).read_text(encoding="utf-8"))
+    merged_stream_report = {
+        **mak_report,
+        "gaps": {**(sig_report.get("gaps") or {}), **(mak_report.get("gaps") or {})},
+        "switches": {**(sig_report.get("switches") or {}), **(mak_report.get("switches") or {})},
+        "exch_ahead_of_local": {
+            **(mak_report.get("exch_ahead_of_local") or {}),
+            "binance_bbo": int((sig_report.get("exch_ahead_of_local") or {}).get(base_sym, 0)),
+        },
+        "signal_bbo_report": {
+            "status": sig_report.get("status"),
+            "failed_items": sig_report.get("failed_items"),
+        },
+    }
+    total_bytes = sum(int(c.get("data_bytes") or 0) for c in sig_cands + mak_cands)
+    return {
+        "date_utc": date_utc,
+        "day_start_ns": day_start_ns,
+        "day_end_ns": day_end_ns,
+        "contract_spec": contract_spec,
+        "contract_provenance": contract_provenance,
+        "converted_dir": mak_dir,
+        "artifacts": arts,
+        "stream_report": merged_stream_report,
+        "cache": {
+            "schema": CACHE_SCHEMA_V2,
+            "tier": tier,
+            "cache_hit": True,
+            "signal_cache_hit": True,
+            "maker_cache_hit": True,
+            "reason": f"v2_decoupled_hit(signal={sig_reason},maker={mak_reason})",
+            "cache_key": f"sig:{sig_key}|mak:{mak_key}",
+            "signal_cache_key": sig_key,
+            "maker_cache_key": mak_key,
+            "signal_source_sha256": sig_src_sha,
+            "maker_source_sha256": mak_src_sha,
+            "converter_sha256": conv_sha,
+            "contract_spec_sha256": spec_sha,
+            "signal_manifest": sig_man,
+            "maker_manifest": mak_man,
+            "signal_remote_fetch": sig_rstats,
+            "maker_remote_fetch": mak_rstats,
+        },
+        "qa_and_data": {
+            "index_effective_run_id": index_run_id,
+            "partitions_verified": len(sig_cands) + len(mak_cands),
+            "compressed_bytes_total": total_bytes,
+            "compressed_gib": round(total_bytes / (2 ** 30), 3),
+            "download_elapsed_s": 0.0,
+            "convert_elapsed_s": 0.0,
+            "meta_files_count": len(meta_files),
+            "qa_day_report": qa_day_info,
+            "protocol_audit": protocol_audit,
+            "stream_status": merged_stream_report.get("status"),
+            "stream_failed_items": merged_stream_report.get("failed_items"),
+            "stream_peak_rss_mb": merged_stream_report.get("peak_rss_mb"),
+        },
+    }
+
+
 def _load_converted_arrays(artifacts: dict[str, Path]) -> dict[str, Any]:
     import numpy as np
 
@@ -758,6 +1024,7 @@ def run_unified_experiment(
     skip_kaggle_setup: bool = False,
 ) -> dict[str, Any]:
     _ensure_sys_path()
+    from tokyo_l2_eligibility import assert_not_holdout_date, build_strategy_isolation_intervals
     from tokyo_l2_experiment_config import load_experiment_config
     from tokyo_l2_research_stages import run_models_on_arrays
     from tokyo_l2_report_writer import write_unified_reports
@@ -797,7 +1064,10 @@ def run_unified_experiment(
             stage5c_lock = json.loads(_resolve_config_path(cfg["stage5c"]["lock_file"]).read_text(encoding="utf-8"))
 
         SCRATCH.mkdir(parents=True, exist_ok=True)
+        use_v2_cache = str(cfg["cache"].get("schema") or "v1").lower() == "v2"
+        iso_cfg = cfg.get("isolation") or {}
         for date_utc in cfg["dates"]["eval_dates"]:
+            assert_not_holdout_date(date_utc, stage5c_authorized=bool(cfg["stage5c"].get("authorized", False)))
             t_day = time.time()
             day_scratch = SCRATCH / f"{date_utc}_{cfg['making_exchange']}_{cfg['base_symbol']}"
             day_scratch.mkdir(parents=True, exist_ok=True)
@@ -807,15 +1077,25 @@ def run_unified_experiment(
                         "Tardis live download stays on frozen legacy scripts; pass converted arrays "
                         "to tokyo_l2_research_stages.run_models_on_arrays for Tardis parity runs."
                     )
-                prep = _fetch_and_convert_drive_day(
-                    cfg=cfg,
-                    date_utc=date_utc,
-                    collector_config_path=collector_config_path,
-                    cache_input_dir=cache_input_dir,
-                    day_scratch=day_scratch,
-                    remote_cache=remote_cache,
-                    upload_to_remote_cache=upload_on_miss,
-                )
+                if use_v2_cache:
+                    prep = _fetch_decoupled_v2_day(
+                        cfg=cfg,
+                        date_utc=date_utc,
+                        collector_config_path=collector_config_path,
+                        cache_input_dir=cache_input_dir,
+                        day_scratch=day_scratch,
+                        remote_cache=remote_cache,
+                    )
+                else:
+                    prep = _fetch_and_convert_drive_day(
+                        cfg=cfg,
+                        date_utc=date_utc,
+                        collector_config_path=collector_config_path,
+                        cache_input_dir=cache_input_dir,
+                        day_scratch=day_scratch,
+                        remote_cache=remote_cache,
+                        upload_to_remote_cache=upload_on_miss,
+                    )
                 anom_diag, episodes, roi_low, roi_high = _inspect_anomalies_and_book(
                     prep["artifacts"]["follower_l2_hbt"],
                     prep["stream_report"],
@@ -825,6 +1105,24 @@ def run_unified_experiment(
                     prep["day_start_ns"],
                     prep["day_end_ns"],
                 )
+                iso_tuples: list[tuple[int, int]] = []
+                iso_records: list[dict[str, Any]] = []
+                if bool(iso_cfg.get("enabled", False)):
+                    iso_tuples, iso_records = build_strategy_isolation_intervals(
+                        signal_exchange=cfg["signal_exchange"],
+                        making_exchange=cfg["making_exchange"],
+                        base_symbol=cfg["base_symbol"],
+                        day_start_ns=prep["day_start_ns"],
+                        day_end_ns=prep["day_end_ns"],
+                        stream_report=prep["stream_report"],
+                        protocol_intervals=prep["qa_and_data"]["protocol_audit"].get("strategy_channel_intervals") or [],
+                        date_utc=date_utc,
+                        unplanned_recovery_ns=int(iso_cfg.get("unplanned_recovery_ns", 1_000_000_000)),
+                        planned_recovery_ns=int(iso_cfg.get("planned_recovery_ns", 500_000_000)),
+                        include_planned_depth_clears=bool(iso_cfg.get("include_planned_depth_clears", True)),
+                    )
+                anom_diag["isolation_enabled"] = bool(iso_cfg.get("enabled", False))
+                anom_diag["isolation_intervals"] = iso_records
                 arrays = _load_converted_arrays(prep["artifacts"])
                 research = run_models_on_arrays(
                     config=cfg,
@@ -841,6 +1139,7 @@ def run_unified_experiment(
                     roi_low=roi_low,
                     roi_high=roi_high,
                     episodes=episodes,
+                    isolation_intervals=iso_tuples,
                     stage4_lock=stage4_lock,
                     stage5c_lock=stage5c_lock,
                 )
