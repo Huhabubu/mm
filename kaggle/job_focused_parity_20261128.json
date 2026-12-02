@@ -1,0 +1,27 @@
+{
+  "task": "kaggle/tasks/convert_and_cache.py",
+  "args": [
+    "--dates",
+    "2026-11-28",
+    "--focused-verify-date",
+    "2026-11-28",
+    "--symbols",
+    "BTC",
+    "ETH",
+    "SOL",
+    "XRP",
+    "DOGE",
+    "SUI"
+  ],
+  "files": [
+    "scripts/tokyo_l2_eligibility.py",
+    "scripts/tokyo_l2_exchange_adapters.py",
+    "scripts/tokyo_l2_bt_cache.py",
+    "scripts/tokyo_l2_gdrive_cache.py",
+    "scripts/tokyo_l2_bt_fetch.py",
+    "scripts/tokyo_l2_bt_convert.py",
+    "scripts/tokyo_l2_bt_stream_convert.py"
+  ],
+  "timeout_minutes": 45,
+  "note": "Section 6.1 focused real-data parity check on 2026-11-28T00:00Z + T12:00Z across all 6 symbols (Binance + Bybit) before launching full Batch A/B."
+}

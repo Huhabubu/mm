@@ -234,6 +234,7 @@ def compute_exchange_cache_key(
     converter_version: str,
     contract_spec_sha256: str | None = None,
     tier: str = "formal",
+    cross_day_seed_sha256: str | None = None,
 ) -> str:
     if cache_role not in VALID_CACHE_ROLES:
         raise ValueError(f"invalid cache_role={cache_role!r}")
@@ -251,6 +252,8 @@ def compute_exchange_cache_key(
         "converter_version": converter_version,
         "contract_spec_sha256": contract_spec_sha256 or "",
     }
+    if cross_day_seed_sha256:
+        payload["cross_day_seed_sha256"] = str(cross_day_seed_sha256)
     return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()[:24]
 
 
@@ -276,14 +279,19 @@ def write_exchange_cache_manifest(
     dependency_versions: dict[str, Any] | None = None,
     qa_binding: dict[str, Any] | None = None,
     eligibility_status: str = "",
+    cross_day_seed_sha256: str | None = None,
+    cross_day_seed_provenance: dict[str, Any] | None = None,
+    allow_known_gaps_for_formal: bool = False,
 ) -> dict[str, Any]:
     """Write a self-verifying v2 per-exchange `cache_manifest.json`."""
     if cache_role not in VALID_CACHE_ROLES:
         raise ValueError(f"invalid cache_role={cache_role!r}")
     if tier not in VALID_CACHE_TIERS:
         raise ValueError(f"invalid tier={tier!r}")
-    if tier == "formal" and stream_status != "ok":
-        raise ValueError(f"refusing to write formal cache manifest with stream_status={stream_status!r}")
+    if tier == "formal":
+        allowed_formal = ("ok", "ok_with_known_gaps") if allow_known_gaps_for_formal else ("ok",)
+        if stream_status not in allowed_formal:
+            raise ValueError(f"refusing to write formal cache manifest with stream_status={stream_status!r}")
 
     converted_dir = Path(converted_dir)
     if Path(report_file).name != report_file or not (converted_dir / report_file).is_file():
@@ -327,6 +335,7 @@ def write_exchange_cache_manifest(
             "sha256": sha256_file(converted_dir / contract_spec_file),
         }
 
+    seed_sha = str(cross_day_seed_sha256 or "")
     cache_key = compute_exchange_cache_key(
         exchange=exchange,
         cache_role=cache_role,
@@ -337,8 +346,9 @@ def write_exchange_cache_manifest(
         converter_version=converter_version,
         contract_spec_sha256=contract_spec_sha256,
         tier=tier,
+        cross_day_seed_sha256=seed_sha or None,
     )
-    manifest = {
+    manifest: dict[str, Any] = {
         "schema": CACHE_SCHEMA_V2,
         "tier": tier,
         "cache_key": cache_key,
@@ -354,6 +364,9 @@ def write_exchange_cache_manifest(
         "dependency_versions": dict(dependency_versions or {}),
         "contract_spec_sha256": contract_spec_sha256 or "",
         "contract_spec_summary": contract_spec_summary,
+        "cross_day_seed_sha256": seed_sha,
+        "cross_day_seed_provenance": cross_day_seed_provenance,
+        "formal_bounded_gaps_allowed": bool(allow_known_gaps_for_formal and stream_status == "ok_with_known_gaps"),
         "qa_binding": dict(qa_binding or {}),
         "eligibility_status": str(eligibility_status or ""),
         "stream_status": stream_status,
@@ -380,6 +393,7 @@ def verify_exchange_cache_dir(
     contract_spec_sha256: str | None = None,
     tier: str = "formal",
     expected_qa_rules_sha: str | None = None,
+    cross_day_seed_sha256: str | None = None,
 ) -> tuple[bool, str, dict[str, Any] | None]:
     """Fail-closed verification of a decoupled per-exchange v2 cache directory."""
     cache_dir = Path(cache_dir)
@@ -407,8 +421,16 @@ def verify_exchange_cache_dir(
         if manifest.get(k) != exp:
             return False, f"cache_mismatch:{k}", None
 
-    if tier == "formal" and manifest.get("stream_status") != "ok":
-        return False, f"formal_cache_invalid_stream_status:{manifest.get('stream_status')}", None
+    exp_seed_sha = str(cross_day_seed_sha256 or "")
+    got_seed_sha = str(manifest.get("cross_day_seed_sha256") or "")
+    if got_seed_sha != exp_seed_sha:
+        return False, "cache_mismatch:cross_day_seed_sha256", None
+
+    if tier == "formal":
+        st = manifest.get("stream_status")
+        ok_bounded = st == "ok_with_known_gaps" and bool(manifest.get("formal_bounded_gaps_allowed"))
+        if st != "ok" and not ok_bounded:
+            return False, f"formal_cache_invalid_stream_status:{st}", None
 
     if expected_qa_rules_sha:
         qa_b = manifest.get("qa_binding") or {}
@@ -425,6 +447,7 @@ def verify_exchange_cache_dir(
         converter_version=converter_version,
         contract_spec_sha256=contract_spec_sha256,
         tier=tier,
+        cross_day_seed_sha256=exp_seed_sha or None,
     )
     if manifest.get("cache_key") != expected_key:
         return False, "cache_mismatch:cache_key", None

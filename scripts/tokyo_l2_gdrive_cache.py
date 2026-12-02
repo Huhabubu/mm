@@ -886,9 +886,11 @@ class GDriveCacheClient:
         contract_spec_sha256: str | None = None,
         tier: str = "formal",
         expected_qa_rules_sha: str | None = None,
+        cross_day_seed_sha256: str | None = None,
     ) -> tuple[bool, str, dict[str, Any] | None, dict[str, Any]]:
         """Fail-closed download and SHA-256 verification of a decoupled per-exchange v2 cache."""
         local_dir = Path(local_dir)
+        seed_sha = str(cross_day_seed_sha256 or "")
         cache_key = compute_exchange_cache_key(
             exchange=exchange,
             cache_role=cache_role,
@@ -899,6 +901,7 @@ class GDriveCacheClient:
             converter_version=converter_version,
             contract_spec_sha256=contract_spec_sha256,
             tier=tier,
+            cross_day_seed_sha256=seed_sha or None,
         )
         remote_dir = self.remote_exchange_cache_dir(
             exchange=exchange,
@@ -963,6 +966,11 @@ class GDriveCacheClient:
                 stats["download_elapsed_s"] = round(time.time() - t0, 2)
                 return False, f"remote_v2_mismatch:{k}", None, stats
 
+        if str(manifest.get("cross_day_seed_sha256") or "") != seed_sha:
+            shutil.rmtree(local_dir, ignore_errors=True)
+            stats["download_elapsed_s"] = round(time.time() - t0, 2)
+            return False, "remote_v2_mismatch:cross_day_seed_sha256", None, stats
+
         if expected_qa_rules_sha:
             if (manifest.get("qa_binding") or {}).get("expected_protocol_rules_sha") != expected_qa_rules_sha:
                 shutil.rmtree(local_dir, ignore_errors=True)
@@ -1020,6 +1028,7 @@ class GDriveCacheClient:
             contract_spec_sha256=contract_spec_sha256,
             tier=tier,
             expected_qa_rules_sha=expected_qa_rules_sha,
+            cross_day_seed_sha256=seed_sha or None,
         )
         if not ok or verified_man is None:
             shutil.rmtree(local_dir, ignore_errors=True)
@@ -1174,4 +1183,156 @@ class GDriveCacheClient:
             "files": verified_files,
             "manifest_roundtrip_sha256_verified": True,
         }
+
+    # ------------------------------------------------------------------
+    # Cross-day verified L2 book seed persistence (`converted_hbt/_cross_day_seeds/...`)
+    # ------------------------------------------------------------------
+
+    def remote_cross_day_seed_dir(
+        self,
+        *,
+        exchange: str,
+        base_symbol: str,
+        source_date_utc: str,
+    ) -> str:
+        return "/".join([FORMAL_DECOUPLED_PREFIX, "_cross_day_seeds", exchange, base_symbol, source_date_utc])
+
+    def remote_cross_day_seed_file(
+        self,
+        *,
+        exchange: str,
+        base_symbol: str,
+        source_date_utc: str,
+    ) -> tuple[str, str]:
+        rdir = self.remote_cross_day_seed_dir(
+            exchange=exchange, base_symbol=base_symbol, source_date_utc=source_date_utc,
+        )
+        fname = f"cross_day_seed_{exchange}_{base_symbol}_{source_date_utc}.json"
+        return rdir, fname
+
+    def upload_and_verify_cross_day_seed(
+        self,
+        local_seed_path: Path,
+        *,
+        exchange: str,
+        base_symbol: str,
+        source_date_utc: str,
+    ) -> dict[str, Any]:
+        """Upload a verified end-of-day L2 seed JSON to `gdrive_cache` and verify MD5 + SHA-256."""
+        local_seed_path = Path(local_seed_path)
+        if not local_seed_path.is_file():
+            raise FileNotFoundError(f"missing local cross-day seed file: {local_seed_path}")
+        rdir, fname = self.remote_cross_day_seed_file(
+            exchange=exchange, base_symbol=base_symbol, source_date_utc=source_date_utc,
+        )
+        local_bytes = local_seed_path.stat().st_size
+        local_md5 = md5_file(local_seed_path)
+        local_sha = sha256_file(local_seed_path)
+
+        t0 = time.time()
+        self._run_rclone(
+            ["mkdir", *self.download_throttle_flags(), f"{CACHE_REMOTE_NAME}:{rdir}"],
+            timeout=300,
+            check=True,
+        )
+        self._run_rclone(
+            [
+                "copyto",
+                *self.upload_throttle_flags(),
+                *self._retry_flags(),
+                str(local_seed_path),
+                f"{CACHE_REMOTE_NAME}:{rdir}/{fname}",
+            ],
+            timeout=600,
+            check=True,
+        )
+        upload_elapsed = round(time.time() - t0, 2)
+
+        t_ver = time.time()
+        remote_entries = self.list_remote_files(rdir)
+        entry = next((e for e in remote_entries if str(e.get("Name") or "") == fname), None)
+        if entry is None:
+            raise RuntimeError(f"cross-day seed verification failed: missing {rdir}/{fname}")
+        r_size = int(entry.get("Size", -1))
+        r_md5 = str((entry.get("Hashes") or {}).get("md5") or "").lower()
+        if r_size != local_bytes or (r_md5 and r_md5 != local_md5):
+            raise RuntimeError(
+                f"cross-day seed mismatch for {fname}: size={r_size}/{local_bytes}, md5={r_md5}/{local_md5}"
+            )
+        with tempfile.TemporaryDirectory(prefix="tokyo_l2_seed_verify_") as td:
+            dl = Path(td) / fname
+            self._run_rclone(
+                [
+                    "copyto",
+                    *self.download_throttle_flags(),
+                    *self._retry_flags(),
+                    f"{CACHE_REMOTE_NAME}:{rdir}/{fname}",
+                    str(dl),
+                ],
+                timeout=300,
+                check=True,
+            )
+            if sha256_file(dl) != local_sha:
+                raise RuntimeError(f"cross-day seed roundtrip SHA-256 mismatch for {fname}")
+        return {
+            "uploaded": True,
+            "verified": True,
+            "remote_path": f"{rdir}/{fname}",
+            "bytes": local_bytes,
+            "md5": local_md5,
+            "file_sha256": local_sha,
+            "upload_elapsed_s": upload_elapsed,
+            "verify_elapsed_s": round(time.time() - t_ver, 2),
+        }
+
+    def try_fetch_verified_cross_day_seed(
+        self,
+        local_seed_path: Path,
+        *,
+        exchange: str,
+        base_symbol: str,
+        source_date_utc: str,
+    ) -> tuple[bool, str, dict[str, Any] | None]:
+        """Download a cross-day L2 seed JSON from `gdrive_cache` and verify its internal payload SHA-256."""
+        local_seed_path = Path(local_seed_path)
+        local_seed_path.parent.mkdir(parents=True, exist_ok=True)
+        rdir, fname = self.remote_cross_day_seed_file(
+            exchange=exchange, base_symbol=base_symbol, source_date_utc=source_date_utc,
+        )
+        proc = self._run_rclone(
+            [
+                "copyto",
+                *self.download_throttle_flags(),
+                *self._retry_flags(),
+                f"{CACHE_REMOTE_NAME}:{rdir}/{fname}",
+                str(local_seed_path),
+            ],
+            timeout=300,
+            check=False,
+        )
+        if proc.returncode != 0 or not local_seed_path.is_file():
+            if local_seed_path.exists():
+                local_seed_path.unlink()
+            return False, "remote_cross_day_seed_miss", None
+        try:
+            doc = json.loads(local_seed_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            local_seed_path.unlink(missing_ok=True)
+            return False, f"unreadable_cross_day_seed:{type(exc).__name__}", None
+        if doc.get("schema") != "tokyo_l2_cross_day_book_seed_v1":
+            return False, f"invalid_seed_schema:{doc.get('schema')}", None
+        if (
+            doc.get("exchange") != exchange
+            or doc.get("base_symbol") != base_symbol
+            or doc.get("source_date_utc") != source_date_utc
+        ):
+            return False, "seed_identity_mismatch", None
+        core = {k: doc[k] for k in sorted(doc.keys()) if k != "seed_payload_sha256"}
+        calc = hashlib.sha256(
+            json.dumps(core, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
+        if calc != str(doc.get("seed_payload_sha256") or ""):
+            return False, "seed_payload_sha256_mismatch", None
+        return True, "remote_cross_day_seed_verified", doc
+
 

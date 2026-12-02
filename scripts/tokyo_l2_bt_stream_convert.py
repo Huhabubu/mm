@@ -294,6 +294,22 @@ def discover_partitions(fetched: Path, making_exchange: str = FOLLOWER) -> list[
     return out
 
 
+CROSS_DAY_SEED_SCHEMA = "tokyo_l2_cross_day_book_seed_v1"
+ECONOMIC_CONTRACT_FIELDS = ("tick_size", "lot_size", "min_qty", "contract_multiplier", "legal_tick_size")
+
+
+def extract_economic_contract_spec(spec: dict[str, Any] | None) -> dict[str, Any]:
+    """Extract ONLY economic contract fields (ignoring meta filename, wall clock, raw hash)."""
+    if not isinstance(spec, dict):
+        return {}
+    out: dict[str, Any] = {}
+    for k in ECONOMIC_CONTRACT_FIELDS:
+        if k in spec and spec[k] is not None:
+            v = spec[k]
+            out[k] = round(float(v), 12) if isinstance(v, (int, float)) else v
+    return out
+
+
 class StreamConverter:
     def __init__(
         self,
@@ -302,9 +318,11 @@ class StreamConverter:
         coverage_date: str | None = None,
         making_exchange: str = FOLLOWER,
         include_leader: bool = True,
+        allow_midday_snapshot_init: bool = False,
     ):
         self.making_exchange = str(making_exchange)
         self.include_leader = bool(include_leader)
+        self.allow_midday_snapshot_init = bool(allow_midday_snapshot_init)
         if self.making_exchange == FOLLOWER:
             base, binance_sym, follower_sym = native_symbols(gate_symbol)
             cmp_fields = TRADE_COMPARE_FIELDS
@@ -343,12 +361,18 @@ class StreamConverter:
             compare_fields=cmp_fields,
             strict_handover_only=(self.making_exchange == FOLLOWER),
         )
-        self.init_exclusion = {"frames": 0, "first_local_ts": None, "last_local_ts": None}
+        self.init_exclusion = {
+            "frames": 0, "first_local_ts": None, "last_local_ts": None,
+            "skipped_trades": 0, "skipped_l1": 0,
+        }
         self.initial_gate_window = None
         self.current_gate_window = None
         self.initial_exemption_closed = False
         self.execution_unavailable_intervals = []
         self.pending_confirmation = None
+        self.last_book_exch_ts: int = 0
+        self.first_real_snapshot_wall_ns: int | None = None
+        self.cross_day_seed_info: dict[str, Any] | None = None
         self.failed: Counter = Counter()
         self.failed_samples: list[str] = []
         self.day_gaps: dict[str, list[dict[str, Any]]] = {}
@@ -391,6 +415,219 @@ class StreamConverter:
             self.execution_unavailable_intervals.append(iv)
             self.pending_confirmation = iv
         return self.pending_confirmation
+
+    def export_cross_day_seed(
+        self,
+        *,
+        source_date_utc: str,
+        source_sha256: str,
+        converter_sha256: str,
+        converter_version: str,
+        contract_spec: dict[str, Any],
+        source_stream_status: str = "ok",
+    ) -> dict[str, Any]:
+        """Export a self-verifying end-of-day L2 market-state seed for next-day continuity."""
+        buf = self.gate
+        making_ex = getattr(self, "making_exchange", FOLLOWER)
+        st = self.ex[making_ex]
+        anchor = buf.follower_depth_anchor
+        invalid_reasons: list[str] = []
+        if not buf.seen_snapshot:
+            invalid_reasons.append("no_snapshot_seen")
+        if anchor is None:
+            invalid_reasons.append("missing_depth_anchor")
+        elif not anchor.get("boot_id") or not anchor.get("conn_id") or anchor.get("seq") is None:
+            invalid_reasons.append("incomplete_depth_anchor")
+        if not buf.bids or not buf.asks:
+            invalid_reasons.append("empty_book_side")
+        best_bid = max(buf.bids) if buf.bids else None
+        best_ask = min(buf.asks) if buf.asks else None
+        if best_bid is not None and best_ask is not None and best_bid >= best_ask:
+            invalid_reasons.append("crossed_end_of_day_book")
+        if buf.unrebuildable_depth_reasons:
+            invalid_reasons.append("unrebuildable_depth_present:" + ",".join(buf.unrebuildable_depth_reasons))
+        open_depth_unavail = [
+            iv for iv in buf.depth_unavailable_intervals
+            if iv.get("end_wall_ns") is None or int(iv.get("end_wall_ns") or 0) < 0
+        ]
+        if open_depth_unavail:
+            invalid_reasons.append("open_depth_unavailable_at_eod")
+        if self.pending_confirmation is not None:
+            invalid_reasons.append("pending_snapshot_confirmation_at_eod")
+        open_gaps = [
+            g for gl in self.day_gaps.values() for g in gl
+            if g.get("end_wall_ns") is None
+        ]
+        if open_gaps:
+            invalid_reasons.append("open_gap_at_eod")
+        if self.local_loss_partitions:
+            invalid_reasons.append("local_loss_partitions_present")
+        if self.failed:
+            invalid_reasons.append("converter_failures_present:" + ",".join(sorted(self.failed.keys())))
+
+        last_part = self.parts[-1] if self.parts else {}
+        bids_sorted = [[float(px), float(qty)] for px, qty in sorted(buf.bids.items(), reverse=True) if qty > 0.0]
+        asks_sorted = [[float(px), float(qty)] for px, qty in sorted(buf.asks.items()) if qty > 0.0]
+        core: dict[str, Any] = {
+            "schema": CROSS_DAY_SEED_SCHEMA,
+            "exchange": making_ex,
+            "base_symbol": self.base,
+            "native_symbol": getattr(self, "follower_symbol", self.gate_symbol),
+            "source_date_utc": str(source_date_utc),
+            "source_sha256": str(source_sha256),
+            "converter_sha256": str(converter_sha256),
+            "converter_version": str(converter_version),
+            "source_stream_status": str(source_stream_status),
+            "last_partition_window_id": last_part.get("window_id"),
+            "last_partition_file": last_part.get("data_file"),
+            "book_valid": len(invalid_reasons) == 0,
+            "book_invalid_reasons": invalid_reasons,
+            "bid_levels": len(bids_sorted),
+            "ask_levels": len(asks_sorted),
+            "best_bid": best_bid,
+            "best_ask": best_ask,
+            "bids": bids_sorted,
+            "asks": asks_sorted,
+            "anchor": None if anchor is None else {
+                "boot_id": str(anchor.get("boot_id") or ""),
+                "conn_id": str(anchor.get("conn_id") or ""),
+                "epoch": int(anchor.get("epoch", 0)),
+                "seq": int(anchor["seq"]) if anchor.get("seq") is not None else None,
+            },
+            "exchange_state": {
+                "prev_boot": st.prev_boot,
+                "prev_file_last_rx_seq": st.prev_file_last_rx_seq,
+                "prev_file_had_late_frames": bool(st.prev_file_had_late_frames),
+                "last_local_ts": int(buf.last_local_ts),
+                "last_exch_ts": int(buf.last_exch_ts),
+                "last_book_local_ts": int(buf.last_book_local_ts),
+                "last_book_exch_ts": int(getattr(self, "last_book_exch_ts", 0)),
+                "switches_count": int(self.day_switches.get(f"{making_ex}|{source_date_utc}", 0)),
+                "open_gaps_count": len(open_gaps),
+                "open_depth_unavailable_count": len(open_depth_unavail),
+            },
+            "economic_contract_spec": extract_economic_contract_spec(contract_spec),
+        }
+        payload_sha = hashlib.sha256(
+            json.dumps(core, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
+        return {**core, "seed_payload_sha256": payload_sha}
+
+    def inject_cross_day_seed(
+        self,
+        seed: dict[str, Any],
+        *,
+        day_start_ns: int,
+        parts_dir: Path,
+    ) -> dict[str, Any]:
+        """Initialize L2 book and HBT snapshot rows from a verified previous-day end-of-day seed."""
+        if self.parts:
+            raise RuntimeError("inject_cross_day_seed must be called before processing any partitions")
+        if seed.get("schema") != CROSS_DAY_SEED_SCHEMA:
+            raise ValueError(f"unsupported cross-day seed schema: {seed.get('schema')!r}")
+        if not seed.get("book_valid"):
+            raise ValueError(f"refusing to inject invalid cross-day seed: {seed.get('book_invalid_reasons')}")
+        making_ex = getattr(self, "making_exchange", FOLLOWER)
+        if seed.get("exchange") != making_ex or seed.get("base_symbol") != self.base:
+            raise ValueError(
+                f"cross-day seed identity mismatch: seed=({seed.get('exchange')},{seed.get('base_symbol')}) "
+                f"vs conv=({making_ex},{self.base})"
+            )
+        core = {k: seed[k] for k in sorted(seed.keys()) if k != "seed_payload_sha256"}
+        calc_sha = hashlib.sha256(
+            json.dumps(core, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
+        if calc_sha != str(seed.get("seed_payload_sha256") or ""):
+            raise ValueError("cross-day seed payload SHA-256 verification failed")
+
+        bids = [(float(px), float(qty)) for px, qty in seed["bids"] if float(qty) > 0.0]
+        asks = [(float(px), float(qty)) for px, qty in seed["asks"] if float(qty) > 0.0]
+        if not bids or not asks:
+            raise ValueError("cross-day seed has empty bids or asks")
+        best_bid = max(px for px, _ in bids)
+        best_ask = min(px for px, _ in asks)
+        if best_bid >= best_ask:
+            raise ValueError(f"cross-day seed is crossed: best_bid={best_bid} >= best_ask={best_ask}")
+
+        exs = seed["exchange_state"]
+        seed_local_ts = int(exs.get("last_book_local_ts") or exs.get("last_local_ts") or (day_start_ns - 1))
+        if seed_local_ts >= day_start_ns:
+            seed_local_ts = day_start_ns - 1
+        raw_book_exch_ts = int(exs.get("last_book_exch_ts") or exs.get("last_exch_ts") or seed_local_ts)
+        seed_exch_ts = min(raw_book_exch_ts, seed_local_ts)
+
+        buf = self.gate
+        buf.bids.clear()
+        buf.asks.clear()
+        for px, qty in bids:
+            buf.bids[px] = qty
+            buf.hbt_rows.append((DEPTH_SNAPSHOT_EVENT | BUY_EVENT, seed_exch_ts, seed_local_ts, px, qty, 0, 0, 0.0))
+        for px, qty in asks:
+            buf.asks[px] = qty
+            buf.hbt_rows.append((DEPTH_SNAPSHOT_EVENT | SELL_EVENT, seed_exch_ts, seed_local_ts, px, qty, 0, 0, 0.0))
+        buf.seen_snapshot = True
+        buf.follower_depth_anchor = {
+            "boot_id": str(seed["anchor"]["boot_id"]),
+            "conn_id": str(seed["anchor"]["conn_id"]),
+            "epoch": int(seed["anchor"]["epoch"]),
+            "seq": int(seed["anchor"]["seq"]),
+            "awaiting_delta": False,
+        }
+        buf.last_exch_ts = seed_exch_ts
+        buf.last_local_ts = seed_local_ts
+        buf.last_book_local_ts = seed_local_ts
+        self.last_book_exch_ts = seed_exch_ts
+        self.initial_exemption_closed = True
+
+        sorted_bids = sorted(buf.bids.keys(), reverse=True)
+        sorted_asks = sorted(buf.asks.keys())
+        buf.edge_samples.append((
+            seed_local_ts,
+            sorted_bids[0], sorted_bids[min(49, len(sorted_bids) - 1)],
+            sorted_asks[0], sorted_asks[min(49, len(sorted_asks) - 1)],
+            len(sorted_bids), len(sorted_asks),
+        ))
+
+        # Drain seeded initial rows into part 0 so subsequent partitions stay 100% offset-contiguous
+        parts_dir = Path(parts_dir)
+        parts_dir.mkdir(parents=True, exist_ok=True)
+        hbt = buf.hbt_rows.drain()
+        l1 = buf.bbo_rows.drain()
+        edges = buf.edge_samples.drain()
+        name = f"{making_ex}_seed_{seed['source_date_utc'].replace('-', '')}_0000"
+        tmp = parts_dir / f"{name}.tmp.npz"
+        np.savez_compressed(tmp, hbt_raw=hbt, l1=l1, edges=edges, hbt_offset=np.array([0], dtype=np.int64))
+        path = parts_dir / f"{name}.npz"
+        tmp.replace(path)
+        self.parts.append({
+            "exchange": making_ex,
+            "window_id": f"{seed['source_date_utc']}T24:00Z_seed",
+            "date_utc": str(seed["source_date_utc"]),
+            "boot_id": str(seed["anchor"]["boot_id"]),
+            "data_file": f"cross_day_seed_{making_ex}_{self.base}_{seed['source_date_utc']}.json",
+            "data_sha256": str(seed["seed_payload_sha256"]),
+            "data_bytes": 0,
+            "part_file": path.name,
+            "part_sha256": sha256_file(path),
+            "rows": {"hbt_raw": int(len(hbt)), "l1": int(len(l1)), "edges": int(len(edges)), "hbt_offset": 0},
+            "counts": {"seed_snapshot_rows": int(len(hbt))},
+            "is_cross_day_seed_part": True,
+        })
+        self.cross_day_seed_info = {
+            "used": True,
+            "schema": CROSS_DAY_SEED_SCHEMA,
+            "source_date_utc": str(seed["source_date_utc"]),
+            "source_sha256": str(seed["source_sha256"]),
+            "seed_payload_sha256": str(seed["seed_payload_sha256"]),
+            "anchor": dict(seed["anchor"]),
+            "seed_exch_ts_ns": seed_exch_ts,
+            "seed_local_ts_ns": seed_local_ts,
+            "bid_levels": len(bids),
+            "ask_levels": len(asks),
+            "best_bid": best_bid,
+            "best_ask": best_ask,
+        }
+        return dict(self.cross_day_seed_info)
 
     # ------------------------------------------------------------------- META
     def _gate_meta(self, obj: dict[str, Any], ev: str, is_all: bool, wall: int, boot: str, conn: str, epoch: int) -> None:
@@ -495,7 +732,8 @@ class StreamConverter:
         buf = self.gate
         is_full = bool(item["is_snapshot"])
         if not buf.seen_snapshot and not is_full:
-            if self.current_gate_window != self.initial_gate_window or self.initial_exemption_closed:
+            allow_midday = bool(getattr(self, "allow_midday_snapshot_init", False))
+            if not allow_midday and (self.current_gate_window != self.initial_gate_window or self.initial_exemption_closed):
                 self._fail("initialization_exemption_outside_sample_start", str(wall))
                 self.initial_exemption_closed = True
                 return
@@ -507,14 +745,19 @@ class StreamConverter:
             return
         c["obu_snapshot" if is_full else "obu_delta"] += 1
         before_errors = len(buf.unrebuildable_depth_intervals)
+        exch_ts_ns = int(item["exch_ts_ns"])
         _validate_and_apply_follower_depth(
             buf=buf, exchange=self.making_exchange, rec={"boot_id": boot, "conn_id": conn, "epoch": epoch},
             is_snap=is_full, seq=item["seq"], parent=item["parent"],
-            exch_ts=int(item["exch_ts_ns"]), local_ts=wall,
+            exch_ts=exch_ts_ns, local_ts=wall,
             raw_bids=item["raw_bids"], raw_asks=item["raw_asks"],
         )
         anchor = buf.follower_depth_anchor
         valid = anchor is not None and len(buf.unrebuildable_depth_intervals) == before_errors
+        if valid:
+            self.last_book_exch_ts = max(int(getattr(self, "last_book_exch_ts", 0)), exch_ts_ns)
+            if is_full and getattr(self, "first_real_snapshot_wall_ns", None) is None:
+                self.first_real_snapshot_wall_ns = wall
         if not valid:
             self.initial_exemption_closed = True
             self._block_execution(wall, "depth_validation_failed")["snapshot_wall_ns"] = None
@@ -550,6 +793,108 @@ class StreamConverter:
             c["trades_emitted"] += 1
         self.trades.resolve(wall)
 
+    def _ingest_follower_meta_record(
+        self,
+        obj: dict[str, Any],
+        *,
+        exchange: str,
+        wall: int,
+        boot: str,
+        conn: str,
+        epoch: int,
+    ) -> tuple[int, int]:
+        """Process one decoded META dict for a non-leader making exchange. Returns (recorded_local_loss, dropped)."""
+        ev = str(obj.get("event") or "")
+        sym = str(obj.get("symbol") or "ALL").strip()
+        is_all = not sym or sym.upper() == "ALL"
+        if ev in CONNECTION_EVENTS:
+            self.trades.add_event(wall)
+        if not (is_all or base_asset(sym) == self.base):
+            self.other_symbol_meta[f"{exchange}:{ev}"] += 1
+            return 0, 0
+        recorded_local_loss = dropped_frames = 0
+        date = self._date(wall)
+        gk = f"{exchange}|{date}"
+        if ev == "GAP_START":
+            self.day_gaps.setdefault(gk, []).append(
+                {"start_wall_ns": wall, "end_wall_ns": None, "reason": obj.get("reason", "")})
+        elif ev == "GAP_END":
+            gaps = self.day_gaps.setdefault(gk, [])
+            if gaps and gaps[-1]["end_wall_ns"] is None:
+                gaps[-1]["end_wall_ns"] = wall
+            else:
+                gaps.append({"start_wall_ns": None, "end_wall_ns": wall, "reason": "gap_end_cross_day"})
+        elif ev == "LOCAL_LOSS":
+            dropped = int(obj.get("dropped_frames", obj.get("dropped", 1)))
+            recorded_local_loss += 1
+            dropped_frames += dropped
+            self.day_local_loss.setdefault(gk, []).append(
+                {"wall_ns": wall, "dropped": dropped, "reason": obj.get("reason", "")})
+        elif ev == "LATE_FRAME_REJECTED":
+            dropped = int(obj.get("dropped_frames", 1))
+            wid = str(obj.get("target_window_id") or obj.get("loss_attributed_window_id") or "")
+            recorded_local_loss += 1
+            dropped_frames += dropped
+            self.day_local_loss.setdefault(f"{exchange}|{wid[:10] if len(wid) >= 10 else date}", []).append(
+                {"wall_ns": int(obj.get("orig_recv_wall_ns") or wall), "dropped": dropped,
+                 "reason": f"late_frame_rejected_for_{wid or 'prior_window'}"})
+        elif ev == "SWITCH":
+            self.day_switches[gk] += 1
+        self._gate_meta(obj, ev, is_all, wall, boot, conn, epoch)
+        return recorded_local_loss, dropped_frames
+
+    def _ingest_follower_parsed_record(
+        self,
+        parsed: dict[str, Any],
+        *,
+        exchange: str,
+        kind: str,
+        wall: int,
+        boot: str,
+        conn: str,
+        epoch: int,
+        coverage: Any | None,
+        c: Counter,
+    ) -> None:
+        """Apply one already-parsed non-Gate follower message (shared by single- and multi-symbol paths)."""
+        if coverage is not None:
+            coverage.observe_record(exchange, {"kind": kind, "recv_wall_ns": wall, "payload": parsed["coverage_obj"]})
+        pkind = parsed["kind"]
+        if pkind == "ignored_non_update":
+            c["non_update_frames"] += 1
+            return
+        self.dates_seen.add((exchange, self._date(wall)))
+        pre_midday = bool(getattr(self, "allow_midday_snapshot_init", False)) and not self.gate.seen_snapshot
+        if pkind == "trades":
+            if pre_midday:
+                self.init_exclusion["skipped_trades"] = int(self.init_exclusion.get("skipped_trades", 0)) + len(parsed["trades"])
+                return
+            if parsed["trades"]:
+                c["trade_frames"] += 1
+                self._apply_generic_trades(parsed["trades"], wall, boot, conn, epoch, c)
+        elif pkind == "depth":
+            self._apply_generic_depth(parsed, wall, boot, conn, epoch, c)
+        elif pkind == "depth_batch":
+            for item in parsed["items"]:
+                self._apply_generic_depth(item, wall, boot, conn, epoch, c)
+        elif pkind == "l1":
+            if pre_midday:
+                self.init_exclusion["skipped_l1"] = int(self.init_exclusion.get("skipped_l1", 0)) + 1
+                return
+            bp, ap = parsed["bid_px"], parsed["ask_px"]
+            self.gate.bbo_rows.append((wall, parsed["exch_ts_ns"], bp, parsed["bid_qty"],
+                                       ap, parsed["ask_qty"], 0.5 * (bp + ap)))
+            c["l1"] += 1
+        elif pkind == "l1_batch":
+            if pre_midday:
+                self.init_exclusion["skipped_l1"] = int(self.init_exclusion.get("skipped_l1", 0)) + len(parsed["items"])
+                return
+            for item in parsed["items"]:
+                bp, ap = item["bid_px"], item["ask_px"]
+                self.gate.bbo_rows.append((wall, item["exch_ts_ns"], bp, item["bid_qty"],
+                                           ap, item["ask_qty"], 0.5 * (bp + ap)))
+                c["l1"] += 1
+
     # ------------------------------------------------------------- partition
     def process_partition(self, data_path: Path, manifest_path: Path, parts_dir: Path,
                           progress_every: int = 2_000_000) -> dict[str, Any]:
@@ -575,7 +920,8 @@ class StreamConverter:
             self.current_gate_window = norm["window_id"]
             if self.initial_gate_window is None:
                 self.initial_gate_window = self.current_gate_window
-                self._block_execution(int(norm["planned_start_wall_ns"]), "sample_initialization")
+                if not self.gate.seen_snapshot:
+                    self._block_execution(int(norm["planned_start_wall_ns"]), "sample_initialization")
         if boot != st.prev_boot:
             st.prev_boot, st.prev_file_last_rx_seq, st.prev_file_had_late_frames = boot, None, False
             st.boot_rx_blocks, st.producer_prev_mono = [], {}
@@ -753,33 +1099,17 @@ class StreamConverter:
                 if parsed is None:
                     c["dropped_after_decode"] += 1
                     continue
-                if coverage is not None:
-                    coverage.observe_record(exchange, {"kind": kind, "recv_wall_ns": wall, "payload": parsed["coverage_obj"]})
-                pkind = parsed["kind"]
-                if pkind == "ignored_non_update":
-                    c["non_update_frames"] += 1
-                    continue
-                self.dates_seen.add((exchange, self._date(wall)))
-                if pkind == "trades":
-                    if parsed["trades"]:
-                        c["trade_frames"] += 1
-                        self._apply_generic_trades(parsed["trades"], wall, boot, conn, epoch, c)
-                elif pkind == "depth":
-                    self._apply_generic_depth(parsed, wall, boot, conn, epoch, c)
-                elif pkind == "depth_batch":
-                    for item in parsed["items"]:
-                        self._apply_generic_depth(item, wall, boot, conn, epoch, c)
-                elif pkind == "l1":
-                    bp, ap = parsed["bid_px"], parsed["ask_px"]
-                    self.gate.bbo_rows.append((wall, parsed["exch_ts_ns"], bp, parsed["bid_qty"],
-                                               ap, parsed["ask_qty"], 0.5 * (bp + ap)))
-                    c["l1"] += 1
-                elif pkind == "l1_batch":
-                    for item in parsed["items"]:
-                        bp, ap = item["bid_px"], item["ask_px"]
-                        self.gate.bbo_rows.append((wall, item["exch_ts_ns"], bp, item["bid_qty"],
-                                                   ap, item["ask_qty"], 0.5 * (bp + ap)))
-                        c["l1"] += 1
+                self._ingest_follower_parsed_record(
+                    parsed,
+                    exchange=exchange,
+                    kind=kind,
+                    wall=wall,
+                    boot=boot,
+                    conn=conn,
+                    epoch=epoch,
+                    coverage=coverage,
+                    c=c,
+                )
 
         self._finish_rx_seq(st, exchange, data_path, rxs, norm)
         manifest_local_loss = int(mf.get("local_loss_lines") or 0) + int(mf.get("late_frames_rejected") or 0)
@@ -957,17 +1287,36 @@ class StreamConverter:
         return failed, diag
 
     def finalize(self, parts_dir: Path, out_dir: Path, meta_dir: Path | None, label_date: str,
-                 *, diagnostic_allow_known_gaps: bool = False) -> dict[str, Any]:
+                 *, diagnostic_allow_known_gaps: bool = False,
+                 diagnostic_halfday_mode: bool = False) -> dict[str, Any]:
         t0 = time.time()
         out_dir = Path(out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
         failed, diag = self.gate_report(meta_dir)
-        report: dict[str, Any] = {"converter": "scripts/tokyo_l2_bt_stream_convert.py",
-                                  "making_exchange": getattr(self, "making_exchange", FOLLOWER),
-                                  "gate_symbol": self.gate_symbol,
-                                  "label_date": label_date, "mode": "complete_day" if self.coverage else "sample_no_coverage",
-                                  "failed_items": failed, "parts": self.parts, **diag, "artifacts": []}
-        if failed and not (diagnostic_allow_known_gaps and only_known_gap_failures(failed)):
+        report: dict[str, Any] = {
+            "converter": "scripts/tokyo_l2_bt_stream_convert.py",
+            "making_exchange": getattr(self, "making_exchange", FOLLOWER),
+            "gate_symbol": self.gate_symbol,
+            "label_date": label_date,
+            "mode": (
+                "diagnostic_halfday_from_midday_snapshot"
+                if diagnostic_halfday_mode
+                else ("complete_day" if self.coverage else "sample_no_coverage")
+            ),
+            "cross_day_seed": getattr(self, "cross_day_seed_info", None),
+            "first_real_snapshot_wall_ns": getattr(self, "first_real_snapshot_wall_ns", None),
+            "failed_items": failed,
+            "parts": self.parts,
+            **diag,
+            "artifacts": [],
+        }
+        if diagnostic_halfday_mode:
+            if not self.gate.seen_snapshot or self.failed or self.local_loss_partitions or self.trades.issues() or self.gate.unrebuildable_depth_reasons:
+                report["status"] = "blocked"
+            else:
+                self._write_outputs(Path(parts_dir), out_dir, label_date, report)
+                report["status"] = "diagnostic_halfday_from_midday_snapshot"
+        elif failed and not (diagnostic_allow_known_gaps and only_known_gap_failures(failed)):
             report["status"] = "blocked"
         else:
             self._write_outputs(Path(parts_dir), out_dir, label_date, report)
@@ -1029,6 +1378,553 @@ class StreamConverter:
              **{name: l1[name] for name in BBO_DTYPE.names})
 
 
+def verify_cross_day_continuity_batch(
+    *,
+    seeds_by_base: dict[str, dict[str, Any] | None],
+    target_date_utc: str,
+    target_specs_by_base: dict[str, dict[str, Any]],
+    first_partition_data: Path,
+    first_partition_manifest: Path,
+    making_exchange: str,
+) -> dict[str, dict[str, Any]]:
+    """Single-pass 5-point cross-day continuity verification on partition 0 of `target_date_utc`.
+
+    Verifies per symbol:
+      1. Previous-day seed schema, payload SHA-256, exact calendar adjacency, and `book_valid`.
+      2. Economic contract spec equality (tick_size, lot_size, min_qty, contract_multiplier, legal_tick_size).
+      3. Collector boot_id match and monotonic `rx_seq` continuity across UTC midnight.
+      4. Absence of disqualifying META events (SWITCH/GAP_START/LOCAL_LOSS/DEPTH_UNAVAILABLE) before first L2 frame.
+      5. Protocol continuity on first L2 frame (natural snapshot OR same (boot,conn,epoch) + Bybit non-decreasing `u`
+         + dry-run delta produces non-empty uncrossed book).
+    """
+    from datetime import timedelta
+    from tokyo_l2_exchange_adapters import parse_follower_payload, to_native_symbol
+
+    first_partition_data = Path(first_partition_data)
+    first_partition_manifest = Path(first_partition_manifest)
+    checked = verify_local_partition(first_partition_data, first_partition_manifest)
+    mf = checked["manifest"]
+    if str(mf.get("exchange")) != making_exchange:
+        raise ValueError(f"cross-day verify expected {making_exchange}, got {mf.get('exchange')}")
+    norm = normalize_manifest_window(mf, fallback_file_name=first_partition_data.name)
+    boot = str(norm["boot_id"])
+    target_dt = datetime.strptime(target_date_utc, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    expected_prev_date = (target_dt - timedelta(days=1)).strftime("%Y-%m-%d")
+
+    bases = sorted(seeds_by_base.keys())
+    needle_items = [(b, to_native_symbol(making_exchange, b)) for b in bases]
+    results: dict[str, dict[str, Any]] = {}
+    pre_reasons: dict[str, list[str]] = {b: [] for b in bases}
+    valid_seeds: dict[str, dict[str, Any]] = {}
+
+    for b in bases:
+        seed = seeds_by_base.get(b)
+        reasons = pre_reasons[b]
+        if not isinstance(seed, dict):
+            reasons.append("missing_prev_day_seed")
+            continue
+        if seed.get("schema") != CROSS_DAY_SEED_SCHEMA:
+            reasons.append(f"invalid_seed_schema:{seed.get('schema')}")
+        if seed.get("exchange") != making_exchange or seed.get("base_symbol") != b:
+            reasons.append("seed_identity_mismatch")
+        if seed.get("source_date_utc") != expected_prev_date:
+            reasons.append(f"seed_date_not_adjacent:{seed.get('source_date_utc')}!={expected_prev_date}")
+        core = {k: seed[k] for k in sorted(seed.keys()) if k != "seed_payload_sha256"}
+        calc_sha = hashlib.sha256(
+            json.dumps(core, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
+        if calc_sha != str(seed.get("seed_payload_sha256") or ""):
+            reasons.append("seed_payload_sha256_mismatch")
+        if not seed.get("book_valid"):
+            reasons.append("prev_day_book_invalid:" + ",".join(seed.get("book_invalid_reasons") or ["unknown"]))
+        seed_econ = extract_economic_contract_spec(seed.get("economic_contract_spec"))
+        target_econ = extract_economic_contract_spec(target_specs_by_base.get(b))
+        if not seed_econ or seed_econ != target_econ:
+            reasons.append(f"economic_contract_spec_mismatch:prev={seed_econ},curr={target_econ}")
+        anchor = seed.get("anchor") or {}
+        if str(anchor.get("boot_id") or "") != boot:
+            reasons.append(f"boot_id_changed:prev={anchor.get('boot_id')},curr={boot}")
+        valid_seeds[b] = seed
+
+    first_rx_seq: int | None = None
+    disqualifying_meta_by_base: dict[str, list[dict[str, Any]]] = {b: [] for b in bases}
+    first_depth_by_base: dict[str, dict[str, Any]] = {}
+    remaining = set(bases)
+
+    dctx = zstd.ZstdDecompressor()
+    with first_partition_data.open("rb") as fh, dctx.stream_reader(fh) as reader:
+        text = io.TextIOWrapper(reader, encoding="utf-8", errors="strict")
+        for line in text:
+            trimmed = line.rstrip("\n")
+            if not trimmed:
+                continue
+            parts = trimmed.split("\t", 6)
+            if len(parts) != 7:
+                continue
+            wall, conn, epoch, rx, kind, raw = int(parts[0]), parts[2], int(parts[3]), int(parts[4]), parts[5], parts[6]
+            if first_rx_seq is None:
+                first_rx_seq = rx
+            if not remaining:
+                break
+            if kind == "META":
+                obj = json.loads(raw)
+                if not isinstance(obj, dict):
+                    continue
+                ev = str(obj.get("event") or "")
+                if ev in ("SWITCH", "GAP_START", "LOCAL_LOSS", "DEPTH_UNAVAILABLE"):
+                    sym = str(obj.get("symbol") or "ALL").strip()
+                    is_all = not sym or sym.upper() == "ALL"
+                    rec_meta = {"event": ev, "symbol": sym, "wall_ns": wall, "reason": str(obj.get("reason") or "")}
+                    if is_all:
+                        for b in list(remaining):
+                            disqualifying_meta_by_base[b].append(rec_meta)
+                    else:
+                        mb = base_asset(sym)
+                        if mb in remaining:
+                            disqualifying_meta_by_base[mb].append(rec_meta)
+                continue
+            matched = [b for b, nd in needle_items if b in remaining and nd in raw]
+            if not matched:
+                continue
+            obj = _decode(kind, raw)
+            if not isinstance(obj, dict):
+                continue
+            for b in matched:
+                parsed = parse_follower_payload(making_exchange, obj, wall, b)
+                if parsed is None:
+                    continue
+                if parsed["kind"] == "depth":
+                    first_depth_by_base[b] = {
+                        "wall_ns": wall, "boot_id": boot, "conn_id": conn, "epoch": epoch, "item": parsed,
+                    }
+                    remaining.discard(b)
+                elif parsed["kind"] == "depth_batch" and parsed.get("items"):
+                    first_depth_by_base[b] = {
+                        "wall_ns": wall, "boot_id": boot, "conn_id": conn, "epoch": epoch, "item": parsed["items"][0],
+                    }
+                    remaining.discard(b)
+
+    for b in bases:
+        reasons = list(pre_reasons[b])
+        seed = valid_seeds.get(b)
+        fd = first_depth_by_base.get(b)
+        meta_hits = disqualifying_meta_by_base[b]
+        prev_rx = None if seed is None else (seed.get("exchange_state") or {}).get("prev_file_last_rx_seq")
+        rx_gap = None
+        rx_ok = False
+        if first_rx_seq is None:
+            reasons.append("empty_first_partition")
+        elif prev_rx is not None:
+            rx_gap = int(first_rx_seq) - int(prev_rx) - 1
+            rx_ok = int(first_rx_seq) > int(prev_rx)
+            if not rx_ok:
+                reasons.append(f"rx_seq_non_monotonic_across_midnight:prev={prev_rx},first={first_rx_seq}")
+
+        if meta_hits:
+            reasons.append(
+                "disqualifying_meta_before_first_depth:"
+                + ",".join(f"{m['event']}({m['reason']})" for m in meta_hits[:5])
+            )
+
+        mode = "rejected"
+        first_depth_info: dict[str, Any] = {}
+        if fd is None:
+            reasons.append("no_depth_frame_in_first_partition")
+        else:
+            item = fd["item"]
+            first_depth_info = {
+                "wall_ns": fd["wall_ns"],
+                "exch_ts_ns": int(item["exch_ts_ns"]),
+                "is_snapshot": bool(item["is_snapshot"]),
+                "boot_id": fd["boot_id"],
+                "conn_id": fd["conn_id"],
+                "epoch": fd["epoch"],
+                "seq": item["seq"],
+                "parent": item["parent"],
+            }
+            if item["is_snapshot"]:
+                # Natural snapshot at start of target day: full day without needing previous-day seed
+                results[b] = {
+                    "base_symbol": b,
+                    "target_date_utc": target_date_utc,
+                    "source_date_utc": expected_prev_date,
+                    "passed": True,
+                    "mode": "natural_snapshot",
+                    "needs_seed": False,
+                    "reasons": [],
+                    "first_partition_window_id": norm["window_id"],
+                    "first_rx_seq": first_rx_seq,
+                    "prev_last_rx_seq": prev_rx,
+                    "rx_seq_gap": rx_gap,
+                    "first_depth": first_depth_info,
+                    "seed_payload_sha256": "",
+                }
+                continue
+
+            if seed is not None:
+                anchor = seed.get("anchor") or {}
+                if (fd["boot_id"], fd["conn_id"], fd["epoch"]) != (
+                    str(anchor.get("boot_id") or ""),
+                    str(anchor.get("conn_id") or ""),
+                    int(anchor.get("epoch", -1)),
+                ):
+                    reasons.append(
+                        f"anchor_connection_mismatch:prev={(anchor.get('boot_id'), anchor.get('conn_id'), anchor.get('epoch'))},"
+                        f"curr={(fd['boot_id'], fd['conn_id'], fd['epoch'])}"
+                    )
+                prev_seq = anchor.get("seq")
+                curr_seq = item["seq"]
+                if prev_seq is None or curr_seq is None:
+                    reasons.append("missing_sequence_number")
+                else:
+                    first_depth_info["prev_seq"] = int(prev_seq)
+                    first_depth_info["seq_delta"] = int(curr_seq) - int(prev_seq)
+                    if making_exchange == "bybit_linear":
+                        if int(curr_seq) < int(prev_seq):
+                            reasons.append(f"bybit_seq_regressed:prev={prev_seq},curr={curr_seq}")
+                    elif making_exchange == FOLLOWER:
+                        if item["parent"] is None or int(item["parent"]) != int(prev_seq) + 1:
+                            reasons.append(f"gate_chain_break:prev={prev_seq},U={item['parent']},u={curr_seq}")
+                    else:
+                        if int(curr_seq) < int(prev_seq):
+                            reasons.append(f"seq_regressed:prev={prev_seq},curr={curr_seq}")
+
+                # Dry-run applying first delta to seeded book copy
+                if seed.get("bids") and seed.get("asks"):
+                    test_bids = {float(p): float(q) for p, q in seed["bids"] if float(q) > 0.0}
+                    test_asks = {float(p): float(q) for p, q in seed["asks"] if float(q) > 0.0}
+                    for raw_px, raw_qty in (item.get("raw_bids") or []):
+                        p, q = float(raw_px), float(raw_qty)
+                        if q <= 0.0:
+                            test_bids.pop(p, None)
+                        else:
+                            test_bids[p] = q
+                    for raw_px, raw_qty in (item.get("raw_asks") or []):
+                        p, q = float(raw_px), float(raw_qty)
+                        if q <= 0.0:
+                            test_asks.pop(p, None)
+                        else:
+                            test_asks[p] = q
+                    if not test_bids or not test_asks:
+                        reasons.append("post_first_delta_empty_book")
+                    elif max(test_bids) >= min(test_asks):
+                        reasons.append(f"post_first_delta_crossed_book:bid={max(test_bids)},ask={min(test_asks)}")
+                    else:
+                        first_depth_info["post_delta_best_bid"] = max(test_bids)
+                        first_depth_info["post_delta_best_ask"] = min(test_asks)
+                        first_depth_info["post_delta_bid_levels"] = len(test_bids)
+                        first_depth_info["post_delta_ask_levels"] = len(test_asks)
+
+        passed = len(reasons) == 0
+        if passed:
+            mode = "cross_day_seed_verified"
+        results[b] = {
+            "base_symbol": b,
+            "target_date_utc": target_date_utc,
+            "source_date_utc": expected_prev_date,
+            "passed": passed,
+            "mode": mode,
+            "needs_seed": passed,
+            "reasons": reasons,
+            "first_partition_window_id": norm["window_id"],
+            "first_rx_seq": first_rx_seq,
+            "prev_last_rx_seq": prev_rx,
+            "rx_seq_gap": rx_gap,
+            "rx_seq_monotonic": rx_ok,
+            "disqualifying_meta": meta_hits,
+            "first_depth": first_depth_info,
+            "seed_payload_sha256": str(seed.get("seed_payload_sha256") or "") if (passed and seed) else "",
+            "seed_source_sha256": str(seed.get("source_sha256") or "") if (passed and seed) else "",
+        }
+    return results
+
+
+class MultiSymbolFollowerConverter:
+    """Single-pass streaming fan-out converter for multiple symbols on ONE non-Gate making exchange.
+
+    Verifies SHA-256, decompresses zstd, checks exchange-level recv_mono/rx_seq, and decodes
+    each JSON line AT MOST ONCE, then dispatches to independent per-symbol `StreamConverter`
+    instances so book reconstruction, trade dedup, HBT event ordering, and gates are 100%
+    identical to single-symbol `StreamConverter`.
+    """
+
+    def __init__(
+        self,
+        base_symbols: list[str] | tuple[str, ...],
+        *,
+        config: dict[str, Any] | None = None,
+        coverage_date: str | None = None,
+        making_exchange: str = "bybit_linear",
+        allow_midday_snapshot_init_by_symbol: dict[str, bool] | None = None,
+    ) -> None:
+        if making_exchange == FOLLOWER:
+            raise ValueError("MultiSymbolFollowerConverter is for non-Gate exchanges (bybit_linear, bitget_v3)")
+        from tokyo_l2_exchange_adapters import to_base_symbol, to_native_symbol
+
+        self.making_exchange = str(making_exchange)
+        self.bases = sorted({to_base_symbol(s) for s in base_symbols})
+        if not self.bases:
+            raise ValueError("base_symbols must not be empty")
+        self.coverage_date = coverage_date
+        midday_map = dict(allow_midday_snapshot_init_by_symbol or {})
+        self.converters: dict[str, StreamConverter] = {}
+        self.needle_items: list[tuple[str, str]] = []
+        for b in self.bases:
+            native = to_native_symbol(self.making_exchange, b)
+            allow_midday = bool(midday_map.get(b, False))
+            self.converters[b] = StreamConverter(
+                native,
+                config=config,
+                coverage_date=(None if allow_midday else coverage_date),
+                making_exchange=self.making_exchange,
+                include_leader=False,
+                allow_midday_snapshot_init=allow_midday,
+            )
+            self.needle_items.append((b, native))
+        self.shared_ex = ExchangeState(self.making_exchange)
+        self.partitions_scanned: int = 0
+
+    def inject_cross_day_seed(
+        self,
+        base_symbol: str,
+        seed: dict[str, Any],
+        *,
+        day_start_ns: int,
+        parts_root: Path,
+    ) -> dict[str, Any]:
+        b = base_asset(base_symbol)
+        return self.converters[b].inject_cross_day_seed(
+            seed, day_start_ns=day_start_ns, parts_dir=Path(parts_root) / b,
+        )
+
+    def process_partition(
+        self,
+        data_path: Path,
+        manifest_path: Path,
+        parts_root: Path,
+        progress_every: int = 0,
+    ) -> dict[str, Any]:
+        from tokyo_l2_exchange_adapters import is_follower_trade_raw, parse_follower_payload
+
+        data_path, manifest_path, parts_root = Path(data_path), Path(manifest_path), Path(parts_root)
+        t0 = time.time()
+        checked = verify_local_partition(data_path, manifest_path)
+        t_verify = time.time() - t0
+        mf = checked["manifest"]
+        exchange = str(mf["exchange"])
+        if exchange != self.making_exchange:
+            raise ValueError(f"expected {self.making_exchange} partition, got {exchange}")
+        norm = normalize_manifest_window(mf, fallback_file_name=data_path.name)
+        st = self.shared_ex
+        key = frozen_sort_key(mf, data_path)
+        if st.last_sort_key is not None and key <= st.last_sort_key:
+            raise ValueError(f"{exchange}: partition {data_path.name} is not after the previous one")
+        boot = norm["boot_id"]
+        if boot != st.prev_boot:
+            st.prev_boot, st.prev_file_last_rx_seq, st.prev_file_had_late_frames = boot, None, False
+            st.boot_rx_blocks, st.producer_prev_mono = [], {}
+
+        convs = self.converters
+        before_by_b: dict[str, dict[str, Any]] = {}
+        counts_by_b: dict[str, Counter] = {}
+        cov_by_b: dict[str, Any | None] = {}
+        loss_by_b: dict[str, list[int]] = {}
+        for b, conv in convs.items():
+            cst = conv.ex[exchange]
+            if boot != cst.prev_boot:
+                cst.prev_boot, cst.prev_file_last_rx_seq, cst.prev_file_had_late_frames = boot, None, False
+                cst.boot_rx_blocks, cst.producer_prev_mono = [], {}
+            in_cov = conv.coverage is not None and norm["date_utc"] == conv.coverage.date
+            if in_cov:
+                conv.coverage.observe_partition(mf)
+            conv.current_gate_window = norm["window_id"]
+            if conv.initial_gate_window is None:
+                conv.initial_gate_window = conv.current_gate_window
+                if not conv.gate.seen_snapshot:
+                    conv._block_execution(int(norm["planned_start_wall_ns"]), "sample_initialization")
+            before_by_b[b] = {"hbt_rows": len(conv.gate.hbt_rows), "state": conv._book_state()}
+            counts_by_b[b] = Counter()
+            cov_by_b[b] = conv.coverage if in_cov else None
+            loss_by_b[b] = [0, 0]  # [recorded_local_loss, dropped_frames]
+
+        rxs = array("q")
+        prev_mono = st.producer_prev_mono
+        needle_items = self.needle_items
+        all_bases = self.bases
+        lines_seen = 0
+        shared_c: Counter = Counter()
+
+        dctx = zstd.ZstdDecompressor()
+        with data_path.open("rb") as fh, dctx.stream_reader(fh) as reader:
+            text = io.TextIOWrapper(reader, encoding="utf-8", errors="strict")
+            for line_no, line in enumerate(text, start=1):
+                trimmed = line.rstrip("\n")
+                if not trimmed:
+                    continue
+                parts = trimmed.split("\t", 6)
+                if len(parts) != 7:
+                    raise ValueError(f"{data_path.name}:{line_no}: expected 7 TSV columns, got {len(parts)}")
+                wall, mono, conn, epoch, rx = int(parts[0]), int(parts[1]), parts[2], int(parts[3]), int(parts[4])
+                kind, raw = parts[5], parts[6]
+                rxs.append(rx)
+                lines_seen += 1
+                if progress_every and lines_seen % progress_every == 0:
+                    print(
+                        f"PROGRESS {exchange}_multi {norm['window_id']} lines={lines_seen} "
+                        f"elapsed={time.time() - t0:.1f}s peak_rss={peak_rss_mb()}MB",
+                        flush=True,
+                    )
+
+                obj = None
+                if kind == "META":
+                    obj = json.loads(raw)
+                    shared_c["decoded"] += 1
+                    pkey = record_monotonic_producer_key(exchange, kind, conn, epoch, obj)
+                else:
+                    pkey = (f"{exchange}_ws", conn, epoch)
+                pm = prev_mono.get(pkey)
+                if pm is not None and mono < pm:
+                    detail = f"{exchange}:{data_path.name}:{pkey}:prev={pm},curr={mono}"
+                    for conv in convs.values():
+                        conv._fail("recv_mono_ns_regressed", detail)
+                prev_mono[pkey] = mono
+
+                if kind == "META":
+                    shared_c["meta"] += 1
+                    if not isinstance(obj, dict):
+                        detail = f"{exchange}:{data_path.name}:{line_no}"
+                        for b, conv in convs.items():
+                            counts_by_b[b]["lines"] += 1
+                            counts_by_b[b]["decoded"] += 1
+                            counts_by_b[b]["meta"] += 1
+                            conv._fail("meta_not_object", detail)
+                        continue
+                    for b, conv in convs.items():
+                        cb = counts_by_b[b]
+                        cb["lines"] += 1
+                        cb["decoded"] += 1
+                        cb["meta"] += 1
+                        rl, df = conv._ingest_follower_meta_record(
+                            obj, exchange=exchange, wall=wall, boot=boot, conn=conn, epoch=epoch,
+                        )
+                        if rl:
+                            loss_by_b[b][0] += rl
+                            loss_by_b[b][1] += df
+                    continue
+
+                shared_c["data"] += 1
+                if is_follower_trade_raw(exchange, raw):
+                    ck = (boot, conn, epoch)
+                    for conv in convs.values():
+                        conv.trades.conn_first_trade.setdefault(ck, wall)
+
+                matched = [b for b, nd in needle_items if nd in raw]
+                if not matched:
+                    for b in all_bases:
+                        cb = counts_by_b[b]
+                        cb["lines"] += 1
+                        cb["data"] += 1
+                        cb["dropped_prefilter"] += 1
+                    continue
+
+                obj = _decode(kind, raw)
+                shared_c["decoded"] += 1
+                is_dict = isinstance(obj, dict)
+                matched_set = set(matched)
+                for b in all_bases:
+                    cb = counts_by_b[b]
+                    cb["lines"] += 1
+                    cb["data"] += 1
+                    if b not in matched_set:
+                        cb["dropped_prefilter"] += 1
+                        continue
+                    cb["decoded"] += 1
+                    parsed = parse_follower_payload(exchange, obj, wall, b) if is_dict else None
+                    if parsed is None:
+                        cb["dropped_after_decode"] += 1
+                        continue
+                    convs[b]._ingest_follower_parsed_record(
+                        parsed,
+                        exchange=exchange,
+                        kind=kind,
+                        wall=wall,
+                        boot=boot,
+                        conn=conn,
+                        epoch=epoch,
+                        coverage=cov_by_b[b],
+                        c=cb,
+                    )
+
+        # Shared rx_seq monotonic & duplicate check ONCE, applied cleanly to all symbol converters
+        arr = np.frombuffer(rxs, dtype=np.int64).copy() if len(rxs) else np.empty(0, dtype=np.int64)
+        if len(arr):
+            first = int(arr[0])
+            if st.prev_file_last_rx_seq is not None and not st.prev_file_had_late_frames and first <= st.prev_file_last_rx_seq:
+                detail = f"{exchange}:{data_path.name}:prev={st.prev_file_last_rx_seq},curr={first}"
+                for conv in convs.values():
+                    conv._fail("rx_seq_non_monotonic", detail)
+            bad = np.flatnonzero(np.diff(arr) <= 0)
+            for i in bad[:5].tolist():
+                detail = f"{exchange}:{data_path.name}:prev={int(arr[i])},curr={int(arr[i + 1])}"
+                for conv in convs.values():
+                    conv._fail("rx_seq_non_monotonic", detail)
+            if len(bad) > 5:
+                extra = len(bad) - 5
+                for conv in convs.values():
+                    conv.failed["rx_seq_non_monotonic"] += extra
+            uniq = np.unique(arr)
+            dups = len(arr) - len(uniq) + _rx_dups_against(st.boot_rx_blocks, uniq)
+            if dups:
+                sample = f"rx_seq_duplicate_in_boot:{exchange}:{data_path.name}:count={dups}"
+                for conv in convs.values():
+                    conv.failed["rx_seq_duplicate_in_boot"] += dups
+                    conv.failed_samples.append(sample)
+            contiguous = int(uniq[-1]) - int(uniq[0]) + 1 == len(uniq)
+            st.boot_rx_blocks.append(("range", int(uniq[0]), int(uniq[-1])) if contiguous else ("array", uniq))
+            last = int(arr[-1])
+            st.prev_file_last_rx_seq = last if st.prev_file_last_rx_seq is None else max(st.prev_file_last_rx_seq, last)
+        st.prev_file_had_late_frames = int(norm["late_frames_accepted"]) > 0
+        st.last_sort_key = key
+        shared_c["lines"] = lines_seen
+        st.counts.update(shared_c)
+        self.partitions_scanned += 1
+
+        manifest_local_loss = int(mf.get("local_loss_lines") or 0) + int(mf.get("late_frames_rejected") or 0)
+        elapsed_total = round(time.time() - t0, 2)
+        per_sym_rows: dict[str, dict[str, Any]] = {}
+        for b, conv in convs.items():
+            cst = conv.ex[exchange]
+            cst.prev_boot = st.prev_boot
+            cst.prev_file_last_rx_seq = st.prev_file_last_rx_seq
+            cst.prev_file_had_late_frames = st.prev_file_had_late_frames
+            cst.last_sort_key = key
+            cst.counts.update(counts_by_b[b])
+            rec_ll, drop_f = loss_by_b[b]
+            if rec_ll or manifest_local_loss:
+                conv.local_loss_partitions.append({
+                    "exchange": exchange, "date_utc": mf["date_utc"], "window_id": norm["window_id"],
+                    "boot_id": boot, "data_file": data_path.name,
+                    "manifest_local_loss_lines": manifest_local_loss,
+                    "recorded_local_loss_lines": rec_ll, "recorded_dropped_frames": drop_f,
+                })
+            sym_parts_dir = parts_root / b
+            summary = conv._write_part(exchange, norm, mf, data_path, sym_parts_dir, before_by_b[b], counts_by_b[b])
+            summary.update(verify_s=round(t_verify, 2), elapsed_s=elapsed_total, peak_rss_mb=peak_rss_mb())
+            conv.parts.append(summary)
+            per_sym_rows[b] = summary["rows"]
+
+        return {
+            "exchange": exchange,
+            "window_id": norm["window_id"],
+            "data_file": data_path.name,
+            "lines": lines_seen,
+            "verify_s": round(t_verify, 2),
+            "elapsed_s": elapsed_total,
+            "peak_rss_mb": peak_rss_mb(),
+            "rows_by_symbol": per_sym_rows,
+        }
+
+
 class MultiSymbolBinanceBBOExtractor:
     """Single-pass streaming Binance @bookTicker extractor for multiple base symbols.
 
@@ -1055,6 +1951,10 @@ class MultiSymbolBinanceBBOExtractor:
         self.coverage = (
             CompleteDayCoverage(narrowed_binance_config(config, self.bases), coverage_date)
             if coverage_date else None
+        )
+        self.symbol_coverages = (
+            {b: CompleteDayCoverage(narrowed_binance_config(config, [b]), coverage_date) for b in self.bases}
+            if coverage_date else {}
         )
         self.st = ExchangeState(LEADER)
         self.sinks = {b: RowSink(BBO_DTYPE) for b in self.bases}
@@ -1096,6 +1996,8 @@ class MultiSymbolBinanceBBOExtractor:
         in_cov = self.coverage is not None and norm["date_utc"] == self.coverage.date
         if in_cov:
             self.coverage.observe_partition(mf)
+            for scov in self.symbol_coverages.values():
+                scov.observe_partition(mf)
         boot = norm["boot_id"]
         if boot != st.prev_boot:
             st.prev_boot, st.prev_file_last_rx_seq, st.prev_file_had_late_frames = boot, None, False
@@ -1106,6 +2008,7 @@ class MultiSymbolBinanceBBOExtractor:
         recorded_local_loss = dropped_frames = 0
         prev_mono = st.producer_prev_mono
         coverage = self.coverage if in_cov else None
+        sym_covs = self.symbol_coverages if in_cov else {}
         bases_set = set(self.bases)
         native_syms = self.native_syms
         sinks = self.sinks
@@ -1191,7 +2094,11 @@ class MultiSymbolBinanceBBOExtractor:
                     c["dropped_after_decode"] += 1
                     continue
                 if coverage is not None:
-                    coverage.observe_record(LEADER, {"kind": kind, "recv_wall_ns": wall, "payload": obj})
+                    rec_cov = {"kind": kind, "recv_wall_ns": wall, "payload": obj}
+                    coverage.observe_record(LEADER, rec_cov)
+                    sc = sym_covs.get(b)
+                    if sc is not None:
+                        sc.observe_record(LEADER, rec_cov)
                 exch_ts = int(data.get("T") or data.get("E") or (wall // 1_000_000)) * 1_000_000
                 if exch_ts > wall:
                     self.exch_ahead_of_local[b] += 1
@@ -1277,6 +2184,7 @@ class MultiSymbolBinanceBBOExtractor:
             "label_date": label_date,
             "failed_items": failed,
             "coverage": coverage_report,
+            "chrony_uncertified_samples": {d: len(v) for d, v in chrony.items()},
             "gaps": self.day_gaps,
             "switches": dict(self.day_switches),
             "exch_ahead_of_local": dict(self.exch_ahead_of_local),
@@ -1304,6 +2212,77 @@ class MultiSymbolBinanceBBOExtractor:
         report["finalize_s"] = round(time.time() - t0, 2)
         (out_dir / "binance_bbo_report.json").write_text(json.dumps(report, indent=2, default=str) + "\n", encoding="utf-8")
         return report
+
+    def finalize_per_symbol(
+        self,
+        parts_dir: Path,
+        symbol_out_dirs: dict[str, Path],
+        meta_dir: Path | None,
+        label_date: str,
+        *,
+        diagnostic_allow_known_gaps: bool = False,
+    ) -> dict[str, dict[str, Any]]:
+        """Write independent per-symbol `binance_bbo_{BASE}_{YMD}.npz` and `binance_bbo_report.json`."""
+        chrony = load_chrony_uncertified_intervals(meta_dir)
+        chrony_summary = {d: len(v) for d, v in chrony.items()}
+        ymd = label_date.replace("-", "")
+        reports: dict[str, dict[str, Any]] = {}
+        # Verify part hashes once before loading per symbol
+        verified_parts: list[Path] = []
+        for p in self.parts:
+            fpath = Path(parts_dir) / p["part_file"]
+            if sha256_file(fpath) != p["part_sha256"]:
+                raise ValueError(f"part output changed: {fpath.name}")
+            verified_parts.append(fpath)
+
+        for b in self.bases:
+            t0 = time.time()
+            out_dir = Path(symbol_out_dirs[b])
+            out_dir.mkdir(parents=True, exist_ok=True)
+            failed = [f"{k}:{n}" for k, n in sorted(self.failed.items())]
+            scov = self.symbol_coverages.get(b)
+            coverage_report = scov.report(meta_dir) if scov is not None else {"status": "not_assessed"}
+            if scov is not None and coverage_report["status"] != "complete":
+                failed.append("incomplete_utc_day_coverage")
+            if self.local_loss_partitions:
+                failed.append("local_loss_detected_under_strict_zero_loss_gate")
+            if scov is not None and (any(self.day_gaps.values()) or chrony.get(scov.date)):
+                failed.append("complete_day_gap_or_uncertified_clock")
+
+            artifacts: dict[str, dict[str, Any]] = {}
+            rep: dict[str, Any] = {
+                "extractor": "MultiSymbolBinanceBBOExtractor",
+                "base_symbols": [b],
+                "label_date": label_date,
+                "failed_items": failed,
+                "coverage": coverage_report,
+                "chrony_uncertified_samples": chrony_summary,
+                "gaps": self.day_gaps,
+                "switches": dict(self.day_switches),
+                "exch_ahead_of_local": {b: int(self.exch_ahead_of_local.get(b, 0))},
+                "parts_count": len(self.parts),
+                "artifacts": artifacts,
+            }
+            if failed and not (diagnostic_allow_known_gaps and only_known_gap_failures(failed)):
+                rep["status"] = "blocked"
+            else:
+                chunks = []
+                for fpath in verified_parts:
+                    with np.load(fpath) as z:
+                        chunks.append(z[f"bbo_{b}"].view(BBO_DTYPE))
+                bbo = np.concatenate(chunks) if chunks else np.empty(0, dtype=BBO_DTYPE)
+                bbo = bbo[np.argsort(bbo["local_ts_ns"], kind="mergesort")]
+                apath = out_dir / f"binance_bbo_{b}_{ymd}.npz"
+                np.savez_compressed(apath, **{name: bbo[name] for name in BBO_DTYPE.names})
+                artifacts[b] = {"path": apath.name, "rows": int(len(bbo)), "sha256": sha256_file(apath)}
+                del bbo, chunks
+                rep["status"] = "ok_with_known_gaps" if failed else "ok"
+            rep["finalize_s"] = round(time.time() - t0, 2)
+            (out_dir / "binance_bbo_report.json").write_text(
+                json.dumps(rep, indent=2, default=str) + "\n", encoding="utf-8",
+            )
+            reports[b] = rep
+        return reports
 
 
 def only_known_gap_failures(failed: list[str]) -> bool:

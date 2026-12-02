@@ -865,6 +865,8 @@ def _fetch_decoupled_v2_day(
     mak_src_sha = source_partitions_digest(mak_cands)
     spec_sha = contract_spec_digest(contract_spec)
 
+    seed_map = (cfg.get("cache") or {}).get("cross_day_seed_sha256_by_date") or {}
+    mak_seed_sha = str(seed_map.get(date_utc) or "") or None
     sig_key = compute_exchange_cache_key(
         exchange=sig_ex, cache_role="signal_bbo", base_symbol=base_sym, date_utc=date_utc,
         source_sha256=sig_src_sha, converter_sha256=conv_sha, converter_version=conv_ver,
@@ -873,11 +875,11 @@ def _fetch_decoupled_v2_day(
     mak_key = compute_exchange_cache_key(
         exchange=mak_ex, cache_role="maker_market", base_symbol=base_sym, date_utc=date_utc,
         source_sha256=mak_src_sha, converter_sha256=conv_sha, converter_version=conv_ver,
-        contract_spec_sha256=spec_sha, tier=tier,
+        contract_spec_sha256=spec_sha, tier=tier, cross_day_seed_sha256=mak_seed_sha,
     )
 
     def _resolve_one(
-        exchange: str, role: str, src_sha: str, cspec_sha: str, key: str
+        exchange: str, role: str, src_sha: str, cspec_sha: str, key: str, c_seed_sha: str | None = None
     ) -> tuple[Path, dict[str, Any], str, dict[str, Any] | None]:
         local_dst = day_scratch / f"v2_{role}_{key}"
         probes: list[Path] = []
@@ -892,7 +894,7 @@ def _fetch_decoupled_v2_day(
                 cand_dir,
                 exchange=exchange, cache_role=role, base_symbol=base_sym, date_utc=date_utc,
                 source_sha256=src_sha, converter_sha256=conv_sha, converter_version=conv_ver,
-                contract_spec_sha256=cspec_sha, tier=tier,
+                contract_spec_sha256=cspec_sha, tier=tier, cross_day_seed_sha256=c_seed_sha,
             )
             if ok and man is not None:
                 return cand_dir, man, reason, None
@@ -901,7 +903,7 @@ def _fetch_decoupled_v2_day(
                 local_dst,
                 exchange=exchange, cache_role=role, base_symbol=base_sym, date_utc=date_utc,
                 source_sha256=src_sha, converter_sha256=conv_sha, converter_version=conv_ver,
-                contract_spec_sha256=cspec_sha, tier=tier,
+                contract_spec_sha256=cspec_sha, tier=tier, cross_day_seed_sha256=c_seed_sha,
             )
             if ok_r and r_man is not None:
                 print("REMOTE_CACHE_V2_HIT", date_utc, exchange, role, key, flush=True)
@@ -911,8 +913,8 @@ def _fetch_decoupled_v2_day(
             )
         raise RuntimeError(f"Decoupled v2 cache unavailable for {exchange} {base_sym} {date_utc} ({role}, key={key})")
 
-    sig_dir, sig_man, sig_reason, sig_rstats = _resolve_one(sig_ex, "signal_bbo", sig_src_sha, "", sig_key)
-    mak_dir, mak_man, mak_reason, mak_rstats = _resolve_one(mak_ex, "maker_market", mak_src_sha, spec_sha, mak_key)
+    sig_dir, sig_man, sig_reason, sig_rstats = _resolve_one(sig_ex, "signal_bbo", sig_src_sha, "", sig_key, None)
+    mak_dir, mak_man, mak_reason, mak_rstats = _resolve_one(mak_ex, "maker_market", mak_src_sha, spec_sha, mak_key, mak_seed_sha)
 
     sig_art = sig_man["artifacts"]["binance_bbo"]
     mak_hbt_art = mak_man["artifacts"]["follower_l2_hbt"]

@@ -257,7 +257,11 @@ def main():
                 raise ValueError(f"invalid/uncommitted job input: {f}")
         if not skip_stage_qa:
             dates = selected_dates(repo, job)
-            inc_proto = not (task == "kaggle/tasks/convert_and_cache.py" and "--decoupled-v2" in job.get("args", []))
+            jargs = job.get("args", [])
+            inc_proto = not (
+                task == "kaggle/tasks/convert_and_cache.py"
+                and ("--decoupled-v2" in jargs or "--grouped-batch" in jargs or "--focused-verify-date" in jargs)
+            )
             prov = stage_qa(root, args.qa_ref, args.rules_ref, repo, scratch, dates, include_protocol_files=inc_proto)
             print("QA snapshot:", prov["qa_state_sha"], "missing protocol windows:", len(prov["missing_protocol_windows"]))
         local_job = scratch / "job.json"
