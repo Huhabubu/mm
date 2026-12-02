@@ -451,7 +451,7 @@ def main(argv: list[str] | None = None) -> int:
                     result["fetched"] = proc.returncode == 0
                     print((proc.stdout or "")[-2000:], flush=True)
 
-    violations = scan_outputs_for_secrets(
+    violations = _scan_audit_outputs_for_secrets(
         out_dir,
         forbidden_literals=forbidden_literals,
         max_file_bytes=MAX_AUDIT_ARTIFACT_BYTES,
@@ -468,6 +468,53 @@ def main(argv: list[str] | None = None) -> int:
     if result.get("final_state") in ("error", "cancelled"):
         return 2
     return 0
+
+
+def _scan_audit_outputs_for_secrets(
+    out_dir: Path,
+    *,
+    forbidden_literals: list[str] | None = None,
+    max_file_bytes: int = MAX_AUDIT_ARTIFACT_BYTES,
+) -> list[str]:
+    """Scan downloaded audit outputs, decompressing `.gz` files so real text is scanned cleanly."""
+    import gzip
+    from scripts.kaggle_dispatch_helper import FORBIDDEN_EXTS, FORBIDDEN_FILENAMES, SECRET_PATTERNS
+
+    violations: list[str] = []
+    out_dir = Path(out_dir)
+    if not out_dir.exists():
+        return violations
+    literals = [s for s in (forbidden_literals or ()) if s and len(s) >= 6]
+    for path in sorted(out_dir.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(out_dir).as_posix()
+        name_low = path.name.lower()
+        if name_low in FORBIDDEN_FILENAMES or name_low.endswith(".rclone.conf"):
+            violations.append(f"forbidden_filename:{rel}")
+            continue
+        if path.suffix.lower() in FORBIDDEN_EXTS:
+            violations.append(f"forbidden_extension:{rel}")
+            continue
+        size = path.stat().st_size
+        if size > max_file_bytes:
+            violations.append(f"file_too_large:{rel} ({size} bytes > {max_file_bytes})")
+            continue
+        try:
+            if path.suffix.lower() == ".gz":
+                text = gzip.decompress(path.read_bytes()).decode("utf-8", errors="ignore")
+            else:
+                text = path.read_text(encoding="utf-8", errors="ignore")
+        except Exception as exc:
+            violations.append(f"unreadable_file:{rel} ({type(exc).__name__})")
+            continue
+        for label, pat in SECRET_PATTERNS:
+            if pat.search(text):
+                violations.append(f"secret_pattern:{label}:{rel}")
+        for idx, lit in enumerate(literals):
+            if lit in text:
+                violations.append(f"forbidden_literal_{idx}:{rel}")
+    return violations
 
 
 if __name__ == "__main__":
