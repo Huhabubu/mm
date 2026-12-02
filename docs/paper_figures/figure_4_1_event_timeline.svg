@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="342" viewBox="0 0 960 342">
+<rect width="960" height="342" fill="white"/>
+<style>text{font-family:Arial,"Noto Sans CJK SC","Microsoft YaHei",sans-serif;fill:#202a35;font-size:17px}.small{font-size:15px;fill:#4b5563}.label{font-size:19px;font-weight:600}.line{stroke:#667085;stroke-width:2}.tick{stroke:#9ca3af;stroke-width:1.4;stroke-dasharray:4 4}</style>
+<defs><marker id="arr" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0 L7 3.5 L0 7Z" fill="#344054"/></marker></defs>
+<text x="480" y="29" text-anchor="middle" font-size="22" font-weight="600">行情可见、撤单请求与成交的异步顺序</text>
+<text x="25" y="106" class="label">本地策略</text><text x="25" y="246" class="label">交易所</text>
+<path d="M142 100H918 M142 240H918" class="line" marker-end="url(#arr)"/>
+<g><path d="M195 240L300 100" stroke="#1f5f91" stroke-width="2.5" fill="none" marker-end="url(#arr)"/><circle cx="195" cy="240" r="6" fill="#1f5f91"/><text x="195" y="265" text-anchor="middle">行情发生</text><text x="300" y="74" text-anchor="middle">行情可见</text><text x="238" y="163" class="small" text-anchor="end">推送延迟</text></g>
+<g><circle cx="430" cy="100" r="6" fill="#344054"/><text x="430" y="74" text-anchor="middle">发出撤单</text><path d="M430 100L650 240" stroke="#344054" stroke-width="2.5" fill="none" marker-end="url(#arr)"/><text x="535" y="148" class="small" text-anchor="middle">入站延迟</text><text x="650" y="265" text-anchor="middle">撤单请求到达</text></g>
+<g><circle cx="535" cy="240" r="7" fill="#a14a32"/><path d="M535 240L760 100" stroke="#a14a32" stroke-width="2.5" fill="none" marker-end="url(#arr)"/><text x="535" y="290" text-anchor="middle" fill="#a14a32">挂单已成交</text><text x="760" y="74" text-anchor="middle">成交回报可见</text><text x="710" y="175" class="small" text-anchor="middle">回报延迟</text></g>
+<path d="M535 249V301 M650 249V301" class="tick"/><path d="M535 307H650" stroke="#a14a32" stroke-width="1.8"/><text x="592" y="328" text-anchor="middle" class="small">成交早于撤单到达</text>
+<text x="930" y="328" text-anchor="end" class="small">时间由左向右；非实测尺度</text></svg>
