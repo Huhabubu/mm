@@ -38,13 +38,22 @@ def get_audit_code_version(explicit_version: str | None = None) -> str:
     return _detect_git_head_sha()
 
 
+VOLATILE_SPEC_META_KEYS = frozenset({"meta_file", "reply_wall_ns", "raw_sha256", "spec_sha256"})
+
+
 def compute_contract_specs_sha256(
     contract_specs: dict[str, dict[str, Any]] | None,
     multipliers: dict[str, float] | None = None,
 ) -> str:
-    """Deterministic SHA-256 over canonical contract specs and multipliers."""
+    """Deterministic SHA-256 over economic contract specs (excluding volatile daily poll metadata) and multipliers."""
+    clean_specs: dict[str, dict[str, Any]] = {}
+    for sym, spec in sorted((contract_specs or {}).items()):
+        if isinstance(spec, dict):
+            clean_specs[str(sym)] = {
+                k: v for k, v in sorted(spec.items()) if k not in VOLATILE_SPEC_META_KEYS
+            }
     payload = {
-        "contract_specs": contract_specs or {},
+        "contract_specs": clean_specs,
         "multipliers": {str(k): float(v) for k, v in sorted((multipliers or {}).items())},
     }
     raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
