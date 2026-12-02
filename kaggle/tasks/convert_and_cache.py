@@ -1024,8 +1024,13 @@ def run_grouped_batch_convert_and_cache(
 
     save()
     try:
+        dep_versions: dict[str, Any] = {}
         if not skip_kaggle_setup:
-            report["setup"]["kaggle"] = ub.setup_kaggle_runtime()
+            setup_info = ub.setup_kaggle_env()
+            importlib.invalidate_caches()
+            report["setup"]["kaggle"] = _sanitize_report_secrets(setup_info)
+            dep_versions = dict(setup_info)
+        dep_versions["collector_sha"] = "78f7a69ac070cdb1d823e93a871b0801c4a1e3b7"
         import hourly_incremental_qa as archive
         from tokyo_l2_bt_fetch import WINDOWS_PER_DAY_15M, day_start_s, fetch_meta, find_day_report
         from tokyo_l2_bt_stream_convert import (
@@ -1035,11 +1040,6 @@ def run_grouped_batch_convert_and_cache(
             verify_cross_day_continuity_batch,
         )
         from tokyo_l2_exchange_adapters import load_live_contract_from_meta, to_native_symbol
-
-        dep_versions = {
-            k: report["setup"].get("kaggle", {}).get(k)
-            for k in ("hftbacktest", "numpy", "zstandard", "rclone_version")
-        }
         cache_cfg = {
             "remote_gdrive_cache": {
                 "enabled": True,
@@ -1818,7 +1818,8 @@ def run_focused_real_parity_check(
     scratch = ub.SCRATCH / f"focused_parity_{date_utc}"
     try:
         if not skip_kaggle_setup:
-            report["setup"] = _sanitize_report_secrets(ub.setup_kaggle_runtime())
+            report["setup"] = _sanitize_report_secrets(ub.setup_kaggle_env())
+            importlib.invalidate_caches()
         import numpy as np
         import hourly_incremental_qa as archive
         from hftbacktest.data.validation import validate_event_order
