@@ -1,9 +1,9 @@
 {
-  "run_tag": "focused_acceptance_v2",
-  "action": "submit",
-  "wait_if_running": true,
+  "run_tag": "focused_acceptance_v2_fetch",
+  "action": "status_and_fetch",
+  "wait_if_running": false,
   "job_file": "kaggle/job_bybit_empirical_focused_acceptance.json",
-  "poll_timeout_minutes": 150,
-  "poll_interval_seconds": 30,
-  "note": "Section 8 Focused Real-Data Acceptance: 6-symbol sizing & 11-25 cross-day seed cache verification + full empirical verification on 11-24 SUI, 11-25 BTC, 11-26 DOGE (strict cache-only)."
+  "poll_timeout_minutes": 15,
+  "poll_interval_seconds": 15,
+  "note": "Fetch already-completed focused_acceptance_v2 outputs from Kaggle after adding strict derived-curve NPZ zipfile whitelist."
 }

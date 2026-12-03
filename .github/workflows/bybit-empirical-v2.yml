@@ -133,6 +133,34 @@ jobs:
               print((fproc.stdout or "")[-2000:], flush=True)
               fetched = fproc.returncode == 0
 
+          import re, zipfile
+          CURVE_NPZ_RE = re.compile(r"^days/2026-11-2[3-9]_(BTC|ETH|SOL|XRP|DOGE|SUI)_curves\.npz$")
+          CURVE_KEY_RE = re.compile(
+              r"^(model_names|"
+              r"curve_(glft|both_1p0|defensive_1p0|risk_side_pause)_(t_s|gross_pnl_usdt|pos_contracts)|"
+              r"fills_(glft|both_1p0|defensive_1p0|risk_side_pause)_(side|notional_usdt|signal_class_id|tm_(100|500|1000)ms|fresh_(100|500|1000)ms))\.npy$"
+          )
+          staged_curves = []
+          curves_tmp = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "validated_curves"
+          if curves_tmp.exists():
+              shutil.rmtree(curves_tmp)
+          for p in sorted(out_dir.rglob("*.npz")):
+              rel = p.relative_to(out_dir).as_posix()
+              if not CURVE_NPZ_RE.match(rel):
+                  continue
+              sz = p.stat().st_size
+              if sz > 10_000_000:
+                  raise RuntimeError(f"Curve NPZ unexpectedly large: {rel} ({sz} bytes)")
+              with zipfile.ZipFile(p, "r") as zf:
+                  names = zf.namelist()
+                  bad = [n for n in names if not CURVE_KEY_RE.match(n)]
+                  if not names or bad:
+                      raise RuntimeError(f"Curve NPZ schema violation in {rel}: bad_keys={bad[:5]}")
+              dst = curves_tmp / rel
+              dst.parent.mkdir(parents=True, exist_ok=True)
+              shutil.move(str(p), str(dst))
+              staged_curves.append((rel, dst, p))
+
           forbidden = [
               os.environ.get(k, "").strip()
               for k in ("TOKYO_L2_QA_GDRIVE_FOLDER_ID", "KAGGLE_API_TOKEN")
@@ -141,7 +169,13 @@ jobs:
           violations = kdh.scan_outputs_for_secrets(out_dir, forbidden_literals=forbidden)
           if violations:
               shutil.rmtree(out_dir, ignore_errors=True)
+              shutil.rmtree(curves_tmp, ignore_errors=True)
               raise RuntimeError(f"Secret scan violations: {violations}")
+          for rel, src, dst in staged_curves:
+              dst.parent.mkdir(parents=True, exist_ok=True)
+              shutil.move(str(src), str(dst))
+          shutil.rmtree(curves_tmp, ignore_errors=True)
+          print(f"VALIDATED_CURVE_NPZ_COUNT={len(staged_curves)}", flush=True)
           (out_dir / "dispatch_result.json").write_text(
               json.dumps({"run_tag": trig["run_tag"], "action": action, "final_state": state, "fetched": fetched, "secret_scan_violations": []}, indent=2) + "\n",
               encoding="utf-8",
