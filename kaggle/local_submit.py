@@ -23,6 +23,7 @@ ALLOWED_TASKS = frozenset({
     "kaggle/tasks/gdrive_cache_probe.py",
     "kaggle/tasks/convert_and_cache.py",
     "kaggle/tasks/day1_bybit_acceptance.py",
+    "kaggle/tasks/bybit_empirical_batch.py",
     "kaggle/tasks/raw_data_audit.py",
     "kaggle/tasks/gate_trade_latency_diag.py",
 })
@@ -226,7 +227,11 @@ def main():
         raise ValueError(f"--cred-dataset is required for {task}")
     if is_cache_probe and not args.cache_cred_dataset:
         raise ValueError("--cache-cred-dataset is required for kaggle/tasks/gdrive_cache_probe.py")
-    if task in ("kaggle/tasks/convert_and_cache.py", "kaggle/tasks/day1_bybit_acceptance.py") and not args.cache_cred_dataset:
+    if task in (
+        "kaggle/tasks/convert_and_cache.py",
+        "kaggle/tasks/day1_bybit_acceptance.py",
+        "kaggle/tasks/bybit_empirical_batch.py",
+    ) and not args.cache_cred_dataset:
         raise ValueError(f"--cache-cred-dataset is required for {task}")
     if args.nb_dir.exists() and any(args.nb_dir.iterdir()):
         raise ValueError("--nb-dir must be empty")
@@ -249,7 +254,8 @@ def main():
         scratch = Path(tmp)
         repo = scratch / "repo"
         collector = scratch / "collector"
-        archive(root, head, repo, ["scripts", "configs", "kaggle"])
+        archive_paths = ["scripts", "configs", "kaggle"] + list(job.get("extra_archive_paths") or [])
+        archive(root, head, repo, archive_paths)
         archive(root, COLLECTOR_SHA, collector, ["collector/python", "collector/specs"])
         for f in job.get("files", []):
             path = (repo / f).resolve()
@@ -259,8 +265,11 @@ def main():
             dates = selected_dates(repo, job)
             jargs = job.get("args", [])
             inc_proto = not (
-                task == "kaggle/tasks/convert_and_cache.py"
-                and ("--decoupled-v2" in jargs or "--grouped-batch" in jargs or "--focused-verify-date" in jargs)
+                task == "kaggle/tasks/bybit_empirical_batch.py"
+                or (
+                    task == "kaggle/tasks/convert_and_cache.py"
+                    and ("--decoupled-v2" in jargs or "--grouped-batch" in jargs or "--focused-verify-date" in jargs)
+                )
             )
             prov = stage_qa(root, args.qa_ref, args.rules_ref, repo, scratch, dates, include_protocol_files=inc_proto)
             print("QA snapshot:", prov["qa_state_sha"], "missing protocol windows:", len(prov["missing_protocol_windows"]))

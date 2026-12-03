@@ -527,7 +527,8 @@ def run_stage3_shadow_audit(
     order_entry_latency_ns: int,
     guard_ns: int,
     min_cancel_ns: int,
-) -> tuple[dict[str, Any], dict[str, Any]]:
+    return_raw_extras: bool = False,
+) -> tuple[dict[str, Any], dict[str, Any]] | tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Run read-only shadow replay of baseline `glft`, verify bit-for-bit parity, and summarize Stage 3."""
     from hftbacktest import Recorder, ROIVectorMarketDepthBacktest
     from core_glft_engine import run_core_glft
@@ -545,7 +546,7 @@ def run_stage3_shadow_audit(
             order_entry_latency_ns=order_entry_latency_ns, guard_ns=guard_ns,
             min_cancel_ns=min_cancel_ns, tick_size=scenario["tick"],
         )
-        return classified, {
+        rep_zero = {
             "date": date_utc,
             "status": "complete_zero_fills",
             "parity_verified": True,
@@ -559,6 +560,19 @@ def run_stage3_shadow_audit(
             "categories": {},
             "vs_signal_models": {},
         }
+        if return_raw_extras:
+            extras_zero = {
+                "shadow_fills": base_fills,
+                "shadow_trading": base_trading,
+                "shadow_records": baseline_result.get("records", np.empty(0)),
+                "shadow_decisions": int(baseline_result.get("decisions", 0)),
+                "shadow_max_ops": int(baseline_result.get("max_ops_per_sec", 0)),
+                "probe_rows": np.empty((0, 25), dtype=np.float64),
+                "inverse": np.empty(0, dtype=np.int64),
+                "unique_probes": np.empty(0, dtype=np.int64),
+            }
+            return classified, rep_zero, extras_zero
+        return classified, rep_zero
 
     exch_ts = np.asarray(base_fills["exchange_timestamp_ns"], dtype=np.int64)
     deadlines = exch_ts - int(order_entry_latency_ns) - int(guard_ns)
@@ -584,13 +598,22 @@ def run_stage3_shadow_audit(
             "exec_price": np.asarray(raw[-2][2], dtype=np.float64),
             "exec_qty": np.asarray(raw[-2][3], dtype=np.float64),
         }
-        parity_details = verify_fill_parity(shadow_fills, base_fills)
+        shadow_records = recorder.get(0).copy()
+        shadow_decisions = int(raw[1])
+        shadow_max_ops = int(diag[0])
         summary = summarize(raw, trade_minutes, True, 0.0, scenario["position_cap"], scenario["qty"],
                             tail_tolerance_samples=25)
         st = summary["trading"]
-        for field in ("end_net_marked_equity_usdt", "fee_usdt", "balance_usdt", "end_position_contracts", "trading_value_usdt"):
-            if not math.isclose(float(st[field]), float(base_trading[field]), rel_tol=0.0, abs_tol=1e-7):
-                raise ValueError(f"Stage 3 shadow replay ledger parity failed on {field}: {st[field]} != {base_trading[field]}")
+        if return_raw_extras:
+            try:
+                parity_details = verify_fill_parity(shadow_fills, base_fills)
+            except Exception as exc:
+                parity_details = {"exact_row_order": False, "error": str(exc)}
+        else:
+            parity_details = verify_fill_parity(shadow_fills, base_fills)
+            for field in ("end_net_marked_equity_usdt", "fee_usdt", "balance_usdt", "end_position_contracts", "trading_value_usdt"):
+                if not math.isclose(float(st[field]), float(base_trading[field]), rel_tol=0.0, abs_tol=1e-7):
+                    raise ValueError(f"Stage 3 shadow replay ledger parity failed on {field}: {st[field]} != {base_trading[field]}")
         probe_rows = np.asarray(raw[-2][4], dtype=np.float64)
     finally:
         engine.close()
@@ -734,6 +757,18 @@ def run_stage3_shadow_audit(
         "categories": categories_out,
         "vs_signal_models": vs_signal_models,
     }
+    if return_raw_extras:
+        shadow_extras = {
+            "shadow_fills": shadow_fills,
+            "shadow_trading": st,
+            "shadow_records": shadow_records,
+            "shadow_decisions": shadow_decisions,
+            "shadow_max_ops": shadow_max_ops,
+            "probe_rows": probe_rows,
+            "inverse": inverse,
+            "unique_probes": unique_probes,
+        }
+        return classified, stage3_report, shadow_extras
     return classified, stage3_report
 
 
@@ -1201,6 +1236,9 @@ def run_models_on_arrays(
     stage4_lock: dict[str, Any] | None = None,
     stage5c_lock: dict[str, Any] | None = None,
     keep_calibration_trace: bool = False,
+    enable_empirical_v2_analytics: bool = False,
+    isolation_records: list[dict[str, Any]] | None = None,
+    curves_out_path: Path | None = None,
 ) -> dict[str, Any]:
     """Run all configured models & research stages (1, 2, 3, 4, 5A, 5B, 5C) on one converted day.
 
@@ -1677,11 +1715,16 @@ def run_models_on_arrays(
                 model_entry["calibration_trace"] = summary.get("calibration_trace", [])
 
             models_out[name] = model_entry
-            internal_artifacts[name] = {
+            art_entry: dict[str, Any] = {
                 "fills": fills,
                 "annotated": annotated,
                 "trading": trading,
             }
+            if enable_empirical_v2_analytics:
+                art_entry["records"] = records
+                art_entry["decisions"] = int(raw[1])
+                art_entry["max_ops_per_sec"] = int(diag[0])
+            internal_artifacts[name] = art_entry
             print(
                 "MODEL_DONE", date_utc, name,
                 f"fills={trading['engine_fills']}",
@@ -1697,9 +1740,10 @@ def run_models_on_arrays(
     # Stage 3 shadow audit on baseline `glft`
     stage3_report: dict[str, Any]
     stage3_classified: dict[str, Any] | None = None
+    shadow_extras: dict[str, Any] | None = None
     if "stage3" in stages_set and "glft" in internal_artifacts:
         print("STAGE3_SHADOW_START", date_utc, flush=True)
-        stage3_classified, stage3_report = run_stage3_shadow_audit(
+        s3_res = run_stage3_shadow_audit(
             date_utc=date_utc,
             make_asset=make_asset,
             binance_visible_ns=binance_visible_ns,
@@ -1717,7 +1761,12 @@ def run_models_on_arrays(
             order_entry_latency_ns=order_entry_ns,
             guard_ns=guard_ns,
             min_cancel_ns=min_requote_ns,
+            return_raw_extras=enable_empirical_v2_analytics,
         )
+        if enable_empirical_v2_analytics:
+            stage3_classified, stage3_report, shadow_extras = s3_res
+        else:
+            stage3_classified, stage3_report = s3_res
         print(
             "STAGE3_SHADOW_DONE", date_utc,
             f"parity={stage3_report['parity_verified']}",
@@ -1726,6 +1775,278 @@ def run_models_on_arrays(
         )
     else:
         stage3_report = {"status": "skipped", "executed": False}
+
+    # Optional Empirical v2 Analytics (Paper 5.1, 5.2 stratification, 5.3 toxicity & shared/unique fills, 5D shadow parity)
+    empirical_v2: dict[str, Any] | None = None
+    if enable_empirical_v2_analytics:
+        from bybit_empirical_analytics import (
+            annotate_isolation_records,
+            build_compact_day_curves,
+            classify_fills_four_way_from_probes,
+            compute_common_signal_stratification,
+            compute_glft_severe_thresholds,
+            compute_native_bbo_signal_health,
+            compute_shared_and_unique_fills,
+            compute_toxicity_diagnostics,
+            summarize_calibration_trace,
+            verify_shadow_replay_full_parity,
+        )
+
+        t_emp = time.time()
+        print("EMPIRICAL_V2_SIGNAL_HEALTH_START", date_utc, cfg["base_symbol"], flush=True)
+        signal_health = compute_native_bbo_signal_health(
+            date_utc=date_utc,
+            symbol=cfg["base_symbol"],
+            binance_visible_ns=binance_visible_ns,
+            binance_mid=binance_mid,
+            maker_l1_local_ns=maker_ts_dedup,
+            maker_l1_mid=maker_mid_dedup,
+            grid=grid,
+            basis=basis,
+            sigma=sigma,
+            trade_start_ns=trade_start_ns,
+            trade_stop_ns=trade_stop_ns,
+            day_end_ns=int(day_end_ns),
+            isolation_intervals=active_iso_list,
+            cross_timestamp_tie_mode=str(strat["cross_timestamp_tie_mode"]),
+        )
+        print(
+            "EMPIRICAL_V2_SIGNAL_HEALTH_DONE", date_utc, cfg["base_symbol"],
+            f"activations={signal_health['episodes']['total_activations']}",
+            f"duty={signal_health['session']['duty_cycle']}",
+            flush=True,
+        )
+
+        # Order-independent Common Public Signal pass (cap=0 feed-only, shadow_gate=True)
+        # Probed at the union of all 4 core models' theoretical pre-fill cancel deadlines.
+        all_deadlines_list = [
+            np.asarray(v["fills"]["exchange_timestamp_ns"], dtype=np.int64) - int(order_entry_ns) - int(guard_ns)
+            for v in internal_artifacts.values()
+            if len(v["fills"]["side"]) > 0
+        ]
+        if all_deadlines_list:
+            union_probes = np.unique(np.concatenate(all_deadlines_list))
+            t_cp = time.time()
+            cp_engine = ROIVectorMarketDepthBacktest([make_asset()])
+            cp_diag = np.zeros(12, dtype=np.float64)
+            try:
+                cp_raw = run_core_glft(
+                    cp_engine, binance_visible_ns, binance_mid, trade_steps,
+                    0.0, grid, basis, sigma, 0, scenario["gamma_code"],
+                    scenario["tick"], scenario["ctval"], scenario["qty"], 0.0,
+                    None, trade_stop_ns, union_probes, True,
+                    diagnostics=cp_diag,
+                    **core_options,
+                )
+                common_probe_rows = np.asarray(cp_raw[-2][4], dtype=np.float64)
+            finally:
+                cp_engine.close()
+            common_pass_elapsed = round(time.time() - t_cp, 2)
+        else:
+            union_probes = np.empty(0, dtype=np.int64)
+            common_probe_rows = np.empty((0, 25), dtype=np.float64)
+            common_pass_elapsed = 0.0
+
+        common_classified_by_model: dict[str, dict[str, Any]] = {}
+        for mname, art in internal_artifacts.items():
+            mf = art["fills"]
+            if len(mf["side"]) > 0:
+                m_dl = np.asarray(mf["exchange_timestamp_ns"], dtype=np.int64) - int(order_entry_ns) - int(guard_ns)
+                m_inv = np.searchsorted(union_probes, m_dl)
+            else:
+                m_inv = np.empty(0, dtype=np.int64)
+            common_classified_by_model[mname] = classify_fills_four_way_from_probes(
+                mf, common_probe_rows, m_inv,
+                order_entry_latency_ns=order_entry_ns,
+                guard_ns=guard_ns,
+                min_cancel_ns=min_requote_ns,
+                tick_size=scenario["tick"],
+                trade_start_ns=trade_start_ns,
+                isolation_intervals=active_iso_list,
+            )
+
+        # 4-way classification from baseline shadow replay probe rows + 5D parity verification
+        shadow_full_parity: dict[str, Any] = {"parity_verified": False, "reason": "stage3_not_run"}
+        shadow_4way_glft: dict[str, Any] | None = None
+        if shadow_extras is not None and "glft" in internal_artifacts:
+            glft_art = internal_artifacts["glft"]
+            shadow_4way_glft = classify_fills_four_way_from_probes(
+                glft_art["fills"],
+                shadow_extras["probe_rows"],
+                shadow_extras["inverse"],
+                order_entry_latency_ns=order_entry_ns,
+                guard_ns=guard_ns,
+                min_cancel_ns=min_requote_ns,
+                tick_size=scenario["tick"],
+                trade_start_ns=trade_start_ns,
+                isolation_intervals=active_iso_list,
+            )
+            shadow_full_parity = verify_shadow_replay_full_parity(
+                base_fills=glft_art["fills"],
+                shadow_fills=shadow_extras["shadow_fills"],
+                base_trading=glft_art["trading"],
+                shadow_trading=shadow_extras["shadow_trading"],
+                base_records=glft_art["records"],
+                shadow_records=shadow_extras["shadow_records"],
+                base_decisions=glft_art["decisions"],
+                shadow_decisions=shadow_extras["shadow_decisions"],
+                base_max_ops=glft_art["max_ops_per_sec"],
+                shadow_max_ops=shadow_extras["shadow_max_ops"],
+                common_glft_class=common_classified_by_model["glft"]["signal_class"],
+                shadow_glft_class=shadow_4way_glft["signal_class"],
+            )
+            stage3_report["parity_verified"] = bool(shadow_full_parity["parity_verified"])
+            stage3_report["full_5d_parity"] = shadow_full_parity
+
+        mechanism_blocked = not bool(shadow_full_parity.get("parity_verified", False))
+        glft_thresholds = (
+            compute_glft_severe_thresholds(internal_artifacts["glft"]["annotated"])
+            if "glft" in internal_artifacts else {}
+        )
+        common_stratification = compute_common_signal_stratification(
+            date_utc=date_utc,
+            symbol=cfg["base_symbol"],
+            annotated_by_model={k: v["annotated"] for k, v in internal_artifacts.items()},
+            classified_by_model=common_classified_by_model,
+            glft_thresholds=glft_thresholds,
+        )
+
+        if mechanism_blocked:
+            toxicity_diag = {
+                "status": "blocked_by_shadow_parity_failure",
+                "reason": shadow_full_parity.get("reason"),
+                "first_diff": shadow_full_parity.get("first_diff"),
+            }
+            shared_unique = {
+                "status": "blocked_by_shadow_parity_failure",
+                "reason": shadow_full_parity.get("reason"),
+                "first_diff": shadow_full_parity.get("first_diff"),
+            }
+            cancel_opp_5 = {
+                "status": "blocked_by_shadow_parity_failure",
+                "reason": shadow_full_parity.get("reason"),
+            }
+        else:
+            # Share exact baseline `glft` classification between Section 5.4 and Section 6.3
+            assert shadow_4way_glft is not None
+            glft_shared_cls = common_classified_by_model["glft"]
+            # Copy shadow-replay 5-criterion order-book cancel checks onto shared baseline dict
+            for ck in (
+                "open_order_present_in_local_engine",
+                "order_cancellable_in_local_engine",
+                "shadow_quote_would_change",
+                "side_action_rate_ready",
+                "order_price_matches_fill",
+                "theoretical_pre_fill_cancel_request",
+                "theoretical_pre_fill_cancel_and_price_matched",
+            ):
+                glft_shared_cls[ck] = shadow_4way_glft[ck]
+
+            toxicity_diag = compute_toxicity_diagnostics(
+                date_utc=date_utc,
+                symbol=cfg["base_symbol"],
+                glft_annotated=internal_artifacts["glft"]["annotated"],
+                glft_classified=glft_shared_cls,
+                glft_thresholds=glft_thresholds,
+            )
+            shared_unique = compute_shared_and_unique_fills(
+                date_utc=date_utc,
+                symbol=cfg["base_symbol"],
+                glft_fills=internal_artifacts["glft"]["fills"],
+                glft_annotated=internal_artifacts["glft"]["annotated"],
+                glft_classified=glft_shared_cls,
+                signal_models={
+                    k: {
+                        "fills": v["fills"],
+                        "annotated": v["annotated"],
+                        "classified": common_classified_by_model[k],
+                    }
+                    for k, v in internal_artifacts.items()
+                    if k != "glft"
+                },
+                glft_thresholds=glft_thresholds,
+            )
+            n_g = int(len(glft_shared_cls["side"]))
+            th = glft_shared_cls["threatened"]
+            n_th = int(th.sum())
+            cancel_opp_5 = {
+                "total_glft_fills": n_g,
+                "threatened_fills": n_th,
+                "open_order_present_among_threatened": int(np.sum(th & glft_shared_cls["open_order_present_in_local_engine"])),
+                "cancellable_among_threatened": int(np.sum(th & glft_shared_cls["order_cancellable_in_local_engine"])),
+                "quote_would_change_among_threatened": int(np.sum(th & glft_shared_cls["shadow_quote_would_change"])),
+                "rate_ready_among_threatened": int(np.sum(th & glft_shared_cls["side_action_rate_ready"])),
+                "price_matches_fill_among_threatened": int(np.sum(th & glft_shared_cls["order_price_matches_fill"])),
+                "theoretical_pre_fill_cancellable": int(np.sum(glft_shared_cls["theoretical_pre_fill_cancel_request"])),
+                "theoretical_pre_fill_cancellable_and_price_matched": int(
+                    np.sum(glft_shared_cls["theoretical_pre_fill_cancel_and_price_matched"])
+                ),
+                "theoretical_cancellable_fraction_of_threatened": (
+                    float(np.sum(glft_shared_cls["theoretical_pre_fill_cancel_request"]) / n_th)
+                    if n_th > 0 else None
+                ),
+                "theoretical_cancellable_and_price_matched_fraction_of_threatened": (
+                    float(np.sum(glft_shared_cls["theoretical_pre_fill_cancel_and_price_matched"]) / n_th)
+                    if n_th > 0 else None
+                ),
+            }
+
+        glft_cal_summary = summarize_calibration_trace(
+            models_out.get("glft", {}).get("calibration_trace") or []
+        )
+        annotated_iso_recs = annotate_isolation_records(isolation_records or [])
+        iso_by_model = {
+            mname: {
+                "windows_count": int((mobj.get("isolation_audit") or {}).get("isolation_windows_count", 0)),
+                "intervals_entered": int((mobj.get("isolation_audit") or {}).get("intervals_entered", 0)),
+                "cancels_issued": int((mobj.get("isolation_audit") or {}).get("cancels_issued", 0)),
+                "fills_during_isolation": int((mobj.get("isolation_audit") or {}).get("fills_during_isolation_verified", 0)),
+            }
+            for mname, mobj in models_out.items()
+        }
+        all_models_same_iso_windows = len({v["windows_count"] for v in iso_by_model.values()}) <= 1
+        all_models_same_iso_entered = len({v["intervals_entered"] for v in iso_by_model.values()}) <= 1
+
+        curves_saved_path: str | None = None
+        if curves_out_path is not None:
+            curves_dict = build_compact_day_curves(
+                models_records={k: v["records"] for k, v in internal_artifacts.items()},
+                annotated_by_model={k: v["annotated"] for k, v in internal_artifacts.items()},
+                classified_by_model=common_classified_by_model,
+                ctval=scenario["ctval"],
+                day_start_ns=int(day_start_ns),
+            )
+            Path(curves_out_path).parent.mkdir(parents=True, exist_ok=True)
+            np.savez_compressed(curves_out_path, **curves_dict)
+            curves_saved_path = str(curves_out_path)
+
+        empirical_v2 = {
+            "elapsed_s": round(time.time() - t_emp, 2),
+            "common_public_signal_pass_elapsed_s": common_pass_elapsed,
+            "common_public_signal_unique_probes": int(len(union_probes)),
+            "signal_health_native_bbo": signal_health,
+            "shadow_full_5d_parity": shadow_full_parity,
+            "mechanism_analysis_blocked": mechanism_blocked,
+            "common_signal_stratification": common_stratification,
+            "toxicity_diagnostics": toxicity_diag,
+            "theoretical_cancel_opportunity_5criteria": cancel_opp_5,
+            "shared_and_unique_fills": shared_unique,
+            "glft_calibration_trajectory": glft_cal_summary,
+            "isolation_provenance": {
+                "shared_four_model_isolation_windows_identical": all_models_same_iso_windows,
+                "shared_four_model_intervals_entered_identical": all_models_same_iso_entered,
+                "by_model": iso_by_model,
+                "intervals": annotated_iso_recs,
+            },
+            "curves_npz_path": curves_saved_path,
+        }
+        print(
+            "EMPIRICAL_V2_DONE", date_utc, cfg["base_symbol"],
+            f"shadow_5d_parity={shadow_full_parity.get('parity_verified')}",
+            f"blocked={mechanism_blocked}",
+            f"elapsed={empirical_v2['elapsed_s']}s",
+            flush=True,
+        )
 
     # Stage 5A ablation
     stage5a_report = (
@@ -1742,13 +2063,20 @@ def run_models_on_arrays(
 
     # Stage 5B same-fill alignment & decomposition
     if "stage5b" in stages_set and stage3_classified is not None and "glft" in internal_artifacts:
-        stage5b_report = run_stage5b_same_fill_audit(
-            date_utc=date_utc,
-            stage2_annotated_glft=internal_artifacts["glft"]["annotated"],
-            stage3_classified=stage3_classified,
-            stage5a_report=stage5a_report,
-            comparison_fills={k: v["fills"] for k, v in internal_artifacts.items() if k != "glft"},
-        )
+        if empirical_v2 is not None and empirical_v2.get("mechanism_analysis_blocked"):
+            stage5b_report = {
+                "status": "blocked_by_shadow_parity_failure",
+                "executed": False,
+                "reason": empirical_v2["shadow_full_5d_parity"].get("reason"),
+            }
+        else:
+            stage5b_report = run_stage5b_same_fill_audit(
+                date_utc=date_utc,
+                stage2_annotated_glft=internal_artifacts["glft"]["annotated"],
+                stage3_classified=stage3_classified,
+                stage5a_report=stage5a_report,
+                comparison_fills={k: v["fills"] for k, v in internal_artifacts.items() if k != "glft"},
+            )
     else:
         stage5b_report = {"status": "skipped", "executed": False}
 
@@ -1783,7 +2111,7 @@ def run_models_on_arrays(
         for m in models_out.values():
             m.pop("calibration_trace", None)
 
-    return {
+    result_payload: dict[str, Any] = {
         "date_utc": date_utc,
         "effective_parameters": effective_parameters,
         "initial_book_check": initial_book_check,
@@ -1809,3 +2137,6 @@ def run_models_on_arrays(
         "stage5b": stage5b_report,
         "stage5c": stage5c_report,
     }
+    if empirical_v2 is not None:
+        result_payload["empirical_v2"] = empirical_v2
+    return result_payload

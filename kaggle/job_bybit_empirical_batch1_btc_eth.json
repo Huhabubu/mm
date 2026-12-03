@@ -1,0 +1,40 @@
+{
+  "task": "kaggle/tasks/bybit_empirical_batch.py",
+  "args": [
+    "--mode",
+    "batch",
+    "--batch-label",
+    "bybit_empirical_batch1_btc_eth",
+    "--dates",
+    "2026-11-23",
+    "2026-11-24",
+    "2026-11-25",
+    "2026-11-26",
+    "2026-11-27",
+    "2026-11-28",
+    "2026-11-29",
+    "--symbols",
+    "BTC",
+    "ETH"
+  ],
+  "extra_archive_paths": [
+    "reports/batch_convert_bybit_v2/merged_84_cache_inventory.csv",
+    "reports/data_audit_20261123_20261129/connection_gap_intervals.csv"
+  ],
+  "files": [
+    "scripts/bybit_empirical_analytics.py",
+    "scripts/tokyo_l2_research_stages.py",
+    "scripts/tokyo_l2_eligibility.py",
+    "scripts/tokyo_l2_experiment_config.py",
+    "scripts/tokyo_l2_exchange_adapters.py",
+    "scripts/tokyo_l2_bt_cache.py",
+    "scripts/tokyo_l2_gdrive_cache.py",
+    "scripts/tokyo_l2_bt_fetch.py",
+    "scripts/tokyo_l2_bt_convert.py",
+    "scripts/tokyo_l2_bt_stream_convert.py",
+    "reports/batch_convert_bybit_v2/merged_84_cache_inventory.csv",
+    "reports/data_audit_20261123_20261129/connection_gap_intervals.csv"
+  ],
+  "timeout_minutes": 480,
+  "note": "Batch 1 (14 market-days): BTC & ETH across 2026-11-23..29, strict v2 cache-only."
+}

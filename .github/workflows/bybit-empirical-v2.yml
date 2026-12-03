@@ -1,0 +1,160 @@
+name: Bybit Priority Group Empirical Backtest (v2 Cache-Only)
+
+on:
+  push:
+    branches:
+      - exp/bybit-v2-backtest-acceptance
+    paths:
+      - "kaggle/bybit_empirical_trigger.json"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bybit-empirical-v2
+  cancel-in-progress: false
+
+env:
+  COLLECTOR_SHA: 78f7a69ac070cdb1d823e93a871b0801c4a1e3b7
+
+jobs:
+  run_bybit_empirical:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: Check out exp/bybit-v2-backtest-acceptance
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Fetch QA state, main rules, and frozen collector commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin \
+            tokyo-l2-qa-state:refs/remotes/origin/tokyo-l2-qa-state \
+            main:refs/remotes/origin/main
+          git fetch --no-tags --depth=1 origin "$COLLECTOR_SHA"
+          git rev-parse HEAD origin/tokyo-l2-qa-state origin/main "$COLLECTOR_SHA"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Kaggle CLI
+        run: |
+          python -m pip install -q -U kaggle six
+          kaggle --version
+
+      - name: Configure Kaggle auth (token never printed)
+        env:
+          KAGGLE_SECRET: ${{ secrets.KAGGLE_API_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ -n "$KAGGLE_SECRET" ]] || { echo "::error::KAGGLE_API_TOKEN secret missing"; exit 2; }
+          umask 077
+          mkdir -p ~/.kaggle
+          if [[ "$KAGGLE_SECRET" == \{* ]]; then
+            printf '%s' "$KAGGLE_SECRET" > ~/.kaggle/kaggle.json
+            chmod 600 ~/.kaggle/kaggle.json
+          else
+            printf '%s' "$KAGGLE_SECRET" > ~/.kaggle/access_token
+            chmod 600 ~/.kaggle/access_token
+            echo "KAGGLE_API_TOKEN=$KAGGLE_SECRET" >> "$GITHUB_ENV"
+          fi
+
+      - name: Submit or fetch Bybit empirical Kaggle run
+        env:
+          TOKYO_L2_QA_GDRIVE_FOLDER_ID: ${{ secrets.TOKYO_L2_QA_GDRIVE_FOLDER_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          RUN_ID_TAG="$(python -c "import json; print(json.load(open('kaggle/bybit_empirical_trigger.json'))['run_tag'])")"
+          echo "RUN_ID_TAG=$RUN_ID_TAG" >> "$GITHUB_ENV"
+          mkdir -p kaggle_out
+          python -u - <<'PY'
+          import json, os, shutil, subprocess, sys
+          from pathlib import Path
+          sys.path.insert(0, str(Path.cwd() / "scripts"))
+          import kaggle_dispatch_helper as kdh
+
+          trig = json.loads(Path("kaggle/bybit_empirical_trigger.json").read_text(encoding="utf-8"))
+          action = str(trig["action"])
+          notebook = "asgx1224/tokyo-l2-glft"
+          cred_ds = "asgx1224/tokyo-l2-gdrive-cred"
+          cache_cred_ds = "asgx1224/tokyo-l2-gdrive-cache-cred"
+          job_file = str(trig["job_file"])
+          out_dir = Path("kaggle_out")
+          nb_dir = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "bybit_empirical_nb"
+
+          if action == "submit":
+              pre_state, pre_raw = kdh.query_status(notebook)
+              print(f"PRE_SUBMIT_STATUS state={pre_state} raw={pre_raw}", flush=True)
+              if kdh.is_active_status(pre_state):
+                  raise RuntimeError(f"Notebook {notebook} is already {pre_state}")
+              if nb_dir.exists():
+                  shutil.rmtree(nb_dir)
+              cmd = [
+                  sys.executable, "kaggle/local_submit.py",
+                  "--job", job_file,
+                  "--notebook", notebook,
+                  "--cred-dataset", cred_ds,
+                  "--cache-cred-dataset", cache_cred_ds,
+                  "--nb-dir", str(nb_dir),
+                  "--qa-ref", "origin/tokyo-l2-qa-state",
+                  "--rules-ref", "origin/main",
+                  "--submit",
+              ]
+              subprocess.run(cmd, check=True)
+              state, raw = kdh.poll_until_terminal(
+                  notebook,
+                  timeout_seconds=int(trig.get("poll_timeout_minutes", 325)) * 60,
+                  poll_interval_seconds=int(trig.get("poll_interval_seconds", 45)),
+                  require_active_first=True,
+              )
+          elif action == "status_and_fetch":
+              state, raw = kdh.query_status(notebook)
+              if kdh.is_active_status(state) and trig.get("wait_if_running", True):
+                  state, raw = kdh.poll_until_terminal(
+                      notebook,
+                      timeout_seconds=int(trig.get("poll_timeout_minutes", 325)) * 60,
+                      poll_interval_seconds=int(trig.get("poll_interval_seconds", 45)),
+                      require_active_first=False,
+                  )
+          else:
+              raise ValueError(f"Unsupported action {action!r}")
+
+          print(f"FINAL_KAGGLE_STATUS state={state} raw={raw}", flush=True)
+          fetched = False
+          if kdh.is_terminal_status(state):
+              fproc = kdh.fetch_outputs(notebook, out_dir)
+              print((fproc.stdout or "")[-2000:], flush=True)
+              fetched = fproc.returncode == 0
+
+          forbidden = [
+              os.environ.get(k, "").strip()
+              for k in ("TOKYO_L2_QA_GDRIVE_FOLDER_ID", "KAGGLE_API_TOKEN")
+              if os.environ.get(k, "").strip()
+          ]
+          violations = kdh.scan_outputs_for_secrets(out_dir, forbidden_literals=forbidden)
+          if violations:
+              shutil.rmtree(out_dir, ignore_errors=True)
+              raise RuntimeError(f"Secret scan violations: {violations}")
+          (out_dir / "dispatch_result.json").write_text(
+              json.dumps({"run_tag": trig["run_tag"], "action": action, "final_state": state, "fetched": fetched, "secret_scan_violations": []}, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          if state in ("error", "cancelled"):
+              sys.exit(2)
+          PY
+
+      - name: Upload Bybit empirical outputs artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bybit-empirical-${{ env.RUN_ID_TAG || 'run' }}-${{ github.run_id }}
+          path: kaggle_out
+          retention-days: 30
+          if-no-files-found: warn
