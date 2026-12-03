@@ -1,0 +1,362 @@
+{
+  "task": "bybit_empirical_v2_focused_acceptance",
+  "mode": "focused_acceptance",
+  "batch_label": "bybit_empirical_focused_acceptance",
+  "status": "complete",
+  "started_utc": "2026-12-03T12:09:29Z",
+  "dates": [
+    "2026-11-24",
+    "2026-11-25",
+    "2026-11-26"
+  ],
+  "symbols": [
+    "BTC",
+    "ETH",
+    "SOL",
+    "XRP",
+    "DOGE",
+    "SUI"
+  ],
+  "setup": {
+    "hftbacktest": "2.4.4",
+    "numpy": "2.1.3",
+    "zstandard": "0.23.0",
+    "rclone_version": "rclone v1.68.2",
+    "remote_gdrive_cache": {
+      "enabled": true,
+      "status": "ready",
+      "upload_on_miss": false,
+      "remote_prefix": "npz_cache",
+      "upload_throttle_flags": [
+        "--transfers",
+        "1",
+        "--checkers",
+        "2",
+        "--tpslimit",
+        "2",
+        "--bwlimit",
+        "10M"
+      ],
+      "credential_meta": {
+        "remote_name": "gdrive_cache",
+        "type": "drive",
+        "scope": "drive.file",
+        "root_folder_id": "<REDACTED_GDRIVE_CACHE_FOLDER_ID>",
+        "root_folder_id_injected": false,
+        "has_client_id": true,
+        "has_client_secret": true,
+        "has_access_token": true,
+        "has_refresh_token": true,
+        "token_expiry_utc": "2026-11-30T23:30:45.3891267+08:00",
+        "single_section_verified": true,
+        "credential_source": "private_dataset",
+        "dataset_dir": "tokyo-l2-gdrive-cache-cred"
+      }
+    }
+  },
+  "converter_sha256": "c7b01b52599a84b134fd3f309d75562655bd7555b1f8b66d51241a926450c647",
+  "sizing_check_6sym": {
+    "BTC": {
+      "date_utc": "2026-11-25",
+      "cache_key_signal": "7fcf940b3c98dbb9fbeca67c",
+      "cache_key_maker": "bdadcbe032a6a1b7422c1d3f",
+      "cross_day_seed_sha256": "731ba1357af676049b6d977a398dad7b72b77fd204fc193aac33332da697e0ee",
+      "scenario": {
+        "exchange": "bybit_linear",
+        "native_symbol": "BTCUSDT",
+        "base_symbol": "BTC",
+        "tick": 0.1,
+        "legal_quote_tick": 0.1,
+        "quote_tick_mult": 1,
+        "lot": 0.001,
+        "min_order_size": 0.001,
+        "ctval": 1.0,
+        "qty": 0.001,
+        "position_cap": 0.02,
+        "gamma_code": 5.0,
+        "approx_order_notional_usdt": 59.7355,
+        "pretrade_mid_usdt": 59735.45,
+        "tick_relative_bps": 0.01674,
+        "maker_fee_rate": 0.0002,
+        "taker_fee_rate": 0.0005,
+        "api_maker_fee_rate": 0.0,
+        "api_taker_fee_rate": 0.0,
+        "spec_sha256": "0e6080ad45bbbb1fb4dd073c5c2f6def09ef76e07af70c52b3602aebcc9f113f"
+      }
+    },
+    "ETH": {
+      "date_utc": "2026-11-25",
+      "cache_key_signal": "9a30b89e09327929cdaaf205",
+      "cache_key_maker": "429a44360babe01ce7391a5d",
+      "cross_day_seed_sha256": "9bdbc20ae81856068c196a46f5348c25f52830a02f9ac1ba01f52054371779be",
+      "scenario": {
+        "exchange": "bybit_linear",
+        "native_symbol": "ETHUSDT",
+        "base_symbol": "ETH",
+        "tick": 0.01,
+        "legal_quote_tick": 0.01,
+        "quote_tick_mult": 1,
+        "lot": 0.01,
+        "min_order_size": 0.01,
+        "ctval": 1.0,
+        "qty": 0.05,
+        "position_cap": 1.0,
+        "gamma_code": 0.5,
+        "approx_order_notional_usdt": 83.8632,
+        "pretrade_mid_usdt": 1677.265,
+        "tick_relative_bps": 0.059621,
+        "maker_fee_rate": 0.0002,
+        "taker_fee_rate": 0.0005,
+        "api_maker_fee_rate": 0.0,
+        "api_taker_fee_rate": 0.0,
+        "spec_sha256": "383dca6959ffc0c78c2f6ff023b1fb368fbd51f7de781f876aaf85ad8ac51747"
+      }
+    },
+    "SOL": {
+      "date_utc": "2026-11-25",
+      "cache_key_signal": "883dd3023bcb0c3a8e349d23",
+      "cache_key_maker": "12317d1cfc9595ac6bd60eed",
+      "cross_day_seed_sha256": "bbf3a77332d6ef4c54ea5191e6e2d01f986e850691b48970a90f7dde3cf59743",
+      "scenario": {
+        "exchange": "bybit_linear",
+        "native_symbol": "SOLUSDT",
+        "base_symbol": "SOL",
+        "tick": 0.01,
+        "legal_quote_tick": 0.01,
+        "quote_tick_mult": 1,
+        "lot": 0.1,
+        "min_order_size": 0.1,
+        "ctval": 1.0,
+        "qty": 1.1,
+        "position_cap": 22.0,
+        "gamma_code": 0.5,
+        "approx_order_notional_usdt": 76.6095,
+        "pretrade_mid_usdt": 69.645,
+        "tick_relative_bps": 1.435853,
+        "maker_fee_rate": 0.0002,
+        "taker_fee_rate": 0.0005,
+        "api_maker_fee_rate": 0.0,
+        "api_taker_fee_rate": 0.0,
+        "spec_sha256": "aab91662f9c2c3a532602cb39d71b9f8f1a5d1d257d11002571da056eef503ac"
+      }
+    },
+    "XRP": {
+      "date_utc": "2026-11-25",
+      "cache_key_signal": "954950779956bb9c34def02a",
+      "cache_key_maker": "364cbb68264a1bc6d1f1f0fe",
+      "cross_day_seed_sha256": "576241d52c14c3745ba7a006f0ecef93b972d3c14b13a84ab2f21752075ea3fc",
+      "scenario": {
+        "exchange": "bybit_linear",
+        "native_symbol": "XRPUSDT",
+        "base_symbol": "XRP",
+        "tick": 0.0001,
+        "legal_quote_tick": 0.0001,
+        "quote_tick_mult": 1,
+        "lot": 0.1,
+        "min_order_size": 0.1,
+        "ctval": 1.0,
+        "qty": 86.60000000000001,
+        "position_cap": 1732.0000000000002,
+        "gamma_code": 0.005,
+        "approx_order_notional_usdt": 80.0141,
+        "pretrade_mid_usdt": 0.924,
+        "tick_relative_bps": 1.08231,
+        "maker_fee_rate": 0.0002,
+        "taker_fee_rate": 0.0005,
+        "api_maker_fee_rate": 0.0,
+        "api_taker_fee_rate": 0.0,
+        "spec_sha256": "e2e4b1fc1c3a4b4517453e9238a48dbb6d04c3d4794b8855d9849de08d259b2f"
+      }
+    },
+    "DOGE": {
+      "date_utc": "2026-11-25",
+      "cache_key_signal": "34c1e5dd80b326815ce3f699",
+      "cache_key_maker": "a8269224a1d662c8df4b9478",
+      "cross_day_seed_sha256": "1960b2678f131383221c5e7c86568ff2e843d09c3d371b4f8fd3fe0b35a800b1",
+      "scenario": {
+        "exchange": "bybit_linear",
+        "native_symbol": "DOGEUSDT",
+        "base_symbol": "DOGE",
+        "tick": 1e-05,
+        "legal_quote_tick": 1e-05,
+        "quote_tick_mult": 1,
+        "lot": 1.0,
+        "min_order_size": 1.0,
+        "ctval": 1.0,
+        "qty": 1448.0,
+        "position_cap": 28960.0,
+        "gamma_code": 0.0005,
+        "approx_order_notional_usdt": 79.9803,
+        "pretrade_mid_usdt": 0.0552,
+        "tick_relative_bps": 1.810446,
+        "maker_fee_rate": 0.0002,
+        "taker_fee_rate": 0.0005,
+        "api_maker_fee_rate": 0.0,
+        "api_taker_fee_rate": 0.0,
+        "spec_sha256": "7b8ce35db7bb89c0ebc2488128f28cfeab2a38199d8023d969ea3a1f1983fc37"
+      }
+    },
+    "SUI": {
+      "date_utc": "2026-11-25",
+      "cache_key_signal": "acf4e6ce9e2f6a64162bb5d9",
+      "cache_key_maker": "86213ee4275efb103be4c877",
+      "cross_day_seed_sha256": "ef01a88c70974a20f3f5b8a9dd48674c013c950bf30693da63925c6a19e4b254",
+      "scenario": {
+        "exchange": "bybit_linear",
+        "native_symbol": "SUIUSDT",
+        "base_symbol": "SUI",
+        "tick": 0.0001,
+        "legal_quote_tick": 0.0001,
+        "quote_tick_mult": 1,
+        "lot": 10.0,
+        "min_order_size": 10.0,
+        "ctval": 1.0,
+        "qty": 120.0,
+        "position_cap": 2400.0,
+        "gamma_code": 0.005,
+        "approx_order_notional_usdt": 77.742,
+        "pretrade_mid_usdt": 0.6479,
+        "tick_relative_bps": 1.543567,
+        "maker_fee_rate": 0.0002,
+        "taker_fee_rate": 0.0005,
+        "api_maker_fee_rate": 0.0,
+        "api_taker_fee_rate": 0.0,
+        "spec_sha256": "fb5886e44a18f88c5453cb63d3786a089f7aa4ffb62aba4ce6bb07fbec17410b"
+      }
+    }
+  },
+  "market_days": {
+    "2026-11-24_SUI": {
+      "status": "complete",
+      "date_utc": "2026-11-24",
+      "symbol": "SUI",
+      "elapsed_s": 573.78,
+      "peak_rss_mb": 4562.6,
+      "summary_file": "days/2026-11-24_SUI_summary.json",
+      "curves_file": "days/2026-11-24_SUI_curves.npz",
+      "signal_cache_key": "3b6875a2900a9f9f760e8853",
+      "maker_cache_key": "e9a58e5bcc0a35c9048afb5c",
+      "cross_day_seed_sha256": null,
+      "isolation_categories": [
+        "planned_rotation",
+        "planned_rotation",
+        "maker_book_anomaly"
+      ],
+      "shared_four_model_isolation_identical": true,
+      "shadow_5d_parity_verified": true,
+      "mechanism_blocked": false,
+      "accounting_all_closed": true,
+      "signal_activations": 17536,
+      "signal_duty_cycle": 0.05208165028035009,
+      "gross_pnl_by_model": {
+        "glft": -112.002,
+        "both_1p0": -82.23,
+        "defensive_1p0": -81.498,
+        "risk_side_pause": -79.77
+      },
+      "fills_by_model": {
+        "glft": 13127,
+        "both_1p0": 10815,
+        "defensive_1p0": 10669,
+        "risk_side_pause": 10497
+      }
+    },
+    "2026-11-25_BTC": {
+      "status": "complete",
+      "date_utc": "2026-11-25",
+      "symbol": "BTC",
+      "elapsed_s": 901.57,
+      "peak_rss_mb": 12911.9,
+      "summary_file": "days/2026-11-25_BTC_summary.json",
+      "curves_file": "days/2026-11-25_BTC_curves.npz",
+      "signal_cache_key": "7fcf940b3c98dbb9fbeca67c",
+      "maker_cache_key": "bdadcbe032a6a1b7422c1d3f",
+      "cross_day_seed_sha256": "731ba1357af676049b6d977a398dad7b72b77fd204fc193aac33332da697e0ee",
+      "isolation_categories": [
+        "signal_gap",
+        "planned_rotation"
+      ],
+      "shared_four_model_isolation_identical": true,
+      "shadow_5d_parity_verified": true,
+      "mechanism_blocked": false,
+      "accounting_all_closed": true,
+      "signal_activations": 27090,
+      "signal_duty_cycle": 0.024964850100138675,
+      "gross_pnl_by_model": {
+        "glft": -198.88015,
+        "both_1p0": -165.95955,
+        "defensive_1p0": -163.01775,
+        "risk_side_pause": -162.17245
+      },
+      "fills_by_model": {
+        "glft": 50787,
+        "both_1p0": 44213,
+        "defensive_1p0": 43303,
+        "risk_side_pause": 42993
+      }
+    },
+    "2026-11-26_DOGE": {
+      "status": "complete",
+      "date_utc": "2026-11-26",
+      "symbol": "DOGE",
+      "elapsed_s": 327.62,
+      "peak_rss_mb": 12911.9,
+      "summary_file": "days/2026-11-26_DOGE_summary.json",
+      "curves_file": "days/2026-11-26_DOGE_curves.npz",
+      "signal_cache_key": "f4b95a9f6db7c0e79143c81f",
+      "maker_cache_key": "26ee848ff42fdb33a935b707",
+      "cross_day_seed_sha256": null,
+      "isolation_categories": [
+        "planned_rotation",
+        "signal_gap",
+        "mixed_signal_gap_and_planned_rotation"
+      ],
+      "shared_four_model_isolation_identical": true,
+      "shadow_5d_parity_verified": true,
+      "mechanism_blocked": false,
+      "accounting_all_closed": true,
+      "signal_activations": 6885,
+      "signal_duty_cycle": 0.028181378543929506,
+      "gross_pnl_by_model": {
+        "glft": -66.15924,
+        "both_1p0": -49.65156,
+        "defensive_1p0": -49.25172,
+        "risk_side_pause": -45.16764
+      },
+      "fills_by_model": {
+        "glft": 6428,
+        "both_1p0": 5126,
+        "defensive_1p0": 5102,
+        "risk_side_pause": 4776
+      }
+    }
+  },
+  "acceptance_checks": {
+    "gate1_all_6_symbols_sizing_and_1125_seeded_cache_verified": true,
+    "gate2_all_3_target_days_completed": true,
+    "gate3_1124_bybit_unrebuildable_isolated": true,
+    "gate3_1125_binance_gap_isolated": true,
+    "gate3_1126_binance_gaps_isolated": true,
+    "gate2_1125_cross_day_seed_consumed_full_day": true,
+    "gate4_signal_health_and_toxicity_computed": true,
+    "gate5_shadow_5d_parity_verified_all": true,
+    "gate6_common_signal_and_4model_isolation_uniform": true,
+    "gate_accounting_and_causality_all_passed": true
+  },
+  "summary": {
+    "mode": "focused_acceptance",
+    "batch_label": "bybit_empirical_focused_acceptance",
+    "targets_total": 3,
+    "completed": 3,
+    "failed": 0,
+    "all_ok": true,
+    "index_discover_elapsed_s": 4.79,
+    "disk_free_gib": {
+      "/kaggle/working": 19.5,
+      "/tmp": 2512.96
+    }
+  },
+  "finished_utc": "2026-12-03T12:52:57Z",
+  "elapsed_s": 2608.1,
+  "peak_rss_mb": 12911.9
+}
