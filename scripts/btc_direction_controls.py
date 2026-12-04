@@ -203,15 +203,19 @@ def freeze_public_signal_sequence_numba(
     ep_max_abs_shift = np.empty(max_episodes, np.float64)
     n_episodes = 0
 
-    # Previous recorded state
+    # Previous emitted state (for deduplicating seq_* rows)
     cur_active = np.int8(0)
     cur_dir = np.int8(0)
     cur_abs_gap = 0.0
     cur_abs_shift = 0.0
-    cur_ep_id = np.int64(0)
     cur_valid = np.int8(0)
     cur_iso = np.int8(0)
     has_recorded_init = False
+
+    # Real exogenous state machine (NEVER mutated by synthetic pure-timer ticks)
+    real_active_state = np.int8(0)
+    real_dir_state = np.int8(0)
+    real_ep_id = np.int64(0)
 
     # Counters
     price_updates = trigger_checks = above_trigger = direction_ok = 0
@@ -300,17 +304,16 @@ def freeze_public_signal_sequence_numba(
         iso_edge_event = in_isolation != prev_in_isolation
         prev_in_isolation = in_isolation
 
+        is_real_exog = (feed_status == 2 or signal_event or sample_event or iso_edge_event)
         is_expire_tick = include_explicit_timers and (now == t_expire)
         is_grid_tick = include_explicit_timers and (now == t_grid)
+        is_pure_timer = (not is_real_exog) and (is_expire_tick or is_grid_tick)
         if is_expire_tick:
             timer_expire_events += 1
         if is_grid_tick:
             timer_grid_events += 1
 
-        if sample_count > TRAIN and (
-            feed_status == 2 or signal_event or sample_event or iso_edge_event
-            or is_expire_tick or is_grid_tick
-        ):
+        if sample_count > TRAIN and (is_real_exog or is_pure_timer):
             if now >= t_stop:
                 continue
             if forced_start_ns > 0 and now < forced_start_ns:
@@ -337,7 +340,8 @@ def freeze_public_signal_sequence_numba(
             new_iso = np.int8(1 if in_isolation else 0)
 
             if in_isolation:
-                active_origin = False
+                if is_real_exog:
+                    active_origin = False
             else:
                 book = engine.depth(0)
                 bid, ask = book.best_bid_tick, book.best_ask_tick
@@ -348,15 +352,15 @@ def freeze_public_signal_sequence_numba(
                         or (latest_binance_ns >= 0 and 0 <= now - latest_binance_ns <= BINANCE_FRESH_NS)
                     )
                     if not binance_is_fresh:
-                        active_origin = False
+                        if is_real_exog:
+                            active_origin = False
                     if np.isfinite(latest_binance) and binance_is_fresh:
                         gi = np.searchsorted(basis_grid_ns, now, side="left") - 1
                         if gi >= 0 and np.isfinite(basis_values[gi]) and np.isfinite(basis_sigmas[gi]) and basis_sigmas[gi] > 0.0:
                             new_valid = np.int8(1)
                             observed_gap = latest_binance - mid * tick_size * quote_tick_mult - basis_values[gi]
                             historical_sigma = basis_sigmas[gi]
-                            trigger_checks += 1
-                            (effective_gap, base_b, base_m, has_base, active_origin,
+                            (effective_gap, nxt_bb, nxt_bm, nxt_hb, nxt_ao,
                              one_above, one_dominant, one_activated, one_tie) = gate_origin_filter(
                                 observed_gap, historical_sigma, latest_binance,
                                 mid * tick_size * quote_tick_mult, base_b, base_m, has_base,
@@ -365,25 +369,98 @@ def freeze_public_signal_sequence_numba(
                                  if cross_timestamp_tie_mode == "microsecond"
                                  else feed_status == 2),
                             )
-                            above_trigger += one_above
-                            direction_ok += one_dominant
-                            activated += one_activated
-                            tie_excluded += one_tie
+                            if is_real_exog:
+                                trigger_checks += 1
+                                base_b, base_m, has_base, active_origin = nxt_bb, nxt_bm, nxt_hb, nxt_ao
+                                above_trigger += one_above
+                                direction_ok += one_dominant
+                                activated += one_activated
+                                tie_excluded += one_tie
+                                if effective_gap != 0.0:
+                                    active_decisions += 1
                             if effective_gap != 0.0:
-                                active_decisions += 1
                                 new_active = np.int8(1)
                                 new_dir = np.int8(1 if effective_gap > 0.0 else -1)
                                 new_abs_gap = abs(effective_gap)
                                 new_abs_shift = new_abs_gap / (tick_size * quote_tick_mult)
                         else:
-                            active_origin = False
+                            if is_real_exog:
+                                active_origin = False
                 else:
-                    # Invalid book: hold prior active_origin just as core_glft_engine does `continue`
+                    # Invalid book: hold prior state just as core_glft_engine does `continue`
                     new_active = cur_active
                     new_dir = cur_dir
                     new_abs_gap = cur_abs_gap
                     new_abs_shift = cur_abs_shift
                     new_valid = cur_valid
+
+            # Update continuous episodes ONLY on real exogenous transitions (never on pure read-only timer snapshots)
+            ev_kind = np.int8(EV_STATUS_CHANGE)
+            if is_real_exog:
+                if not has_recorded_init:
+                    ev_kind = np.int8(EV_ACTIVATE if new_active == 1 else EV_INIT)
+                    if new_active == 1:
+                        n_episodes += 1
+                        if n_episodes >= max_episodes:
+                            raise ValueError("Exceeded max_episodes in signal freeze")
+                        real_ep_id = np.int64(n_episodes)
+                        ep_dir[real_ep_id] = new_dir
+                        ep_start_ns[real_ep_id] = now
+                        ep_end_ns[real_ep_id] = now
+                        ep_updates[real_ep_id] = 1
+                        ep_max_abs_gap[real_ep_id] = new_abs_gap
+                        ep_max_abs_shift[real_ep_id] = new_abs_shift
+                    else:
+                        real_ep_id = np.int64(0)
+                elif real_active_state == 0 and new_active == 1:
+                    ev_kind = np.int8(EV_ACTIVATE)
+                    n_episodes += 1
+                    if n_episodes >= max_episodes:
+                        raise ValueError("Exceeded max_episodes in signal freeze")
+                    real_ep_id = np.int64(n_episodes)
+                    ep_dir[real_ep_id] = new_dir
+                    ep_start_ns[real_ep_id] = now
+                    ep_end_ns[real_ep_id] = now
+                    ep_updates[real_ep_id] = 1
+                    ep_max_abs_gap[real_ep_id] = new_abs_gap
+                    ep_max_abs_shift[real_ep_id] = new_abs_shift
+                elif real_active_state == 1 and new_active == 1 and new_dir != real_dir_state:
+                    ep_end_ns[real_ep_id] = now
+                    ev_kind = np.int8(EV_DIR_FLIP)
+                    n_episodes += 1
+                    if n_episodes >= max_episodes:
+                        raise ValueError("Exceeded max_episodes in signal freeze")
+                    real_ep_id = np.int64(n_episodes)
+                    ep_dir[real_ep_id] = new_dir
+                    ep_start_ns[real_ep_id] = now
+                    ep_end_ns[real_ep_id] = now
+                    ep_updates[real_ep_id] = 1
+                    ep_max_abs_gap[real_ep_id] = new_abs_gap
+                    ep_max_abs_shift[real_ep_id] = new_abs_shift
+                elif real_active_state == 1 and new_active == 1:
+                    ev_kind = np.int8(EV_UPDATE)
+                    if new_abs_gap != cur_abs_gap or new_active != cur_active:
+                        ep_updates[real_ep_id] += 1
+                    if new_abs_gap > ep_max_abs_gap[real_ep_id]:
+                        ep_max_abs_gap[real_ep_id] = new_abs_gap
+                        ep_max_abs_shift[real_ep_id] = new_abs_shift
+                elif real_active_state == 1 and new_active == 0:
+                    ep_end_ns[real_ep_id] = now
+                    ev_kind = np.int8(EV_DEACTIVATE)
+                    real_ep_id = np.int64(0)
+                else:
+                    ev_kind = np.int8(EV_STATUS_CHANGE)
+                    real_ep_id = np.int64(0)
+                real_active_state = new_active
+                real_dir_state = new_dir
+            else:
+                # Pure read-only timer snapshot: classify event kind without touching real_ep_id / n_episodes
+                if cur_active == 1 and new_active == 0:
+                    ev_kind = np.int8(EV_DEACTIVATE)
+                elif cur_active == 1 and new_active == 1:
+                    ev_kind = np.int8(EV_UPDATE)
+                else:
+                    ev_kind = np.int8(EV_STATUS_CHANGE)
 
             state_changed = (
                 (not has_recorded_init)
@@ -398,62 +475,7 @@ def freeze_public_signal_sequence_numba(
                     timer_expire_deactivations += 1
                 if is_grid_tick and has_recorded_init:
                     timer_grid_state_changes += 1
-
-                if not has_recorded_init:
-                    ev_kind = np.int8(EV_ACTIVATE if new_active == 1 else EV_INIT)
-                    if new_active == 1:
-                        n_episodes += 1
-                        if n_episodes >= max_episodes:
-                            raise ValueError("Exceeded max_episodes in signal freeze")
-                        cur_ep_id = np.int64(n_episodes)
-                        ep_dir[cur_ep_id] = new_dir
-                        ep_start_ns[cur_ep_id] = now
-                        ep_end_ns[cur_ep_id] = now
-                        ep_updates[cur_ep_id] = 1
-                        ep_max_abs_gap[cur_ep_id] = new_abs_gap
-                        ep_max_abs_shift[cur_ep_id] = new_abs_shift
-                    else:
-                        cur_ep_id = np.int64(0)
-                    has_recorded_init = True
-                elif cur_active == 0 and new_active == 1:
-                    ev_kind = np.int8(EV_ACTIVATE)
-                    n_episodes += 1
-                    if n_episodes >= max_episodes:
-                        raise ValueError("Exceeded max_episodes in signal freeze")
-                    cur_ep_id = np.int64(n_episodes)
-                    ep_dir[cur_ep_id] = new_dir
-                    ep_start_ns[cur_ep_id] = now
-                    ep_end_ns[cur_ep_id] = now
-                    ep_updates[cur_ep_id] = 1
-                    ep_max_abs_gap[cur_ep_id] = new_abs_gap
-                    ep_max_abs_shift[cur_ep_id] = new_abs_shift
-                elif cur_active == 1 and new_active == 1 and new_dir != cur_dir:
-                    # Direction flip closes prior episode and starts a new episode
-                    ep_end_ns[cur_ep_id] = now
-                    ev_kind = np.int8(EV_DIR_FLIP)
-                    n_episodes += 1
-                    if n_episodes >= max_episodes:
-                        raise ValueError("Exceeded max_episodes in signal freeze")
-                    cur_ep_id = np.int64(n_episodes)
-                    ep_dir[cur_ep_id] = new_dir
-                    ep_start_ns[cur_ep_id] = now
-                    ep_end_ns[cur_ep_id] = now
-                    ep_updates[cur_ep_id] = 1
-                    ep_max_abs_gap[cur_ep_id] = new_abs_gap
-                    ep_max_abs_shift[cur_ep_id] = new_abs_shift
-                elif cur_active == 1 and new_active == 1:
-                    ev_kind = np.int8(EV_UPDATE)
-                    ep_updates[cur_ep_id] += 1
-                    if new_abs_gap > ep_max_abs_gap[cur_ep_id]:
-                        ep_max_abs_gap[cur_ep_id] = new_abs_gap
-                        ep_max_abs_shift[cur_ep_id] = new_abs_shift
-                elif cur_active == 1 and new_active == 0:
-                    ep_end_ns[cur_ep_id] = now
-                    ev_kind = np.int8(EV_DEACTIVATE)
-                    cur_ep_id = np.int64(0)
-                else:
-                    ev_kind = np.int8(EV_STATUS_CHANGE)
-                    cur_ep_id = np.int64(0)
+                has_recorded_init = True
 
                 # Coalesce if same timestamp (keep strictly increasing seq_ts_ns)
                 if n_seq > 0 and seq_ts_ns[n_seq - 1] == now:
@@ -464,13 +486,14 @@ def freeze_public_signal_sequence_numba(
                     write_idx = n_seq
                     n_seq += 1
 
+                write_ep_id = real_ep_id if new_active == 1 else np.int64(0)
                 seq_ts_ns[write_idx] = now
                 seq_event_kind[write_idx] = ev_kind
                 seq_active[write_idx] = new_active
                 seq_direction[write_idx] = new_dir
                 seq_abs_gap_usdt[write_idx] = new_abs_gap
                 seq_abs_shift_ticks[write_idx] = new_abs_shift
-                seq_episode_id[write_idx] = cur_ep_id
+                seq_episode_id[write_idx] = write_ep_id
                 seq_signal_valid[write_idx] = new_valid
                 seq_in_isolation[write_idx] = new_iso
 
@@ -482,8 +505,8 @@ def freeze_public_signal_sequence_numba(
                 cur_iso = new_iso
 
     # Close trailing active episode at t_stop / now
-    if cur_active == 1 and cur_ep_id > 0:
-        ep_end_ns[cur_ep_id] = now
+    if real_active_state == 1 and real_ep_id > 0:
+        ep_end_ns[real_ep_id] = now
     if last_live_ts >= 0 and now > last_live_ts:
         dt_ns = now - last_live_ts
         if cur_iso == 1:
