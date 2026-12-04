@@ -89,8 +89,20 @@
   - **ETH 七天拓展留存证据（第六章）**：`reports/bybit_empirical_v2/eth_7day/`（含 `ETH_7DAY_REPORT.md` 及全套独立 CSV/图件/溯源 JSON）。
 - **已暂停项**：SOL、XRP、DOGE、SUI 七天正式批量回测按新计划暂停；不开展 ETH 方向对照、Gate/Bitget 转换回测、旧 Stage 4 及 `2026-11-30` 留出验证。
 
-### 3. 进行中：BTC 第 5.4 节方向信息对照实验
-- 已实现公共有效信号冻结引擎（显式纳入 250ms 信号过期与 5s 基准网格切换转移、连续事件编号遇方向翻转切分、SHA-256 摘要）、七维强制一致性门禁（实跑 `both_1p0` vs Run `47111165444` vs 冻结回放 `both_1p0`）及 5 组方向对照模型（`reverse_direction`、`random_direction` 预锁 10 种子 `0..9`、`symmetric_widen`、`both_side_pause`），本地真实 `hftbacktest==2.4.4` 端到端单元测试通过。
-- 先在 `2026-11-28` BTC 完整日执行聚焦一致性验收与 5.4 对照（`job_btc_dir_controls_focused_1128.json`），通过后再推进剩余 6 个 BTC 交易日（Batch A：`11-23..25`；Batch B：`11-26, 27, 29`）。
+### 3. 已完成并归档：BTC 第 5.4 节方向信息对照实验（7/7 日全部完成，已暂停等待指令）
+- **实现与根因修复**：
+  - 公共有效信号冻结引擎（`scripts/btc_direction_controls.py`）与七维强制一致性门禁及 5 组方向对照模型（`reverse_direction`、`random_direction` 预锁 10 种子 `0..9` / `PCG64`、`symmetric_widen`、`both_side_pause`），本地真实 `hftbacktest==2.4.4` 端到端单元测试 `3/3` 通过。
+  - 首日 `2026-11-28` 两次前置试跑（Run `47253557558`、Run `47255506734`）均被一致性门禁正确拦截，分别暴露 `t_expire` 改写 `active_origin` 与 `feed_status == 3` 订单回报跨越 5s 网格边界的微秒级偏移；在 `ba096ea5` 改为严格只读定时器快照后彻底解决，随后实现全量零差异通过。
+- **七日正式运行来源（严格 cache-only，`2026-11-30` 未触碰）**：
+  - `2026-11-28`（聚焦首日 + 15 模型）：Run `47259386750`（commit `ba096ea5`，`827.5s`，峰值 `2.39 GB`），7 维零差异通过。
+  - `2026-11-23, 24, 25`（Batch A，45 模型）：Run `47264344126`（commit `bc283ad2`，峰值 `7.58 GB`），3/3 日 7 维零差异通过（含 11-24 Bybit 盘口异常隔离、11-25 跨日种子与 Binance 断流隔离）。
+  - `2026-11-26, 27, 29`（Batch B，45 模型）：Run `47291206323`（commit `38bf4ca7`，峰值 `4.91 GB`），3/3 日 7 维零差异通过（含 11-26 Binance 双次断流隔离）。
+- **核心验收状态**：**7 / 7 日**强制 7 维一致性通过（`first_diff = None`，挂撤单 `5,431,075` 笔 0 差异，逐笔成交 `179,772` 笔多重集合 0 差异，`max_abs_pos_diff = 0.0`、`max_abs_bal_diff = 0.0`，7/7 日实跑与 Run `47111165444` 精确一致，7/7 日缓存键一致）；全部 **105 / 105** 模型日账簿闭合且隔离期间成交均为 `0`；红线 `converter_sha256` 未变；秘密扫描 `0` 违规。
+- **核心实证发现（零手续费主口径，7 日等权均值）**：
+  - `glft`: `-126.76` USDT (`-0.758` bps) | `both_1p0`: `-108.17` USDT (`-0.733` bps, `+18.59` vs `glft`) | `reverse_direction`: `-187.97` USDT (`-0.849` bps, `-61.20` vs `glft`) | `random_direction` (10 种子均值 ± 标准差): `-151.42 ± 0.46` USDT (`-0.806 ± 0.002` bps, 10/10 种子且 70/70 种子日均弱于 `glft` 与 `both_1p0`) | `symmetric_widen`: `-105.94` USDT (`-0.734` bps, `+20.83` vs `glft`) | `both_side_pause`: `-105.06` USDT (`-0.735` bps, `+21.70` vs `glft`)。
+  - **机制结论**：(1) 真实方向相对反向与 10/10 随机种子均呈 7/7 日压倒性优势，证实信号携带真实方向信息；(2) 无方向 `symmetric_widen` 与 `both_side_pause` 在零手续费毛损益（7/7 日）、两套费用情景及 500ms Worst10 / 严重毒单率上均优于 `both_1p0`，因 `both_1p0` 在非受威胁侧多承接了 `569.3` 笔/日零手续费 500ms TM 仍为负（`-0.710` bps）的追单成交；`both_1p0` 相对无方向对照仅在单位成交额毛损益（`+0.001–0.002` bps）与 500ms TM（`+0.001–0.002` bps）上有极微弱领先。
+- **已归档产物**：全部位于 `reports/bybit_empirical_v2/btc_direction_controls_5_4/`（含 `BTC_DIRECTION_CONTROLS_REPORT.md`、`table_5_4_paper_summary.csv`、`direction_controls_daily_all.csv`、`random_seeds_10_summary.csv`、`random_seeds_distribution.json`、`frozen_public_signal_summary_7day.csv`、`frozen_public_signal_digest_7day.json`、`consistency_verification_7day.csv`、`provenance_and_config_5_4.json`、`figures/fig5_4a_daily_paired_diffs.png`、`figures/fig5_4b_real_vs_random_distribution.png`）。
+- **当前状态**：**已按指令暂停**，未启动任何其他币种、ETH 方向对照、Gate/Bitget、旧 Stage 4、Stage 5C、参数调整或 `2026-11-30` 样本外运行，亦未合并至 `main` / `paper/research-v1`，等待用户验收与下一步指令。
+
 
 
