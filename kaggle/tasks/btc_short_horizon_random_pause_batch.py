@@ -423,7 +423,7 @@ def _run_one_day(
         if ref_glft:
             parity_checks["glft_matches_run_47111165444"] = (
                 int(glft_entry["trading"]["fills"]) == int(ref_glft["fills"])
-                and abs(float(glft_entry["trading"]["gross_marked_pnl_usdt"]) - float(ref_glft["gross_pnl_usdt"])) <= 1e-4
+                and abs(float(glft_entry["trading"]["gross_marked_pnl_usdt"]) - float(ref_glft["gross_marked_pnl_usdt"])) <= 1e-4
             )
             if not parity_checks["glft_matches_run_47111165444"]:
                 raise RuntimeError(f"{date_utc}: glft replay mismatch vs Run 47111165444!")
@@ -495,8 +495,9 @@ def _run_one_day(
         )
         glft_thresholds_8h = bsrp.compute_glft_8_horizon_thresholds(glft_ann8)
         glft_sig_cls = bdc.classify_fills_against_frozen_sequence(
-            glft_fills, frozen_seq, order_entry_ns, guard_ns, trade_start_ns, iso_tuples,
-        )["signal_class"]
+            glft_fills, frozen_seq[0], frozen_seq[2], frozen_seq[3], frozen_seq[7], frozen_seq[8],
+            order_entry_ns, guard_ns,
+        )
         glft_entry["markout_8h"] = bsrp.summarize_8_horizon_model(
             ann8=glft_ann8, signal_class=glft_sig_cls, glft_thresholds_8h=glft_thresholds_8h, include_age_strata=True
         )
@@ -509,8 +510,9 @@ def _run_one_day(
         # Helper to evaluate any non-glft model across 8 horizons + shared/unique + minimal fills
         def _finish_model(mname: str, mfills: dict[str, Any], mentry: dict[str, Any], include_age: bool = True, compute_su: bool = True) -> None:
             m_sig = bdc.classify_fills_against_frozen_sequence(
-                mfills, frozen_seq, order_entry_ns, guard_ns, trade_start_ns, iso_tuples,
-            )["signal_class"]
+                mfills, frozen_seq[0], frozen_seq[2], frozen_seq[3], frozen_seq[7], frozen_seq[8],
+                order_entry_ns, guard_ns,
+            )
             m_ann8 = bsrp.annotate_fills_8_horizons(
                 fills=mfills,
                 maker_local_ts=g_loc_all, maker_local_mid=g_mid_all,
@@ -564,7 +566,7 @@ def _run_one_day(
             if ref_m:
                 ok_m = (
                     int(mentry["trading"]["fills"]) == int(ref_m["fills"])
-                    and abs(float(mentry["trading"]["gross_marked_pnl_usdt"]) - float(ref_m["gross_pnl_usdt"])) <= 1e-4
+                    and abs(float(mentry["trading"]["gross_marked_pnl_usdt"]) - float(ref_m["gross_marked_pnl_usdt"])) <= 1e-4
                 )
                 parity_checks[f"{mname}_matches_run_47111165444"] = ok_m
                 if not ok_m:
@@ -924,7 +926,7 @@ def run_batch(
                     meta_cache=meta_cache,
                     inv_map=inv_map,
                     gap_rows=gap_rows,
-                    ref_4711_day=(ref_4711.get("days") or {}).get(dt, {}),
+                    ref_4711_day=(ref_4711.get("models_by_date") or {}).get(dt, {}),
                     ref_54_rows=ref_54_by_date.get(dt, {}),
                     ref_54_digest=(ref_54_digest_all.get("days") or {}).get(dt, {}),
                     remote_cache=remote_cache,
