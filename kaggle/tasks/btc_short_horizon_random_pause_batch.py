@@ -977,7 +977,7 @@ def run_batch(
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="BTC short-horizon Markout & random-time pause Kaggle runner")
     ap.add_argument("--batch-label", required=True)
-    ap.add_argument("--dates", required=True, help="Comma-separated UTC dates (BTC only, <= 2026-11-29)")
+    ap.add_argument("--dates", nargs="+", required=True, help="UTC dates (BTC only, <= 2026-11-29)")
     ap.add_argument("--out-dir", default=str(ub.WORK))
     ap.add_argument("--random-dir-seeds", default="0,1,2,3,4,5,6,7,8,9")
     ap.add_argument("--random-pause-seeds", default="0,1,2,3,4,5,6,7,8,9")
@@ -986,7 +986,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--skip-kaggle-setup", action="store_true")
     args = ap.parse_args(argv)
 
-    dates = [d.strip() for d in args.dates.split(",") if d.strip()]
+    dates = [part.strip() for raw in args.dates for part in raw.split(",") if part.strip()]
     rd_seeds = tuple(int(x.strip()) for x in args.random_dir_seeds.split(",") if x.strip())
     rp_seeds = tuple(int(x.strip()) for x in args.random_pause_seeds.split(",") if x.strip())
 
