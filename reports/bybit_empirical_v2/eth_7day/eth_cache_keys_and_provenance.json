@@ -1,0 +1,392 @@
+{
+  "schema": "bybit_empirical_v2_single_symbol_archive",
+  "symbol": "ETH",
+  "paper_role": "第六章跨币种拓展留存证据（Binance ETH → Bybit ETH 七天核心四模型，独立归档不混入第五章主结果）",
+  "dates_utc": [
+    "2026-11-23",
+    "2026-11-24",
+    "2026-11-25",
+    "2026-11-26",
+    "2026-11-27",
+    "2026-11-28",
+    "2026-11-29"
+  ],
+  "github_actions_run_id": "47111165444",
+  "git_sha": "061c9150161a9c8e6c74a0f0c1c68fb28b3cf201",
+  "collector_sha": "78f7a69ac070cdb1d823e93a871b0801c4a1e3b7",
+  "converter_sha256": "c7b01b52599a84b134fd3f309d75562655bd7555b1f8b66d51241a926450c647",
+  "kaggle_elapsed_s": 8617.7,
+  "finished_utc": "2026-12-03T15:25:23Z",
+  "config_summary": {
+    "signal_exchange": "binance_futures",
+    "making_exchange": "bybit_linear",
+    "base_symbol": "ETH",
+    "signal_native_symbol": "ETHUSDT",
+    "making_native_symbol": "ETHUSDT",
+    "fit_mode": "physical_1tick_poisson",
+    "train_seconds": 600,
+    "recalibration_interval_seconds": 5,
+    "trade_minutes": 1430,
+    "binance_extra_visible_delay_ns": 0,
+    "order_entry_latency_ns": 1000000,
+    "order_response_latency_ns": 1000000,
+    "min_requote_ns": 0,
+    "wait_book_after_fill": true,
+    "post_only_clamp_mode": "unified",
+    "cap_depth_at_visible_levels": false,
+    "cross_timestamp_tie_mode": "microsecond",
+    "queue_model": "power_prob_queue_model(2.0)",
+    "exchange_model": "no_partial_fill_exchange",
+    "primary_pnl_basis": "zero_fee_gross_marked_pnl_usdt",
+    "supplementary_maker_rates_bps": [
+      2.0,
+      -0.5
+    ],
+    "target_notional_usdt": 80.0,
+    "risk_aversion_per_usdt": 50.0,
+    "inventory_multiple": 20,
+    "sigma_threshold": 1.645,
+    "beta": 1.0
+  },
+  "cache_keys_by_date": {
+    "2026-11-23": {
+      "signal_cache_key": "62ec24f9fd6e82859ad7001b",
+      "maker_cache_key": "2dc0bccc8694f970c945fb23",
+      "cross_day_seed_sha256": null,
+      "strict_cache_only": true,
+      "contract_spec_sha256": "383dca6959ffc0c78c2f6ff023b1fb368fbd51f7de781f876aaf85ad8ac51747",
+      "isolation_intervals": [
+        {
+          "index": 0,
+          "start_ns": 1795392000411483058,
+          "end_ns": 1795392000919422720,
+          "duration_ms": 507.94,
+          "channels": [
+            "bybit_linear:l2",
+            "bybit_linear:orderbook.50"
+          ],
+          "sources": [
+            "stream_depth_unavailable:bybit_linear:planned_rotation",
+            "audit:bybit_linear:orderbook.50:depth_unavailable_planned:planned_rotation"
+          ],
+          "any_unplanned": false,
+          "isolation_category": "planned_rotation"
+        },
+        {
+          "index": 1,
+          "start_ns": 1795435200411439592,
+          "end_ns": 1795435200918975821,
+          "duration_ms": 507.536,
+          "channels": [
+            "bybit_linear:l2",
+            "bybit_linear:orderbook.50"
+          ],
+          "sources": [
+            "stream_depth_unavailable:bybit_linear:planned_rotation",
+            "audit:bybit_linear:orderbook.50:depth_unavailable_planned:planned_rotation"
+          ],
+          "any_unplanned": false,
+          "isolation_category": "planned_rotation"
+        }
+      ],
+      "shared_first_eligible_entry_ns": 1795392600110000000
+    },
+    "2026-11-24": {
+      "signal_cache_key": "5e7bbf158282e5d20dd33ed4",
+      "maker_cache_key": "d1f9385c0a6bf7f240e74eb2",
+      "cross_day_seed_sha256": null,
+      "strict_cache_only": true,
+      "contract_spec_sha256": "383dca6959ffc0c78c2f6ff023b1fb368fbd51f7de781f876aaf85ad8ac51747",
+      "isolation_intervals": [
+        {
+          "index": 0,
+          "start_ns": 1795478400411531776,
+          "end_ns": 1795478400917628160,
+          "duration_ms": 506.096,
+          "channels": [
+            "bybit_linear:orderbook.50",
+            "bybit_linear:l2"
+          ],
+          "sources": [
+            "audit:bybit_linear:orderbook.50:depth_unavailable_planned:planned_rotation",
+            "stream_depth_unavailable:bybit_linear:planned_rotation"
+          ],
+          "any_unplanned": false,
+          "isolation_category": "planned_rotation"
+        },
+        {
+          "index": 1,
+          "start_ns": 1795521600411448320,
+          "end_ns": 1795521600925000515,
+          "duration_ms": 513.552,
+          "channels": [
+            "bybit_linear:orderbook.50",
+            "bybit_linear:l2"
+          ],
+          "sources": [
+            "audit:bybit_linear:orderbook.50:depth_unavailable_planned:planned_rotation",
+            "stream_depth_unavailable:bybit_linear:planned_rotation"
+          ],
+          "any_unplanned": false,
+          "isolation_category": "planned_rotation"
+        },
+        {
+          "index": 2,
+          "start_ns": 1795553481857862656,
+          "end_ns": 1795553482865458237,
+          "duration_ms": 1007.596,
+          "channels": [
+            "bybit_linear:orderbook.50",
+            "bybit_linear:l2"
+          ],
+          "sources": [
+            "audit:bybit_linear:orderbook.50:depth_unavailable_unplanned:post_failover_fresh_anchor",
+            "stream_depth_unavailable:bybit_linear:post_failover_fresh_anchor"
+          ],
+          "any_unplanned": true,
+          "isolation_category": "maker_book_anomaly"
+        }
+      ],
+      "shared_first_eligible_entry_ns": 1795479000087000000
+    },
+    "2026-11-25": {
+      "signal_cache_key": "9a30b89e09327929cdaaf205",
+      "maker_cache_key": "429a44360babe01ce7391a5d",
+      "cross_day_seed_sha256": "9bdbc20ae81856068c196a46f5348c25f52830a02f9ac1ba01f52054371779be",
+      "strict_cache_only": true,
+      "contract_spec_sha256": "383dca6959ffc0c78c2f6ff023b1fb368fbd51f7de781f876aaf85ad8ac51747",
+      "isolation_intervals": [
+        {
+          "index": 0,
+          "start_ns": 1795603586411502080,
+          "end_ns": 1795603589628933413,
+          "duration_ms": 3217.431,
+          "channels": [
+            "binance_futures:ALL",
+            "binance_futures:bookTicker"
+          ],
+          "sources": [
+            "audit:binance_futures:ALL:dual_conn_gap:watchdog_connection_wedged",
+            "audit:binance_futures:bookTicker:dual_conn_gap:gap_start:watchdog_connection_wedged",
+            "stream_gap:binance_futures:watchdog_connection_wedged"
+          ],
+          "any_unplanned": true,
+          "isolation_category": "signal_gap"
+        },
+        {
+          "index": 1,
+          "start_ns": 1795608000411688192,
+          "end_ns": 1795608000916736784,
+          "duration_ms": 505.049,
+          "channels": [
+            "bybit_linear:orderbook.50",
+            "bybit_linear:l2"
+          ],
+          "sources": [
+            "audit:bybit_linear:orderbook.50:depth_unavailable_planned:planned_rotation",
+            "stream_depth_unavailable:bybit_linear:planned_rotation"
+          ],
+          "any_unplanned": false,
+          "isolation_category": "planned_rotation"
+        }
+      ],
+      "shared_first_eligible_entry_ns": 1795565399979000000
+    },
+    "2026-11-26": {
+      "signal_cache_key": "87ab3b41bfcd0603443d125d",
+      "maker_cache_key": "09bbad1adfad87f3c3f86de7",
+      "cross_day_seed_sha256": null,
+      "strict_cache_only": true,
+      "contract_spec_sha256": "383dca6959ffc0c78c2f6ff023b1fb368fbd51f7de781f876aaf85ad8ac51747",
+      "isolation_intervals": [
+        {
+          "index": 0,
+          "start_ns": 1795651200411460352,
+          "end_ns": 1795651200923092480,
+          "duration_ms": 511.632,
+          "channels": [
+            "bybit_linear:orderbook.50",
+            "bybit_linear:l2"
+          ],
+          "sources": [
+            "audit:bybit_linear:orderbook.50:depth_unavailable_planned:planned_rotation",
+            "stream_depth_unavailable:bybit_linear:planned_rotation"
+          ],
+          "any_unplanned": false,
+          "isolation_category": "planned_rotation"
+        },
+        {
+          "index": 1,
+          "start_ns": 1795662870629876736,
+          "end_ns": 1795662872335806054,
+          "duration_ms": 1705.929,
+          "channels": [
+            "binance_futures:ALL",
+            "binance_futures:bookTicker"
+          ],
+          "sources": [
+            "audit:binance_futures:ALL:dual_conn_gap:binance pu mismatch: got pu=12244479447844, expected prev_u=Some(12244479394192)",
+            "audit:binance_futures:bookTicker:dual_conn_gap:gap_start:binance pu mismatch: got pu=12244479447844, expected prev_u=Some(12244479394192)",
+            "stream_gap:binance_futures:binance pu mismatch: got pu=12244479447844, expected prev_u=Some(12244479394192)"
+          ],
+          "any_unplanned": true,
+          "isolation_category": "signal_gap"
+        },
+        {
+          "index": 2,
+          "start_ns": 1795694400411465408,
+          "end_ns": 1795694402166694670,
+          "duration_ms": 1755.229,
+          "channels": [
+            "bybit_linear:l2",
+            "bybit_linear:orderbook.50",
+            "binance_futures:ALL",
+            "binance_futures:bookTicker"
+          ],
+          "sources": [
+            "stream_depth_unavailable:bybit_linear:planned_rotation",
+            "audit:bybit_linear:orderbook.50:depth_unavailable_planned:planned_rotation",
+            "audit:binance_futures:ALL:dual_conn_gap:binance depth bridge failed: U=12247739057975 > snapshot S=12247739001781",
+            "audit:binance_futures:bookTicker:dual_conn_gap:gap_start:binance depth bridge failed: U=12247739057975 > snapshot S=12247739001781",
+            "stream_gap:binance_futures:binance depth bridge failed: U=12247739057975 > snapshot S=12247739001781"
+          ],
+          "any_unplanned": true,
+          "isolation_category": "mixed_signal_gap_and_planned_rotation"
+        }
+      ],
+      "shared_first_eligible_entry_ns": 1795651800081000000
+    },
+    "2026-11-27": {
+      "signal_cache_key": "6d6265a42d92f51b88a88914",
+      "maker_cache_key": "c5f197da1ae33fc84534d742",
+      "cross_day_seed_sha256": null,
+      "strict_cache_only": true,
+      "contract_spec_sha256": "383dca6959ffc0c78c2f6ff023b1fb368fbd51f7de781f876aaf85ad8ac51747",
+      "isolation_intervals": [
+        {
+          "index": 0,
+          "start_ns": 1795737600412184775,
+          "end_ns": 1795737600919828304,
+          "duration_ms": 507.644,
+          "channels": [
+            "bybit_linear:l2",
+            "bybit_linear:orderbook.50"
+          ],
+          "sources": [
+            "stream_depth_unavailable:bybit_linear:planned_rotation",
+            "audit:bybit_linear:orderbook.50:depth_unavailable_planned:planned_rotation"
+          ],
+          "any_unplanned": false,
+          "isolation_category": "planned_rotation"
+        },
+        {
+          "index": 1,
+          "start_ns": 1795780800411522816,
+          "end_ns": 1795780800924591104,
+          "duration_ms": 513.068,
+          "channels": [
+            "bybit_linear:orderbook.50",
+            "bybit_linear:l2"
+          ],
+          "sources": [
+            "audit:bybit_linear:orderbook.50:depth_unavailable_planned:planned_rotation",
+            "stream_depth_unavailable:bybit_linear:planned_rotation"
+          ],
+          "any_unplanned": false,
+          "isolation_category": "planned_rotation"
+        }
+      ],
+      "shared_first_eligible_entry_ns": 1795738200208000000
+    },
+    "2026-11-28": {
+      "signal_cache_key": "db1fdbe19492565d1b6421c6",
+      "maker_cache_key": "f88953104bb877c86a07fc06",
+      "cross_day_seed_sha256": null,
+      "strict_cache_only": true,
+      "contract_spec_sha256": "383dca6959ffc0c78c2f6ff023b1fb368fbd51f7de781f876aaf85ad8ac51747",
+      "isolation_intervals": [
+        {
+          "index": 0,
+          "start_ns": 1795824000412081120,
+          "end_ns": 1795824000920309248,
+          "duration_ms": 508.228,
+          "channels": [
+            "bybit_linear:l2",
+            "bybit_linear:orderbook.50"
+          ],
+          "sources": [
+            "stream_depth_unavailable:bybit_linear:planned_rotation",
+            "audit:bybit_linear:orderbook.50:depth_unavailable_planned:planned_rotation"
+          ],
+          "any_unplanned": false,
+          "isolation_category": "planned_rotation"
+        },
+        {
+          "index": 1,
+          "start_ns": 1795867200411966464,
+          "end_ns": 1795867200914730055,
+          "duration_ms": 502.764,
+          "channels": [
+            "bybit_linear:orderbook.50",
+            "bybit_linear:l2"
+          ],
+          "sources": [
+            "audit:bybit_linear:orderbook.50:depth_unavailable_planned:planned_rotation",
+            "stream_depth_unavailable:bybit_linear:planned_rotation"
+          ],
+          "any_unplanned": false,
+          "isolation_category": "planned_rotation"
+        }
+      ],
+      "shared_first_eligible_entry_ns": 1795824600208000000
+    },
+    "2026-11-29": {
+      "signal_cache_key": "d2b0bf54e0bd15a58012b473",
+      "maker_cache_key": "3404e4f86f5f61e57c1aa8c0",
+      "cross_day_seed_sha256": null,
+      "strict_cache_only": true,
+      "contract_spec_sha256": "383dca6959ffc0c78c2f6ff023b1fb368fbd51f7de781f876aaf85ad8ac51747",
+      "isolation_intervals": [
+        {
+          "index": 0,
+          "start_ns": 1795910400411803268,
+          "end_ns": 1795910400920278016,
+          "duration_ms": 508.475,
+          "channels": [
+            "bybit_linear:l2",
+            "bybit_linear:orderbook.50"
+          ],
+          "sources": [
+            "stream_depth_unavailable:bybit_linear:planned_rotation",
+            "audit:bybit_linear:orderbook.50:depth_unavailable_planned:planned_rotation"
+          ],
+          "any_unplanned": false,
+          "isolation_category": "planned_rotation"
+        },
+        {
+          "index": 1,
+          "start_ns": 1795953600412148736,
+          "end_ns": 1795953600919139072,
+          "duration_ms": 506.99,
+          "channels": [
+            "bybit_linear:orderbook.50",
+            "bybit_linear:l2"
+          ],
+          "sources": [
+            "audit:bybit_linear:orderbook.50:depth_unavailable_planned:planned_rotation",
+            "stream_depth_unavailable:bybit_linear:planned_rotation"
+          ],
+          "any_unplanned": false,
+          "isolation_category": "planned_rotation"
+        }
+      ],
+      "shared_first_eligible_entry_ns": 1795911000203000000
+    }
+  },
+  "figures": {
+    "fig3_1": "fig3_1_eth_abnormal_spread_distribution.png",
+    "typical_days_selection_rule": "Symmetric selection on ETH: max Δ(both_1p0 − glft) zero-fee gross PnL day [2026-11-25, Δ=+81.3540 USDT] vs min Δ day [2026-11-28, Δ=+19.4530 USDT].",
+    "fig5_1": "fig5_1_eth_typical_days_pnl_inventory.png",
+    "fig5_2": "fig5_2_eth_markout_distribution_and_left_tail.png"
+  }
+}

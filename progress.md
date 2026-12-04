@@ -76,3 +76,21 @@
 - **远端持久化现状**：Run `46578194621` 实际上传 **`0 / 4` 条、写入远端 `0 bytes`**。目前 Google Drive 上**仅有** Kaggle v17 的 v1 双所耦合诊断缓存（`2026-11-23` Gate BTC + Binance BTC，`911.80 MiB`，属工程验收非正式研究样本），`converted_cache_index.json` 已如实标记为 `incomplete_paused`。
 - **后续动作**：等待用户针对异常专项复核与样本准入规则给出下一步指令后，再决定是否修复 `convert_and_cache.py` 并继续解耦 v2 缓存转换。
 
+## 2026-12-03 Bybit 优先实验组 v2 缓存持久化、BTC/ETH 七天核心回测归档与 BTC 5.4 方向对照启动
+
+### 1. 已完成的解耦 v2 缓存与工程验收
+- **84/84 正式解耦 v2 缓存持久化**（提交 `24e9f416`，红线 `converter_sha256 = c7b01b52599a84b134fd3f309d75562655bd7555b1f8b66d51241a926450c647`）：覆盖 `2026-11-23` 至 `2026-11-29` 的 Binance 原生 BBO（42 份）与 Bybit 做市行情（42 份，含 `11-24 → 11-25` 6 币种跨日盘口连续性验证 `rx_seq_gap=0, seq_delta=1`），清单归档于 `reports/batch_convert_bybit_v2/merged_84_cache_inventory.csv`。
+- **聚焦工程验收**（Run `47102578732` / `47110481973`，提交 `061c9150`）：6 币种规模与 `11-25` 跨日种子缓存键校验 + `2026-11-24 SUI`、`2026-11-25 BTC`、`2026-11-26 DOGE` 全链路 10/10 门禁通过；产物归档于 `reports/bybit_empirical_v2/focused_acceptance/`（保留为 DOGE/SUI 工程验证证据）。
+
+### 2. 已完成的 BTC、ETH 七天核心模型正式归档（Run `47111165444`）
+- **运行来源**：GHA Run `47111165444`（代码 `061c9150`，采集器 `78f7a69a`，严格 cache-only，Kaggle 耗时 `8,617.7s`，`14/14` 市场日、`56/56` 核心模型日、`14/14` 影子回放全部完成；会计闭合 `14/14`、因果校验 `14/14`、五维影子一致性 `14/14` 零差异、四模型共享隔离窗口 `14/14` 隔离内 `0` 成交，秘密扫描 `0` 违规）。
+- **分币种独立归档（严禁混入第五章主结果）**：
+  - **BTC 七天主实验基础证据（第五章）**：`reports/bybit_empirical_v2/btc_7day/`（含 `BTC_7DAY_REPORT.md`、逐日/七日信号体检、四核心模型、公共信号分层、毒性成交诊断与每日 `glft` p10 阈值、共有/独有成交、异常敏感性对照、图 3-1/5-1/5-2 及完整缓存键溯源 `btc_cache_keys_and_provenance.json`）。
+  - **ETH 七天拓展留存证据（第六章）**：`reports/bybit_empirical_v2/eth_7day/`（含 `ETH_7DAY_REPORT.md` 及全套独立 CSV/图件/溯源 JSON）。
+- **已暂停项**：SOL、XRP、DOGE、SUI 七天正式批量回测按新计划暂停；不开展 ETH 方向对照、Gate/Bitget 转换回测、旧 Stage 4 及 `2026-11-30` 留出验证。
+
+### 3. 进行中：BTC 第 5.4 节方向信息对照实验
+- 已实现公共有效信号冻结引擎（显式纳入 250ms 信号过期与 5s 基准网格切换转移、连续事件编号遇方向翻转切分、SHA-256 摘要）、七维强制一致性门禁（实跑 `both_1p0` vs Run `47111165444` vs 冻结回放 `both_1p0`）及 5 组方向对照模型（`reverse_direction`、`random_direction` 预锁 10 种子 `0..9`、`symmetric_widen`、`both_side_pause`），本地真实 `hftbacktest==2.4.4` 端到端单元测试通过。
+- 先在 `2026-11-28` BTC 完整日执行聚焦一致性验收与 5.4 对照（`job_btc_dir_controls_focused_1128.json`），通过后再推进剩余 6 个 BTC 交易日（Batch A：`11-23..25`；Batch B：`11-26, 27, 29`）。
+
+

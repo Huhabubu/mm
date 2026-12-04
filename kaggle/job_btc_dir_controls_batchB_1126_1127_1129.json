@@ -1,0 +1,43 @@
+{
+  "task": "kaggle/tasks/btc_direction_controls_batch.py",
+  "args": [
+    "--batch-label",
+    "btc_dir_controls_batchB_1126_1127_1129",
+    "--dates",
+    "2026-11-26",
+    "2026-11-27",
+    "2026-11-29"
+  ],
+  "extra_archive_paths": [
+    "reports/batch_convert_bybit_v2/merged_84_cache_inventory.csv",
+    "reports/data_audit_20261123_20261129/connection_gap_intervals.csv",
+    "reports/bybit_empirical_v2/btc_7day/btc_batch1_reference_47111165444.json",
+    "reports/bybit_empirical_v2/btc_7day/btc_glft_daily_severe_thresholds.json"
+  ],
+  "files": [
+    "scripts/btc_direction_controls.py",
+    "scripts/bybit_empirical_analytics.py",
+    "scripts/tokyo_l2_research_stages.py",
+    "scripts/tokyo_l2_report_writer.py",
+    "scripts/tokyo_l2_eligibility.py",
+    "scripts/tokyo_l2_experiment_config.py",
+    "scripts/tokyo_l2_exchange_adapters.py",
+    "scripts/tokyo_l2_bt_cache.py",
+    "scripts/tokyo_l2_gdrive_cache.py",
+    "scripts/tokyo_l2_bt_fetch.py",
+    "scripts/tokyo_l2_bt_convert.py",
+    "scripts/tokyo_l2_bt_stream_convert.py",
+    "scripts/core_glft_engine.py",
+    "scripts/core_glft_rules.py",
+    "scripts/glft_calibration.py",
+    "scripts/execution_metrics.py",
+    "scripts/cross_exchange_signal.py",
+    "scripts/fill_quality.py",
+    "reports/batch_convert_bybit_v2/merged_84_cache_inventory.csv",
+    "reports/data_audit_20261123_20261129/connection_gap_intervals.csv",
+    "reports/bybit_empirical_v2/btc_7day/btc_batch1_reference_47111165444.json",
+    "reports/bybit_empirical_v2/btc_7day/btc_glft_daily_severe_thresholds.json"
+  ],
+  "timeout_minutes": 240,
+  "note": "Section 5.4 Batch B (2026-11-26, 27, 29 BTC): per-day frozen public signal + 7D mandatory consistency gate + 13 direction controls."
+}

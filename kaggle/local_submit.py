@@ -24,6 +24,7 @@ ALLOWED_TASKS = frozenset({
     "kaggle/tasks/convert_and_cache.py",
     "kaggle/tasks/day1_bybit_acceptance.py",
     "kaggle/tasks/bybit_empirical_batch.py",
+    "kaggle/tasks/btc_direction_controls_batch.py",
     "kaggle/tasks/raw_data_audit.py",
     "kaggle/tasks/gate_trade_latency_diag.py",
 })
@@ -231,6 +232,7 @@ def main():
         "kaggle/tasks/convert_and_cache.py",
         "kaggle/tasks/day1_bybit_acceptance.py",
         "kaggle/tasks/bybit_empirical_batch.py",
+        "kaggle/tasks/btc_direction_controls_batch.py",
     ) and not args.cache_cred_dataset:
         raise ValueError(f"--cache-cred-dataset is required for {task}")
     if args.nb_dir.exists() and any(args.nb_dir.iterdir()):
@@ -265,7 +267,10 @@ def main():
             dates = selected_dates(repo, job)
             jargs = job.get("args", [])
             inc_proto = not (
-                task == "kaggle/tasks/bybit_empirical_batch.py"
+                task in (
+                    "kaggle/tasks/bybit_empirical_batch.py",
+                    "kaggle/tasks/btc_direction_controls_batch.py",
+                )
                 or (
                     task == "kaggle/tasks/convert_and_cache.py"
                     and ("--decoupled-v2" in jargs or "--grouped-batch" in jargs or "--focused-verify-date" in jargs)
