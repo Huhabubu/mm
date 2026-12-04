@@ -272,6 +272,7 @@ def main():
                 task in (
                     "kaggle/tasks/bybit_empirical_batch.py",
                     "kaggle/tasks/btc_direction_controls_batch.py",
+                    "kaggle/tasks/btc_short_horizon_random_pause_batch.py",
                 )
                 or (
                     task == "kaggle/tasks/convert_and_cache.py"
