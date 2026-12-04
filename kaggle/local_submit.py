@@ -25,6 +25,7 @@ ALLOWED_TASKS = frozenset({
     "kaggle/tasks/day1_bybit_acceptance.py",
     "kaggle/tasks/bybit_empirical_batch.py",
     "kaggle/tasks/btc_direction_controls_batch.py",
+    "kaggle/tasks/btc_short_horizon_random_pause_batch.py",
     "kaggle/tasks/raw_data_audit.py",
     "kaggle/tasks/gate_trade_latency_diag.py",
 })
@@ -233,6 +234,7 @@ def main():
         "kaggle/tasks/day1_bybit_acceptance.py",
         "kaggle/tasks/bybit_empirical_batch.py",
         "kaggle/tasks/btc_direction_controls_batch.py",
+        "kaggle/tasks/btc_short_horizon_random_pause_batch.py",
     ) and not args.cache_cred_dataset:
         raise ValueError(f"--cache-cred-dataset is required for {task}")
     if args.nb_dir.exists() and any(args.nb_dir.iterdir()):

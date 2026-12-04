@@ -140,22 +140,36 @@ jobs:
               r"curve_(glft|both_1p0|defensive_1p0|risk_side_pause)_(t_s|gross_pnl_usdt|pos_contracts)|"
               r"fills_(glft|both_1p0|defensive_1p0|risk_side_pause)_(side|notional_usdt|signal_class_id|tm_(100|500|1000)ms|fresh_(100|500|1000)ms))\.npy$"
           )
+          MIN_FILLS_NPZ_RE = re.compile(r"^days/2026-11-2[3-9]_BTC_min_fills\.npz$")
+          MIN_FILLS_KEY_RE = re.compile(
+              r"^(glft|both_1p0|defensive_1p0|risk_side_pause|reverse_direction|symmetric_widen|both_side_pause|"
+              r"random_direction_seed_[0-9]|random_time_pause_seed_[0-9])__(exch_ts|local_ts|side|px|qty|sig_id)\.npy$"
+          )
+          SCHED_NPZ_RE = re.compile(r"^days/2026-11-2[3-9]_BTC_pause_schedules\.npz$")
+          SCHED_KEY_RE = re.compile(r"^(real_pause_ns|random_pause_seed_[0-9]_ns)\.npy$")
+
           staged_curves = []
           curves_tmp = Path(os.environ.get("RUNNER_TEMP", "/tmp")) / "validated_curves"
           if curves_tmp.exists():
               shutil.rmtree(curves_tmp)
           for p in sorted(out_dir.rglob("*.npz")):
               rel = p.relative_to(out_dir).as_posix()
-              if not CURVE_NPZ_RE.match(rel):
+              if CURVE_NPZ_RE.match(rel):
+                  max_sz, key_re, label = 10_000_000, CURVE_KEY_RE, "Curve"
+              elif MIN_FILLS_NPZ_RE.match(rel):
+                  max_sz, key_re, label = 35_000_000, MIN_FILLS_KEY_RE, "MinFills"
+              elif SCHED_NPZ_RE.match(rel):
+                  max_sz, key_re, label = 15_000_000, SCHED_KEY_RE, "PauseSched"
+              else:
                   continue
               sz = p.stat().st_size
-              if sz > 10_000_000:
-                  raise RuntimeError(f"Curve NPZ unexpectedly large: {rel} ({sz} bytes)")
+              if sz > max_sz:
+                  raise RuntimeError(f"{label} NPZ unexpectedly large: {rel} ({sz} bytes > {max_sz})")
               with zipfile.ZipFile(p, "r") as zf:
                   names = zf.namelist()
-                  bad = [n for n in names if not CURVE_KEY_RE.match(n)]
+                  bad = [n for n in names if not key_re.match(n)]
                   if not names or bad:
-                      raise RuntimeError(f"Curve NPZ schema violation in {rel}: bad_keys={bad[:5]}")
+                      raise RuntimeError(f"{label} NPZ schema violation in {rel}: bad_keys={bad[:5]}")
               dst = curves_tmp / rel
               dst.parent.mkdir(parents=True, exist_ok=True)
               shutil.move(str(p), str(dst))

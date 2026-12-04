@@ -1,0 +1,48 @@
+{
+  "task": "kaggle/tasks/btc_short_horizon_random_pause_batch.py",
+  "args": [
+    "--batch-label",
+    "btc_sh_rp_focused_1128",
+    "--dates",
+    "2026-11-28",
+    "--random-dir-seeds",
+    "0,1,2,3,4,5,6,7,8,9",
+    "--random-pause-seeds",
+    "0,1,2,3,4,5,6,7,8,9"
+  ],
+  "extra_archive_paths": [
+    "reports/batch_convert_bybit_v2/merged_84_cache_inventory.csv",
+    "reports/data_audit_20261123_20261129/connection_gap_intervals.csv",
+    "reports/bybit_empirical_v2/btc_7day/btc_batch1_reference_47111165444.json",
+    "reports/bybit_empirical_v2/btc_direction_controls_5_4/direction_controls_daily_all.csv",
+    "reports/bybit_empirical_v2/btc_direction_controls_5_4/frozen_public_signal_digest_7day.json"
+  ],
+  "files": [
+    "scripts/btc_short_horizon_and_random_pause.py",
+    "scripts/btc_direction_controls.py",
+    "scripts/bybit_empirical_analytics.py",
+    "scripts/tokyo_l2_research_stages.py",
+    "scripts/tokyo_l2_report_writer.py",
+    "scripts/tokyo_l2_eligibility.py",
+    "scripts/tokyo_l2_experiment_config.py",
+    "scripts/tokyo_l2_exchange_adapters.py",
+    "scripts/tokyo_l2_bt_cache.py",
+    "scripts/tokyo_l2_gdrive_cache.py",
+    "scripts/tokyo_l2_bt_fetch.py",
+    "scripts/tokyo_l2_bt_convert.py",
+    "scripts/tokyo_l2_bt_stream_convert.py",
+    "scripts/core_glft_engine.py",
+    "scripts/core_glft_rules.py",
+    "scripts/glft_calibration.py",
+    "scripts/execution_metrics.py",
+    "scripts/cross_exchange_signal.py",
+    "scripts/fill_quality.py",
+    "reports/batch_convert_bybit_v2/merged_84_cache_inventory.csv",
+    "reports/data_audit_20261123_20261129/connection_gap_intervals.csv",
+    "reports/bybit_empirical_v2/btc_7day/btc_batch1_reference_47111165444.json",
+    "reports/bybit_empirical_v2/btc_direction_controls_5_4/direction_controls_daily_all.csv",
+    "reports/bybit_empirical_v2/btc_direction_controls_5_4/frozen_public_signal_digest_7day.json"
+  ],
+  "timeout_minutes": 120,
+  "note": "Focused Acceptance on 2026-11-28 BTC: Section 2 audit (shadow quote unified parity, channel-aware markout, warmup boundary), Experiment A (8-horizon dual-clock Markout across all 8 models incl. 10 random_direction seeds), and Experiment B (no-op timer test, both_side_pause reproduction, 10 random_time_pause seeds, fixed-baseline risk-timing)."
+}
