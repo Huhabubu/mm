@@ -102,7 +102,30 @@
   - `glft`: `-126.76` USDT (`-0.758` bps) | `both_1p0`: `-108.17` USDT (`-0.733` bps, `+18.59` vs `glft`) | `reverse_direction`: `-187.97` USDT (`-0.849` bps, `-61.20` vs `glft`) | `random_direction` (10 种子均值 ± 标准差): `-151.42 ± 0.46` USDT (`-0.806 ± 0.002` bps, 10/10 种子且 70/70 种子日均弱于 `glft` 与 `both_1p0`) | `symmetric_widen`: `-105.94` USDT (`-0.734` bps, `+20.83` vs `glft`) | `both_side_pause`: `-105.06` USDT (`-0.735` bps, `+21.70` vs `glft`)。
   - **机制结论**：(1) 真实方向相对反向与 10/10 随机种子均呈 7/7 日压倒性优势，证实信号携带真实方向信息；(2) 无方向 `symmetric_widen` 与 `both_side_pause` 在零手续费毛损益（7/7 日）、两套费用情景及 500ms Worst10 / 严重毒单率上均优于 `both_1p0`，因 `both_1p0` 在非受威胁侧多承接了 `569.3` 笔/日零手续费 500ms TM 仍为负（`-0.710` bps）的追单成交；`both_1p0` 相对无方向对照仅在单位成交额毛损益（`+0.001–0.002` bps）与 500ms TM（`+0.001–0.002` bps）上有极微弱领先。
 - **已归档产物**：全部位于 `reports/bybit_empirical_v2/btc_direction_controls_5_4/`（含 `BTC_DIRECTION_CONTROLS_REPORT.md`、`table_5_4_paper_summary.csv`、`direction_controls_daily_all.csv`、`random_seeds_10_summary.csv`、`random_seeds_distribution.json`、`frozen_public_signal_summary_7day.csv`、`frozen_public_signal_digest_7day.json`、`consistency_verification_7day.csv`、`provenance_and_config_5_4.json`、`figures/fig5_4a_daily_paired_diffs.png`、`figures/fig5_4b_real_vs_random_distribution.png`）。
-- **当前状态**：**已按指令暂停**，未启动任何其他币种、ETH 方向对照、Gate/Bitget、旧 Stage 4、Stage 5C、参数调整或 `2026-11-30` 样本外运行，亦未合并至 `main` / `paper/research-v1`，等待用户验收与下一步指令。
+
+### 4. 已完成并归档：BTC 主实验补充——机制评价专项审计、短期限 Markout（实验 A）与随机时点防御对照（实验 B）（7/7 日全部完成，已暂停等待指令）
+- **实现与本地/云端验收**：
+  - 新增 `scripts/btc_short_horizon_and_random_pause.py`、`scripts/test_btc_short_horizon_and_random_pause.py`（本地真实 `hftbacktest==2.4.4` 单元测试 **4/4** 通过）、`kaggle/tasks/btc_short_horizon_random_pause_batch.py` 及汇总绘图脚本 `scripts/aggregate_btc_short_horizon_and_random_pause.py`，并在 `.github/workflows/bybit-empirical-v2.yml` 仅对 `*_BTC_min_fills.npz` / `*_BTC_pause_schedules.npz` 开放严格白名单。
+  - **七日正式运行来源（严格 cache-only，`2026-11-30` 未触碰）**：共 4 正式批次完成 **7/7 日、189/189 模型日**（含 70 个新增 `random_time_pause` 种子日），总计算耗时 `16,675.09s`，峰值内存 `7,259.0 MB`：
+    - `2026-11-28`（聚焦首日）：Run `47332178920`（commit `2a7f1a3f`，`1,348.66s`，`2,754.4 MB`）
+    - `2026-11-23, 24`（Batch 1）：Run `47337614444`（commit `505affd8`，`2,904.85s + 2,741.38s`，`6,652.0 MB`）
+    - `2026-11-25, 26`（Batch 2）：Run `47462203758`（commit `6b534ee0`，`3,441.88s + 1,721.71s`，`7,259.0 MB`）
+    - `2026-11-27, 29`（Batch 3）：Run `47471219863`（commit `a7cf05e9`，`2,535.18s + 1,981.43s`，`4,558.5 MB`）
+  - **全量门禁**：**7/7 日** 19/19 既有模型逐日零差异复现；**7/7 日** no-op 定时器一致性通过（累计 `240,803` 次唤醒、`0` 决策/挂撤/成交差异）；**7/7 日** `both_side_pause` 精确时钟与定时器边沿时钟均 `0` 成交差异且 `ΔPnL = 0.0`；红线 `converter_sha256` 未变；秘密扫描 `0` 违规。
+- **机制评价专项审计结果（Section 2）**：
+  - **2.1 影子报价与 85.34% 理论可撤单比例复核**：在 7 天 `24,711` 笔基准受威胁成交中，旧影子公式与真实 `core_glft_rules.quoted_ticks(..., clamp_mode="unified")` 存在 `6,525` 笔（`26.41%`）1-tick 数值差异（其中 `499` 笔源自先限后移），但仅翻转 `4` 笔可撤判定，因果读取顺序仅致 `1` 笔差异，价格匹配失配 `0` 笔；理论可撤单比例由 `85.3385%` 修正为 **`85.3237%`**（`-0.0148 pct`），结论高度稳健。
+  - **2.2 Markout 异常区间按频道处理**：剔除跨越 Bybit 无效盘口样本仅 `0–4` 笔/期限（最大 `|ΔMean| = 0.000088 bps`），保留仅跨 Binance 缺口样本 `1` 笔（500/1000ms）。
+  - **2.3 跨日种子预热边界**：`2026-11-25` 首次拟合早于严格 UTC 600s `-8.0ms`，但因 `sample_count > TRAIN` 门控，首次决策/挂单位于 `+92.0ms`，7/7 日在严格 600s 前决策、挂撤、成交均为 `0`。
+- **实验 A 核心发现（8 期限 `1, 5, 10, 20, 50, 100, 500, 1000ms`，本地 + 交易所双时钟）**：
+  - 本地 `1ms / 5ms` 目标市场 BBO 未更新率达 `92.60% / 65.87%`（表观正 TM 源自刷新滞后）；切换交易所时间实际更新子集后，`1ms / 5ms` 已显露显著负 TM（`-0.2156 / -0.2551 bps`）。
+  - 信号对严重毒单的识别能力确在 **`1–20ms`** 达峰（`local` 5ms 精确率/捕获率 `14.02% / 17.68%`、`exchange` 1ms `15.80% / 19.97%`），呼应 `12.65–16.11ms` 信号中位持续时间；但 **`both_1p0` 在 `1–100ms` 全部 6 个期限上均未跑赢 `symmetric_widen` 与 `defensive_1p0`**，说明 100—1000ms 评价并未掩盖双边方向平移在短期限的额外经济增量。
+- **实验 B 核心发现（7 日 × 10 种子分小时循环平移 `random_time_pause`）**：
+  - 70 组随机计划日总时长与分小时时长误差严格为 **`0 ns`**（暂停占比均 `2.7647%`，自然重合率 `3.42%`，实际双边无单占比 `3.01%` vs `3.02%`）。
+  - 零手续费 7 日等权均值下，`both_side_pause` 录得 **`-105.06` USDT（`+21.70` vs `glft`，`-0.7349` bps）**，而 10 种子 `random_time_pause` 仅为 **`-123.14 ± 0.13` USDT（`+3.62` vs `glft`，`-0.7580` bps，单笔成交质量零改善）**；真实信号减亏幅度为随机时点的 **`6.00×`**（逐日 `4.64×–7.60×`），在 **7/7 日 × 10/10 种子（70/70 种子日）** 及全部质量/库存指标上 `10/10` 胜出。
+  - 在同一固定基准 `glft` 成交集上，相同 `2.765%` 时长内真实信号窗口覆盖 `13.47%` 基准成交（`4.25×` 随机 `3.17%`）、`18.40%` 5ms 严重毒单（`5.66×` 随机 `3.25%`）与 `15.91%` 500ms 严重毒单（`4.59×` 随机 `3.47%`；严重毒单损失 `-10.70` vs `-2.15` USDT）。
+- **已归档产物**：全部位于 `reports/bybit_empirical_v2/btc_short_horizon_and_random_pause/`（含 `BTC_SHORT_HORIZON_AND_RANDOM_PAUSE_REPORT.md`、3 份专项审计 CSV、6 份实验 A 8 期限汇总/逐日 CSV、6 份实验 B 匹配/策略/固定基准风险时点 CSV/JSON、`provenance_and_config_sh_rp.json` 及 4 张高分辨率配图 `figures/fig_exp_a_8horizon_markout.png`、`figures/fig_exp_a_toxicity_vs_horizon.png`、`figures/fig_exp_b_pause_distribution.png`、`figures/fig_exp_b_fixed_baseline_risk_timing.png`）。
+- **当前状态**：**已按指令暂停**，未启动任何其他币种、ETH、Gate/Bitget、旧 Stage 4、Stage 5C、延迟/队列敏感性、参数调整或 `2026-11-30` 样本外运行，亦未合并至 `main` / `paper/research-v1`，等待用户验收与下一步指令。
+
 
 
 
