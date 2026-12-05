@@ -1,5 +1,5 @@
 name: Archive frozen paper plot inputs
-# Retry after palette helper name correction.
+# Explicitly archive only the three derived plotting arrays, not raw NPZ market caches.
 on:
   push:
     branches: [paper/research-v1]
@@ -31,6 +31,6 @@ jobs:
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add docs/paper_figure_data/figure_3_1.npz docs/paper_figure_data/figure_5_1.npz docs/paper_figure_data/figure_5_2.npz docs/paper_figure_data/core_plot_provenance.json
+          git add -f docs/paper_figure_data/figure_3_1.npz docs/paper_figure_data/figure_5_1.npz docs/paper_figure_data/figure_5_2.npz docs/paper_figure_data/core_plot_provenance.json
           git commit -m 'docs: archive validated frozen figure inputs [skip ci]'
           git push origin HEAD:paper/research-v1
