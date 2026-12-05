@@ -1,0 +1,379 @@
+{
+  "schema": "btc_short_horizon_random_pause_provenance_v1",
+  "paper_role": "BTC Main-Experiment Supplement (Section 2 mechanism evaluation audit, Experiment A 8-horizon Markout, Experiment B random-time pause control; supplementing Sections 5.3, 5.4, 5.5)",
+  "symbol": "BTC",
+  "signal_exchange": "binance_futures (BTCUSDT)",
+  "making_exchange": "bybit_linear (BTCUSDT)",
+  "dates_utc": [
+    "2026-11-23",
+    "2026-11-24",
+    "2026-11-25",
+    "2026-11-26",
+    "2026-11-27",
+    "2026-11-28",
+    "2026-11-29"
+  ],
+  "holdout_2026_11_30_touched": false,
+  "collector_sha": "78f7a69ac070cdb1d823e93a871b0801c4a1e3b7",
+  "converter_sha256": "c7b01b52599a84b134fd3f309d75562655bd7555b1f8b66d51241a926450c647",
+  "locked_horizons_ms": [
+    1,
+    5,
+    10,
+    20,
+    50,
+    100,
+    500,
+    1000
+  ],
+  "reference_clocks": [
+    "local_observed_ns (primary)",
+    "exchange_timestamp_ns (auxiliary ex-post)"
+  ],
+  "random_direction_seeds": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9
+  ],
+  "random_time_pause_spec": {
+    "rule": "hour_stratified_circular_shift_on_tradable_timeline_v1",
+    "rng": "numpy.random.Generator(PCG64(sha256(date|hour|seed)))",
+    "prelocked_seeds": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9
+    ],
+    "adjacent_direction_flips_merged": true,
+    "natural_overlap_with_real_signal_allowed": true,
+    "real_hbt_latency_cancels_preserved": true
+  },
+  "completed_runs": [
+    {
+      "run_id": "47332178920",
+      "git_sha": "2a7f1a3f",
+      "dates": [
+        "2026-11-28"
+      ],
+      "status": "success"
+    },
+    {
+      "run_id": "47337614444",
+      "git_sha": "505affd8",
+      "dates": [
+        "2026-11-23",
+        "2026-11-24"
+      ],
+      "status": "success"
+    },
+    {
+      "run_id": "47462203758",
+      "git_sha": "6b534ee0",
+      "dates": [
+        "2026-11-25",
+        "2026-11-26"
+      ],
+      "status": "success"
+    },
+    {
+      "run_id": "47471219863",
+      "git_sha": "a7cf05e9",
+      "dates": [
+        "2026-11-27",
+        "2026-11-29"
+      ],
+      "status": "success"
+    }
+  ],
+  "failed_precheck_runs_for_audit_trail": [
+    {
+      "run_id": "47328835738",
+      "git_sha": "f9e58a33",
+      "cause": "missing inc_proto exclusion in local_submit.py pushed SaveKernel > 1MB; fixed in 4c49cc14"
+    },
+    {
+      "run_id": "47329858300",
+      "git_sha": "4c49cc14",
+      "cause": "packed tuple passed to classify_fills_against_frozen_sequence; fixed in 2a7f1a3f"
+    },
+    {
+      "run_id": "47337011270",
+      "git_sha": "b104474c",
+      "cause": "comma-separated --dates in Batch 1 manifest vs local_submit.selected_dates; fixed in 505affd8"
+    }
+  ],
+  "frozen_strategy_config": {
+    "signal_exchange": "binance_futures",
+    "making_exchange": "bybit_linear",
+    "base_symbol": "BTC",
+    "signal_native_symbol": "BTCUSDT",
+    "making_native_symbol": "BTCUSDT",
+    "fit_mode": "physical_1tick_poisson",
+    "train_seconds": 600,
+    "recalibration_interval_seconds": 5,
+    "trade_minutes": 1430,
+    "binance_extra_visible_delay_ns": 0,
+    "order_entry_latency_ns": 1000000,
+    "order_response_latency_ns": 1000000,
+    "min_requote_ns": 0,
+    "wait_book_after_fill": true,
+    "post_only_clamp_mode": "unified",
+    "cap_depth_at_visible_levels": false,
+    "cross_timestamp_tie_mode": "microsecond",
+    "queue_model": "power_prob_queue_model(2.0)",
+    "exchange_model": "no_partial_fill_exchange",
+    "primary_pnl_basis": "zero_fee_gross_marked_pnl_usdt",
+    "supplementary_maker_rates_bps": [
+      2.0,
+      -0.5
+    ],
+    "target_notional_usdt": 80.0,
+    "risk_aversion_per_usdt": 50.0,
+    "inventory_multiple": 20,
+    "sigma_threshold": 1.645,
+    "beta": 1.0
+  },
+  "acceptance_summary": {
+    "days_completed": 7,
+    "total_model_days_executed": 189,
+    "new_random_time_pause_model_days": 70,
+    "all_days_19_parity_checks_passed": true,
+    "all_days_noop_timer_passed": true,
+    "all_days_bsp_exact_repro_zero_diff": true,
+    "all_days_bsp_timer_edge_repro_zero_diff": true,
+    "total_kaggle_compute_s": 16675.09,
+    "max_peak_rss_mb": 7259.0
+  },
+  "days": {
+    "2026-11-23": {
+      "github_actions_run_id": "47337614444",
+      "git_sha": "505affd8",
+      "batch_label": "btc_sh_rp_batch1_1123_1124_v2",
+      "elapsed_s": 2904.85,
+      "peak_rss_mb": 6525.0,
+      "finished_utc": "2026-12-04T13:38:14Z",
+      "strict_cache_only": true,
+      "signal_cache_key": "256f23d0a8d21acc46b1d9a1",
+      "maker_cache_key": "7b3eecc9d0ade171061f2db0",
+      "cross_day_seed_sha256": null,
+      "frozen_sequence_sha256": "66b3171ce0039c425ec55d78e019f295d7b750a85b315a7d2c783fa4304649b7",
+      "models_executed": 27,
+      "all_19_parity_checks_passed": true,
+      "noop_timer_check": {
+        "passed": true,
+        "timer_wakeups_tested": 45652,
+        "decisions_diff": 0,
+        "submits_diff": 0,
+        "cancels_diff": 0,
+        "fills_diff": 0,
+        "max_abs_pos_diff": 0.0,
+        "max_abs_bal_diff": 0.0,
+        "elapsed_s": 81.22
+      },
+      "both_side_pause_exact_fills_diff": 0,
+      "both_side_pause_timer_edge_fills_diff": 0,
+      "both_side_pause_timer_edge_pnl_diff": 0.0,
+      "min_fills_artifact": "2026-11-23_BTC_min_fills.npz",
+      "pause_schedules_artifact": "2026-11-23_BTC_pause_schedules.npz"
+    },
+    "2026-11-24": {
+      "github_actions_run_id": "47337614444",
+      "git_sha": "505affd8",
+      "batch_label": "btc_sh_rp_batch1_1123_1124_v2",
+      "elapsed_s": 2741.38,
+      "peak_rss_mb": 6652.0,
+      "finished_utc": "2026-12-04T14:23:56Z",
+      "strict_cache_only": true,
+      "signal_cache_key": "31ba11aa91e954219b626bef",
+      "maker_cache_key": "c74fff16d049703d03e2c5df",
+      "cross_day_seed_sha256": null,
+      "frozen_sequence_sha256": "5f45e5c2b4a521dcbbc8e5a7a5b53b59c7a32424ca41816d1b73848976f8f13c",
+      "models_executed": 27,
+      "all_19_parity_checks_passed": true,
+      "noop_timer_check": {
+        "passed": true,
+        "timer_wakeups_tested": 40064,
+        "decisions_diff": 0,
+        "submits_diff": 0,
+        "cancels_diff": 0,
+        "fills_diff": 0,
+        "max_abs_pos_diff": 0.0,
+        "max_abs_bal_diff": 0.0,
+        "elapsed_s": 71.74
+      },
+      "both_side_pause_exact_fills_diff": 0,
+      "both_side_pause_timer_edge_fills_diff": 0,
+      "both_side_pause_timer_edge_pnl_diff": 0.0,
+      "min_fills_artifact": "2026-11-24_BTC_min_fills.npz",
+      "pause_schedules_artifact": "2026-11-24_BTC_pause_schedules.npz"
+    },
+    "2026-11-25": {
+      "github_actions_run_id": "47462203758",
+      "git_sha": "6b534ee0",
+      "batch_label": "btc_sh_rp_batch2_1125_1126_v1",
+      "elapsed_s": 3441.88,
+      "peak_rss_mb": 7259.0,
+      "finished_utc": "2026-12-05T02:33:32Z",
+      "strict_cache_only": true,
+      "signal_cache_key": "7fcf940b3c98dbb9fbeca67c",
+      "maker_cache_key": "bdadcbe032a6a1b7422c1d3f",
+      "cross_day_seed_sha256": "731ba1357af676049b6d977a398dad7b72b77fd204fc193aac33332da697e0ee",
+      "frozen_sequence_sha256": "d63f3b775a137af75562003c0cd1b0695d532c4b8110c725d7f0bf48852b3b7c",
+      "models_executed": 27,
+      "all_19_parity_checks_passed": true,
+      "noop_timer_check": {
+        "passed": true,
+        "timer_wakeups_tested": 59733,
+        "decisions_diff": 0,
+        "submits_diff": 0,
+        "cancels_diff": 0,
+        "fills_diff": 0,
+        "max_abs_pos_diff": 0.0,
+        "max_abs_bal_diff": 0.0,
+        "elapsed_s": 104.19
+      },
+      "both_side_pause_exact_fills_diff": 0,
+      "both_side_pause_timer_edge_fills_diff": 0,
+      "both_side_pause_timer_edge_pnl_diff": 0.0,
+      "min_fills_artifact": "2026-11-25_BTC_min_fills.npz",
+      "pause_schedules_artifact": "2026-11-25_BTC_pause_schedules.npz"
+    },
+    "2026-11-26": {
+      "github_actions_run_id": "47462203758",
+      "git_sha": "6b534ee0",
+      "batch_label": "btc_sh_rp_batch2_1125_1126_v1",
+      "elapsed_s": 1721.71,
+      "peak_rss_mb": 7259.0,
+      "finished_utc": "2026-12-05T03:02:14Z",
+      "strict_cache_only": true,
+      "signal_cache_key": "13eee639627723657de74202",
+      "maker_cache_key": "b2df2f326dc57886616b098a",
+      "cross_day_seed_sha256": null,
+      "frozen_sequence_sha256": "7732adf34a9fa9b783ccb86f6e6af67e1d421b6591ae53c00af692f970fd5da8",
+      "models_executed": 27,
+      "all_19_parity_checks_passed": true,
+      "noop_timer_check": {
+        "passed": true,
+        "timer_wakeups_tested": 17502,
+        "decisions_diff": 0,
+        "submits_diff": 0,
+        "cancels_diff": 0,
+        "fills_diff": 0,
+        "max_abs_pos_diff": 0.0,
+        "max_abs_bal_diff": 0.0,
+        "elapsed_s": 47.07
+      },
+      "both_side_pause_exact_fills_diff": 0,
+      "both_side_pause_timer_edge_fills_diff": 0,
+      "both_side_pause_timer_edge_pnl_diff": 0.0,
+      "min_fills_artifact": "2026-11-26_BTC_min_fills.npz",
+      "pause_schedules_artifact": "2026-11-26_BTC_pause_schedules.npz"
+    },
+    "2026-11-27": {
+      "github_actions_run_id": "47471219863",
+      "git_sha": "a7cf05e9",
+      "batch_label": "btc_sh_rp_batch3_1127_1129_v1",
+      "elapsed_s": 2535.18,
+      "peak_rss_mb": 4558.5,
+      "finished_utc": "2026-12-05T03:49:16Z",
+      "strict_cache_only": true,
+      "signal_cache_key": "edc37e511164434547dbd6b0",
+      "maker_cache_key": "85c9da98a14abaadad2dc4e7",
+      "cross_day_seed_sha256": null,
+      "frozen_sequence_sha256": "74cd4f9ea4d62567580ce99c3e05ed7bcbb9de31fb51b533f1eeb3852d060003",
+      "models_executed": 27,
+      "all_19_parity_checks_passed": true,
+      "noop_timer_check": {
+        "passed": true,
+        "timer_wakeups_tested": 38506,
+        "decisions_diff": 0,
+        "submits_diff": 0,
+        "cancels_diff": 0,
+        "fills_diff": 0,
+        "max_abs_pos_diff": 0.0,
+        "max_abs_bal_diff": 0.0,
+        "elapsed_s": 74.55
+      },
+      "both_side_pause_exact_fills_diff": 0,
+      "both_side_pause_timer_edge_fills_diff": 0,
+      "both_side_pause_timer_edge_pnl_diff": 0.0,
+      "min_fills_artifact": "2026-11-27_BTC_min_fills.npz",
+      "pause_schedules_artifact": "2026-11-27_BTC_pause_schedules.npz"
+    },
+    "2026-11-28": {
+      "github_actions_run_id": "47332178920",
+      "git_sha": "2a7f1a3f",
+      "batch_label": "btc_sh_rp_focused_1128_v3",
+      "elapsed_s": 1348.66,
+      "peak_rss_mb": 2754.4,
+      "finished_utc": "2026-12-04T12:37:21Z",
+      "strict_cache_only": true,
+      "signal_cache_key": "9385cde058cb60515f2e4a7f",
+      "maker_cache_key": "4179794ca541e20b009cb5ad",
+      "cross_day_seed_sha256": null,
+      "frozen_sequence_sha256": "5a6407ae27e244d469c035e3e3817b07b52ea7d9099fae244015b5bb4b0d744b",
+      "models_executed": 27,
+      "all_19_parity_checks_passed": true,
+      "noop_timer_check": {
+        "passed": true,
+        "timer_wakeups_tested": 13866,
+        "decisions_diff": 0,
+        "submits_diff": 0,
+        "cancels_diff": 0,
+        "fills_diff": 0,
+        "max_abs_pos_diff": 0.0,
+        "max_abs_bal_diff": 0.0,
+        "elapsed_s": 40.75
+      },
+      "both_side_pause_exact_fills_diff": 0,
+      "both_side_pause_timer_edge_fills_diff": 0,
+      "both_side_pause_timer_edge_pnl_diff": 0.0,
+      "min_fills_artifact": "2026-11-28_BTC_min_fills.npz",
+      "pause_schedules_artifact": "2026-11-28_BTC_pause_schedules.npz"
+    },
+    "2026-11-29": {
+      "github_actions_run_id": "47471219863",
+      "git_sha": "a7cf05e9",
+      "batch_label": "btc_sh_rp_batch3_1127_1129_v1",
+      "elapsed_s": 1981.43,
+      "peak_rss_mb": 4558.5,
+      "finished_utc": "2026-12-05T04:22:18Z",
+      "strict_cache_only": true,
+      "signal_cache_key": "60e7719e882a7a4ebb420a67",
+      "maker_cache_key": "49b6a6e0614a0293adf8eb2d",
+      "cross_day_seed_sha256": null,
+      "frozen_sequence_sha256": "b5c29941d225be9e81d8ffa2c48e33ae4dfff956cbc34587fe0b06d9ecccaf4f",
+      "models_executed": 27,
+      "all_19_parity_checks_passed": true,
+      "noop_timer_check": {
+        "passed": true,
+        "timer_wakeups_tested": 25480,
+        "decisions_diff": 0,
+        "submits_diff": 0,
+        "cancels_diff": 0,
+        "fills_diff": 0,
+        "max_abs_pos_diff": 0.0,
+        "max_abs_bal_diff": 0.0,
+        "elapsed_s": 49.78
+      },
+      "both_side_pause_exact_fills_diff": 0,
+      "both_side_pause_timer_edge_fills_diff": 0,
+      "both_side_pause_timer_edge_pnl_diff": 0.0,
+      "min_fills_artifact": "2026-11-29_BTC_min_fills.npz",
+      "pause_schedules_artifact": "2026-11-29_BTC_pause_schedules.npz"
+    }
+  }
+}
