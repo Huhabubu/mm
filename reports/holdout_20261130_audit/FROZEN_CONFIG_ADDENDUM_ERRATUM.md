@@ -21,6 +21,13 @@
 
 - `risk_side_pause` 相对于双边平移 `both_1p0` 的 BTC 七日库存 RMS 比值为 **`0.984055`（约 `0.984`）**，严格低于 `1.25` 倍库存约束上限（且同时低于 `both_1p0`、`defensive_1p0` 与基准 `glft`）。
 
-## 3. 冻结维持确认
+## 3. 关于冻结记录中风险厌恶系数换算公式（`gamma_code_formula`）的更正
 
-- 最终冻结验证策略维持 **`risk_side_pause`**（对照基准 `glft`），全部实验参数、Scheme B 评价口径及 15 份核心脚本 SHA-256 与 Commit `6b91fdbd` 保持完全一致。
+- 在原始冻结清单 `FROZEN_CONFIG_STAGE5C_LOCK.json` 的 `frozen_parameters.gamma_code_formula` 中，文字误记为 `"50.0 * contract_value * pretrade_mid_usdt"`。
+- **更正说明**：实际冻结代码 [`scripts/tokyo_l2_exchange_adapters.py`](../../scripts/tokyo_l2_exchange_adapters.py) 第 633 行（函数 `compute_strategy_scenario`）及论文正文口径均为：
+  $$\gamma_{\text{code}} = \text{risk\_aversion\_per\_usdt} \times \text{contract\_value} \times \text{legal\_tick}$$
+- 对于 Bybit `BTCUSDT` 永续合约（`risk_aversion_per_usdt = 50.0 / USDT`、`contract_value = 1.0`、`legal_tick = 0.1 USDT`），实际代码参数恒为 **`gamma_code = 5.0`**，在第五章七日主实验、第 6.3 节六币种检验、第 6.1 节 `2026-11-30` 独立历史留出检验及第 6.4 节延迟敏感性检验中**前后完全一致，从未变更**。
+
+## 4. 冻结维持确认
+
+- 最终冻结验证策略维持 **`risk_side_pause`**（对照基准 `glft`），全部实验参数、Scheme B 评价口径及 15 份核心脚本 SHA-256 与 Commit `6b91fdbd` 保持完全一致；原始 `FROZEN_CONFIG_STAGE5C_LOCK.json` 保持原样未改动。
