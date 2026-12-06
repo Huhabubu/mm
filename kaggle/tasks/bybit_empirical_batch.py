@@ -104,19 +104,163 @@ def load_cache_inventory_map(inventory_csv: Path) -> dict[tuple[str, str, str], 
     return out
 
 
-def build_frozen_bybit_config(symbol: str, date_utc: str, cross_day_seed_sha256: str | None) -> dict[str, Any]:
+DEFAULT_CORE_MODELS = ("glft", "both_1p0", "defensive_1p0", "risk_side_pause")
+
+
+def _assert_empirical_date_allowed(date_utc: str, *, allow_stage5c_holdout_20261130: bool = False) -> None:
+    from tokyo_l2_eligibility import assert_not_holdout_date
+
+    dt = str(date_utc).strip()
+    if dt >= "2026-12-01":
+        raise ValueError(
+            f"Date {dt} >= 2026-12-01 is strictly prohibited (incomplete / unauthorized holdout)."
+        )
+    if allow_stage5c_holdout_20261130 and dt == "2026-11-30":
+        assert_not_holdout_date(dt, stage5c_authorized=True)
+        return
+    assert_not_holdout_date(dt, stage5c_authorized=False)
+
+
+def _merge_dependent_continuity_unverified_intervals(
+    iso_tuples: list[tuple[int, int]],
+    iso_records: list[dict[str, Any]],
+    *,
+    signal_exchange: str,
+    making_exchange: str,
+    base_symbol: str,
+    day_start_ns: int,
+    day_end_ns: int,
+    audit_gap_rows: list[dict[str, Any]] | None,
+    date_utc: str,
+    unplanned_recovery_ns: int,
+    planned_recovery_ns: int,
+    include_planned_depth_clears: bool = True,
+) -> tuple[list[tuple[int, int]], list[dict[str, Any]]]:
+    """Merge strategy-dependent-channel `continuity_unverified` audit rows into isolation windows.
+
+    Preserves `tokyo_l2_eligibility.py` bit-for-bit (frozen lock) while ensuring that:
+      - Strategy-dependent channels (`binance_futures:bookTicker`,
+        `bybit_linear:orderbook.1/orderbook.50/publicTrade`) receive their exact
+        frozen recovery buffer (`500 ms` planned / `1000 ms` unplanned).
+      - Unused channels (`binance_futures:depth@100ms`, `binance_futures:aggTrade`)
+        are strictly excluded via `is_strategy_dependent_channel`.
+    """
+    from tokyo_l2_eligibility import _norm_sym, is_strategy_dependent_channel
+
+    base = _norm_sym(base_symbol)
+    raw_items: list[tuple[int, int, list[str], list[str], bool]] = []
+    for rec in iso_records or ():
+        raw_items.append((
+            int(rec["start_ns"]),
+            int(rec["end_ns"]),
+            list(rec.get("sources") or ()),
+            list(rec.get("channels") or ()),
+            bool(rec.get("any_unplanned", False)),
+        ))
+
+    for row in audit_gap_rows or ():
+        if date_utc and str(row.get("date_utc") or "") != date_utc:
+            continue
+        ex = str(row.get("exchange") or "")
+        if ex not in (signal_exchange, making_exchange):
+            continue
+        sym = _norm_sym(row.get("symbol"))
+        if sym not in ("ALL", base):
+            continue
+        ch = str(row.get("channel") or "")
+        if not is_strategy_dependent_channel(ex, ch):
+            continue
+        cat = str(row.get("category") or "")
+        if cat != "continuity_unverified":
+            continue
+        planned = str(row.get("planned") or "").lower() == "true"
+        if planned and not include_planned_depth_clears:
+            continue
+        s_raw = row.get("start_wall_ns")
+        e_raw = row.get("end_wall_ns")
+        if not s_raw:
+            continue
+        s_str = str(s_raw).strip()
+        s_ns = int(s_str) if s_str.lstrip("-").isdigit() else int(float(s_str))
+        if e_raw not in (None, ""):
+            e_str = str(e_raw).strip()
+            e_ns = int(e_str) if e_str.lstrip("-").isdigit() else int(float(e_str))
+        else:
+            e_ns = s_ns
+        s_clamped = max(int(day_start_ns), s_ns)
+        e_base = max(s_clamped, e_ns)
+        rec_ns = int(planned_recovery_ns if planned else unplanned_recovery_ns)
+        e_clamped = min(int(day_end_ns), e_base + max(0, rec_ns))
+        if e_clamped <= s_clamped:
+            e_clamped = min(int(day_end_ns), s_clamped + 1)
+        if s_clamped < int(day_end_ns):
+            raw_items.append((
+                s_clamped,
+                e_clamped,
+                [f"audit:{ex}:{ch}:{cat}:{row.get('reason', '')}"],
+                [f"{ex}:{ch}"],
+                not planned,
+            ))
+
+    raw_items.sort(key=lambda x: (x[0], x[1]))
+    merged_records: list[dict[str, Any]] = []
+    for s, e, tags, ch_tags, any_unplanned in raw_items:
+        if merged_records and s <= merged_records[-1]["end_ns"] + 5_000_000:
+            rec = merged_records[-1]
+            rec["end_ns"] = max(rec["end_ns"], e)
+            rec["duration_ms"] = round((rec["end_ns"] - rec["start_ns"]) / 1e6, 3)
+            for tag in tags:
+                if tag not in rec["sources"]:
+                    rec["sources"].append(tag)
+            for ch_tag in ch_tags:
+                if ch_tag not in rec["channels"]:
+                    rec["channels"].append(ch_tag)
+            rec["any_unplanned"] = bool(rec["any_unplanned"] or any_unplanned)
+        else:
+            merged_records.append({
+                "index": len(merged_records),
+                "start_ns": s,
+                "end_ns": e,
+                "duration_ms": round((e - s) / 1e6, 3),
+                "channels": list(dict.fromkeys(ch_tags)),
+                "sources": list(dict.fromkeys(tags)),
+                "any_unplanned": bool(any_unplanned),
+            })
+
+    merged_tuples = [(m["start_ns"], m["end_ns"]) for m in merged_records]
+    return merged_tuples, merged_records
+
+
+def build_frozen_bybit_config(
+    symbol: str,
+    date_utc: str,
+    cross_day_seed_sha256: str | None,
+    *,
+    models: list[str] | None = None,
+    stage5c_holdout: bool = False,
+) -> dict[str, Any]:
     """Build the frozen research configuration matching Day-1 acceptance (`98d0e14b`) & docs/研究说明.md."""
+    selected_models = list(models) if models else list(DEFAULT_CORE_MODELS)
+    invalid_models = [m for m in selected_models if m not in DEFAULT_CORE_MODELS]
+    if invalid_models:
+        raise ValueError(f"Unsupported models: {invalid_models}; allowed={DEFAULT_CORE_MODELS}")
+    if "glft" not in selected_models:
+        raise ValueError(f"Baseline 'glft' must be included in models: {selected_models}")
     seed_map = {date_utc: cross_day_seed_sha256} if cross_day_seed_sha256 else {}
     return {
-        "experiment_name": f"tokyo_l2_{date_utc.replace('-', '')}_binance_bybit_{symbol.lower()}_empirical_v2",
+        "experiment_name": (
+            f"tokyo_l2_{date_utc.replace('-', '')}_binance_bybit_{symbol.lower()}_holdout_stage5c_v2"
+            if stage5c_holdout
+            else f"tokyo_l2_{date_utc.replace('-', '')}_binance_bybit_{symbol.lower()}_empirical_v2"
+        ),
         "data_source": "google_drive_tokyo_l2",
         "signal_exchange": SIGNAL_EXCHANGE,
         "making_exchange": MAKING_EXCHANGE,
         "symbol": symbol.upper(),
         "dates": {
-            "eval_dates": [date_utc],
+            "eval_dates": [] if stage5c_holdout else [date_utc],
             "train_dates": [],
-            "holdout_dates": [],
+            "holdout_dates": [date_utc] if stage5c_holdout else [],
             "holdout_chronology": "forward_oos",
         },
         "contract_spec": {
@@ -151,7 +295,7 @@ def build_frozen_bybit_config(symbol: str, date_utc: str, cross_day_seed_sha256:
             "native_order_modify_enabled": False,
             "stage3_guard_ns": 1_000,
         },
-        "models": ["glft", "both_1p0", "defensive_1p0", "risk_side_pause"],
+        "models": selected_models,
         "stages": ["stage1", "stage2", "stage3", "stage5a", "stage5b"],
         "stage4": {
             "authorized": False,
@@ -160,8 +304,8 @@ def build_frozen_bybit_config(symbol: str, date_utc: str, cross_day_seed_sha256:
             "vol_quantiles": [0.55, 0.70, 0.85, 0.95],
         },
         "stage5c": {
-            "authorized": False,
-            "lock_file": None,
+            "authorized": bool(stage5c_holdout),
+            "lock_file": "reports/holdout_20261130_audit/FROZEN_CONFIG_STAGE5C_LOCK.json" if stage5c_holdout else None,
             "selection_metric": "gross_marked_pnl_usdt",
             "rank_order": ["both_1p0", "defensive_1p0", "risk_side_pause"],
             "rms_multiplier_cap": 1.25,
@@ -292,6 +436,7 @@ def _fetch_verified_pair_strict_cache_only(
     conv_sha: str,
     day_scratch: Path,
     cache_input_dir: Path | None = None,
+    allow_stage5c_holdout_20261130: bool = False,
 ) -> dict[str, Any]:
     """Strict cache-only fetch of (signal_bbo, maker_market) v2 caches + exact key assertion."""
     import numpy as np
@@ -304,10 +449,9 @@ def _fetch_verified_pair_strict_cache_only(
         verify_exchange_cache_dir,
     )
     from tokyo_l2_bt_fetch import day_start_s
-    from tokyo_l2_eligibility import assert_not_holdout_date
     from tokyo_l2_exchange_adapters import contract_spec_digest, load_live_contract_from_meta
 
-    assert_not_holdout_date(date_utc, stage5c_authorized=False)
+    _assert_empirical_date_allowed(date_utc, allow_stage5c_holdout_20261130=allow_stage5c_holdout_20261130)
     sym = symbol.upper()
     mak_native = f"{sym}USDT"
     day_start_sec = day_start_s(date_utc)
@@ -319,7 +463,7 @@ def _fetch_verified_pair_strict_cache_only(
     sig_inv = inv_map.get((date_utc, SIGNAL_EXCHANGE, sym))
     mak_inv = inv_map.get((date_utc, MAKING_EXCHANGE, sym))
     if sig_inv is None or mak_inv is None:
-        raise KeyError(f"Missing inventory entry for ({date_utc}, {sym}) in merged_84_cache_inventory.csv")
+        raise KeyError(f"Missing inventory entry for ({date_utc}, {sym}) in cache inventory CSV")
     expected_sig_key = str(sig_inv["cache_key"]).strip()
     expected_mak_key = str(mak_inv["cache_key"]).strip()
     mak_seed_sha = str(mak_inv.get("cross_day_seed_sha256") or "").strip() or None
@@ -484,6 +628,9 @@ def _run_one_market_day(
     out_days_dir: Path,
     cache_input_dir: Path | None = None,
     reference_map: dict[tuple[str, str, str], dict[str, Any]] | None = None,
+    models: list[str] | None = None,
+    allow_stage5c_holdout_20261130: bool = False,
+    include_dependent_continuity_unverified: bool = False,
 ) -> dict[str, Any]:
     from tokyo_l2_eligibility import build_strategy_isolation_intervals
     from tokyo_l2_research_stages import run_models_on_arrays
@@ -505,8 +652,16 @@ def _run_one_market_day(
             conv_sha=conv_sha,
             day_scratch=day_scratch,
             cache_input_dir=cache_input_dir,
+            allow_stage5c_holdout_20261130=allow_stage5c_holdout_20261130,
         )
-        cfg = build_frozen_bybit_config(sym, date_utc, prep["cache"]["cross_day_seed_sha256"])
+        is_holdout = bool(allow_stage5c_holdout_20261130 and date_utc == "2026-11-30")
+        cfg = build_frozen_bybit_config(
+            sym,
+            date_utc,
+            prep["cache"]["cross_day_seed_sha256"],
+            models=models,
+            stage5c_holdout=is_holdout,
+        )
 
         anom_diag, episodes, roi_low, roi_high = ub._inspect_anomalies_and_book(
             prep["artifacts"]["follower_l2_hbt"],
@@ -531,7 +686,23 @@ def _run_one_market_day(
             planned_recovery_ns=int(cfg["isolation"]["planned_recovery_ns"]),
             include_planned_depth_clears=bool(cfg["isolation"]["include_planned_depth_clears"]),
         )
+        if include_dependent_continuity_unverified:
+            iso_tuples, iso_records = _merge_dependent_continuity_unverified_intervals(
+                iso_tuples,
+                iso_records,
+                signal_exchange=SIGNAL_EXCHANGE,
+                making_exchange=MAKING_EXCHANGE,
+                base_symbol=sym,
+                day_start_ns=prep["day_start_ns"],
+                day_end_ns=prep["day_end_ns"],
+                audit_gap_rows=audit_gap_rows,
+                date_utc=date_utc,
+                unplanned_recovery_ns=int(cfg["isolation"]["unplanned_recovery_ns"]),
+                planned_recovery_ns=int(cfg["isolation"]["planned_recovery_ns"]),
+                include_planned_depth_clears=bool(cfg["isolation"]["include_planned_depth_clears"]),
+            )
         anom_diag["isolation_enabled"] = True
+        anom_diag["include_dependent_continuity_unverified"] = bool(include_dependent_continuity_unverified)
         anom_diag["isolation_intervals"] = iso_records
 
         arrays = ub._load_converted_arrays(prep["artifacts"])
@@ -863,6 +1034,9 @@ def run_empirical_job(
     skip_pairs: list[str] | None = None,
     reference_path: Path | None = None,
     market_stats_only_symbols: list[str] | None = None,
+    models: list[str] | None = None,
+    allow_stage5c_holdout_20261130: bool = False,
+    include_dependent_continuity_unverified: bool = False,
 ) -> dict[str, Any]:
     ub._ensure_sys_path()
     out_dir = Path(out_dir)
@@ -870,6 +1044,7 @@ def run_empirical_job(
     out_days_dir.mkdir(parents=True, exist_ok=True)
     t_all = time.time()
 
+    selected_models = list(models) if models else list(DEFAULT_CORE_MODELS)
     progress: dict[str, Any] = {
         "task": f"bybit_empirical_v2_{mode}",
         "mode": mode,
@@ -878,6 +1053,9 @@ def run_empirical_job(
         "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "dates": list(dates),
         "symbols": [s.upper() for s in symbols],
+        "models": selected_models,
+        "allow_stage5c_holdout_20261130": bool(allow_stage5c_holdout_20261130),
+        "include_dependent_continuity_unverified": bool(include_dependent_continuity_unverified),
         "setup": {},
         "converter_sha256": None,
         "sizing_check_6sym": {},
@@ -894,13 +1072,12 @@ def run_empirical_job(
             importlib.invalidate_caches()
 
         from tokyo_l2_bt_cache import converter_code_sha256
-        from tokyo_l2_eligibility import assert_not_holdout_date
         from tokyo_l2_exchange_adapters import compute_strategy_scenario
         import tokyo_l2_bt_stream_convert as _sc_mod
         import numpy as np
 
         for d in dates:
-            assert_not_holdout_date(d, stage5c_authorized=False)
+            _assert_empirical_date_allowed(d, allow_stage5c_holdout_20261130=allow_stage5c_holdout_20261130)
 
         scripts_dir = Path(_sc_mod.__file__).resolve().parent
         conv_sha = converter_code_sha256([
@@ -1029,6 +1206,9 @@ def run_empirical_job(
                     out_days_dir=out_days_dir,
                     cache_input_dir=cache_input_dir,
                     reference_map=reference_map,
+                    models=selected_models,
+                    allow_stage5c_holdout_20261130=allow_stage5c_holdout_20261130,
+                    include_dependent_continuity_unverified=include_dependent_continuity_unverified,
                 )
                 progress["market_days"][key] = _compact_day_index_entry(day_sum, summary_path.name, curves_path.name)
                 completed += 1
@@ -1238,6 +1418,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--batch-label", required=True)
     ap.add_argument("--dates", nargs="+", default=list(ALL_BYBIT_DATES))
     ap.add_argument("--symbols", nargs="+", default=list(ALL_BYBIT_SYMBOLS))
+    ap.add_argument("--models", nargs="+", default=None)
     ap.add_argument("--skip-pairs", nargs="*", default=[])
     ap.add_argument("--reference-json", type=Path, default=None)
     ap.add_argument("--market-stats-only-symbols", nargs="*", default=[])
@@ -1248,6 +1429,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--cache-input-dir", type=Path, default=None)
     ap.add_argument("--cache-rclone-conf", type=Path, default=None)
     ap.add_argument("--skip-kaggle-setup", action="store_true")
+    ap.add_argument(
+        "--allow-stage5c-holdout-20261130",
+        action="store_true",
+        help="Explicitly authorize Stage 5C formal holdout backtest on 2026-11-30 ONLY (>=2026-12-01 remains hard-blocked).",
+    )
+    ap.add_argument(
+        "--include-dependent-continuity-unverified",
+        action="store_true",
+        help="Merge strategy-dependent-channel continuity_unverified audit rows (with frozen 500ms/1000ms recovery buffers) into isolation windows.",
+    )
     args = ap.parse_args(argv)
 
     run_empirical_job(
@@ -1265,6 +1456,9 @@ def main(argv: list[str] | None = None) -> int:
         skip_pairs=list(args.skip_pairs),
         reference_path=args.reference_json,
         market_stats_only_symbols=list(args.market_stats_only_symbols),
+        models=list(args.models) if args.models else None,
+        allow_stage5c_holdout_20261130=bool(args.allow_stage5c_holdout_20261130),
+        include_dependent_continuity_unverified=bool(args.include_dependent_continuity_unverified),
     )
     return 0
 

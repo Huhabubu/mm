@@ -134,7 +134,9 @@ jobs:
               fetched = fproc.returncode == 0
 
           import re, zipfile
-          CURVE_NPZ_RE = re.compile(r"^days/2026-11-2[3-9]_(BTC|ETH|SOL|XRP|DOGE|SUI)_curves\.npz$")
+          CURVE_NPZ_RE = re.compile(
+              r"^days/(?:2026-11-2[3-9]_(BTC|ETH|SOL|XRP|DOGE|SUI)|2026-11-30_BTC)_curves\.npz$"
+          )
           CURVE_KEY_RE = re.compile(
               r"^(model_names|"
               r"curve_(glft|both_1p0|defensive_1p0|risk_side_pause)_(t_s|gross_pnl_usdt|pos_contracts)|"

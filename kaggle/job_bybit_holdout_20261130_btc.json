@@ -1,0 +1,51 @@
+{
+  "task": "kaggle/tasks/bybit_empirical_batch.py",
+  "args": [
+    "--mode",
+    "batch",
+    "--batch-label",
+    "holdout_20261130_btc_v2",
+    "--dates",
+    "2026-11-30",
+    "--symbols",
+    "BTC",
+    "--models",
+    "glft",
+    "risk_side_pause",
+    "--allow-stage5c-holdout-20261130",
+    "--include-dependent-continuity-unverified",
+    "--inventory-csv",
+    "reports/holdout_20261130_audit/holdout_20261130_btc_cache_inventory.csv",
+    "--gap-csv",
+    "reports/holdout_20261130_audit/holdout_20261130_connection_gap_intervals.csv"
+  ],
+  "extra_archive_paths": [
+    "reports/holdout_20261130_audit/holdout_20261130_btc_cache_inventory.csv",
+    "reports/holdout_20261130_audit/holdout_20261130_connection_gap_intervals.csv"
+  ],
+  "files": [
+    "scripts/btc_short_horizon_and_random_pause.py",
+    "scripts/btc_direction_controls.py",
+    "scripts/bybit_empirical_analytics.py",
+    "scripts/tokyo_l2_research_stages.py",
+    "scripts/tokyo_l2_report_writer.py",
+    "scripts/tokyo_l2_eligibility.py",
+    "scripts/tokyo_l2_experiment_config.py",
+    "scripts/tokyo_l2_exchange_adapters.py",
+    "scripts/tokyo_l2_bt_cache.py",
+    "scripts/tokyo_l2_gdrive_cache.py",
+    "scripts/tokyo_l2_bt_fetch.py",
+    "scripts/tokyo_l2_bt_convert.py",
+    "scripts/tokyo_l2_bt_stream_convert.py",
+    "scripts/core_glft_engine.py",
+    "scripts/core_glft_rules.py",
+    "scripts/glft_calibration.py",
+    "scripts/execution_metrics.py",
+    "scripts/cross_exchange_signal.py",
+    "scripts/fill_quality.py",
+    "reports/holdout_20261130_audit/holdout_20261130_btc_cache_inventory.csv",
+    "reports/holdout_20261130_audit/holdout_20261130_connection_gap_intervals.csv"
+  ],
+  "timeout_minutes": 120,
+  "note": "Section 6.1 Stage 5C formal historical holdout backtest: 2026-11-30 BTC, strict v2 cache-only, frozen glft vs risk_side_pause under unified Scheme B (audited_scheme_b_v2), covering Binance 05:05Z bookTicker switch and Bybit 00:00Z/12:00Z planned rotations (including 367.98ms publicTrade continuity_unverified + 500ms buffer) without expanding unused Binance depth@100ms."
+}
