@@ -187,6 +187,37 @@
 - 全部产物归档于 `reports/holdout_20261130_audit/`（含 `FROZEN_CONFIG_STAGE5C_LOCK.json`、`HOLDOUT_20261130_AUDIT_AND_FREEZE_REPORT.md`、5 份汇总/隔离/衔接/准入/盘点 CSV 及 `raw_audits/` 下 6 份脱敏 JSON），秘密扫描 `0` 违规。
 - **当前状态**：**已完成第6.1节数据准备阶段并暂停**，未转换 `2026-11-30` 正式缓存、未运行策略回测、未修改论文正文，等待用户验收与授权下一步指令。
 
+## 2026-12-06 第6.1节独立历史留出检验（2026-11-30 BTC）正式缓存转换与留出回测完成（已暂停等待验收）
+
+> **阶段边界与红线声明**：本轮经授权仅执行：(1) 冻结记录补充更正（保留原始锁定文件不动、不重新选型或调参）；(2) `2026-11-30` BTC 所需 2 份正式解耦 v2 缓存转换与回读复用验证（自然盘口快照路径，无跨日种子）；(3) 依赖频道隔离核验与 `strict_cache_only` 正式留出回测（仅 `glft` 与 `risk_side_pause`，统一 Scheme B 口径）。全部 15 个核心冻结脚本 SHA-256 及红线 `converter_sha256`（`c7b01b52599a84b134fd3f309d75562655bd7555b1f8b66d51241a926450c647`）均**逐位不变**；未处理 `2026-12-01` 不完整样本、未运行其他币种或扩展实验、未修改受保护说明文档或论文正文、未合并至 `main` / `paper/research-v1`。
+
+### 1. 冻结记录补充更正（Commit `872cfa68`）
+- 保留原始 `reports/holdout_20261130_audit/FROZEN_CONFIG_STAGE5C_LOCK.json` 未改动，新增 `reports/holdout_20261130_audit/FROZEN_CONFIG_ADDENDUM_ERRATUM.md`：
+  - 更正说明：第五章补充实验 B 中 `6.00×` 减亏比值对应真实信号双边暂停（`both_side_pause`）对随机双边暂停（`random_time_pause`），而非 `risk_side_pause`；
+  - 补充核实：`risk_side_pause` 相对 `both_1p0` 的 BTC 7 日库存 RMS 比值为 **`0.984055`**（`0.00073891 / 0.00075089`，满足 `<= 1.25×` 约束）。
+
+### 2. `2026-11-30` BTC 正式解耦 v2 缓存转换与复用验收（Run `47650431236`，Commit `cd5feb1c`）
+- 仅转换并持久化 2 份正式缓存（总耗时 `3,477.7 s`，`failed_entries = 0`，`reuse_verifications_passed = 2`，`cross_day_mode = ""`，`cross_day_seed_sha256 = ""`）：
+  1. `binance_futures / signal_bbo / BTC / 2026-11-30`：`cache_key = a42fb21e4ba60d510b98767d`（`471,518,056 B`，`61,493,254` 行，上传校验 & 洁净目录回读复用通过）；
+  2. `bybit_linear / maker_market / BTC / 2026-11-30`：`cache_key = d171fc074e63438ac133ae9f`（`344,596,251 B`，`39,701,530` 行，首张自然 L2 快照 `+419.437 ms`，`exch_ahead_of_local_rows = 0`，`event_order_valid = True`，上传校验 & 洁净目录回读复用通过）。
+- 归档清单：`reports/holdout_20261130_audit/holdout_20261130_btc_cache_inventory.csv`、`reports/holdout_20261130_audit/holdout_20261130_btc_convert_report.json`。
+
+### 3. 异常隔离与正式留出回测验收（Run `47658793374`，Commit `cd5feb1c`）
+- **运行配置**：`strict_cache_only = True`（`raw_download_elapsed_s = 0.0`、`convert_elapsed_s = 0.0`），评价协议 `audited_scheme_b_v2`，仅运行 `glft` 与 `risk_side_pause`（`599.76 s`，峰值内存 `9,154.8 MB`）。
+- **精确 3 个策略依赖频道隔离窗口（两模型完全一致，`iso_fills = 0`，0 `depth@100ms` 污染）**：
+  - 窗口 0：`00:00:00.411Z` Bybit 计划轮换（`563.154 ms`，`planned_rotation` → `maker_invalid_intervals`，位于 600s 预热期内）；
+  - 窗口 1：`05:05:54.313Z` Binance `bookTicker` 非计划切主（`2.816 ms + 1000 ms` 恢复缓冲 = `1,002.816 ms`，`signal_gap` → `binance_only_gap_intervals`，Scheme B 保留跨此窗的 3 笔目标盘口有效成交）；
+  - 窗口 2：`12:00:00.411Z` Bybit 计划轮换（完整覆盖 `publicTrade` `367.980 ms` 未验证窗 + `500 ms` 计划恢复缓冲 = `867.980 ms`，`planned_rotation` → `maker_invalid_intervals`，Scheme B 排除跨此窗的 1 笔 500ms 成交）。
+- **全项前置门禁通过**：双口径会计闭合（残差 `≤ 8.53e-13 USDT`）、6 项因果检查全通过、5 维影子回放零差异（`max_pos_diff = 0.0`、`max_bal_diff = 0.0`、`common_signal_mismatches = 0 / 21,709`）、Audit 2.3 严格 600s 预热门禁通过（600s 前决策/挂撤/成交均 `0`）、秘密扫描 `0` 违规。
+
+### 4. `2026-11-30` BTC 留出日核心结果（$n=1$ 经济对照，不做日度显著性检验）
+- **零手续费毛损益（主口径）**：`risk_side_pause` 录得 **`-83.8087 USDT`**（`-0.8031 bps`），较 `glft`（`-106.0346 USDT`，`-0.8242 bps`）减亏 **`+22.2260 USDT`**（`-20.96%`，探索期 7 日均值 `+21.56 USDT`），单位成交额改善 **`+0.0211 bps`**（7 日区间 `[+0.0112, +0.0329]`），成交笔数下降 `-18.86%`（`17,614` vs `21,709`）；`+2.0 bps` 与 `-0.5 bps` 费率下分别改善 `+70.80 USDT`（`-292.53` vs `-363.34`）与 `+10.08 USDT`（`-31.63` vs `-41.71`）。
+- **多期限成交质量（Scheme B Clean）**：8 个期限（`1, 5, 10, 20, 50, 100, 500, 1000 ms`）在本地与交易所双时钟下全数 `8/8` 改善 Total Markout 并降低负值率；主要期限 **500 ms** `-0.7197 -> -0.7005 bps`（`+0.0192 bps`，负值率 `84.13% -> 83.55%`），**1000 ms** `-0.7688 -> -0.7475 bps`（`+0.0213 bps`，负值率 `79.18% -> 78.66%`）。
+- **尾部风险与机制诊断（如实记录）**：500 ms / 1000 ms 的 `p10` 均改善（`+0.0208` / `+0.0314 bps`）且严重毒单占比均降至基准 10.00% 以下（`9.80%` / `9.76%`），但 `worst10_mean` 略深（500 ms `-3.2789 -> -3.3079 bps`；1000 ms `-3.9164 -> -3.9372 bps`），与 500 ms 严重毒性漏报率 `82.77%` 一致。固定基准上跨所信号对常规毒性的预警精准率达 `88.39%`，`risk_side_pause` 成功避开 `3,582 / 3,592` 笔（`99.72%`）受威胁成交（500 ms 均值 `-0.7771 bps`）。
+- **库存与操作负荷**：库存 RMS 降至 `0.0007361 BTC`（`0.736×` 单笔），相对 `glft`（`0.0008074 BTC`）比值为 **`0.9117`**（`-8.83%`，最大绝对库存 `4×` vs `5×`，收盘归零）；总挂撤操作减少 `-4.07%`（`477,375` vs `497,639`），单秒峰值操作数由 `407` 降至 `176`（`-56.8%`）。
+- **归档产物**：全部位于 `reports/bybit_empirical_v2/holdout_20261130_btc/`（含 `HOLDOUT_20261130_BTC_REPORT.md`、7 份 CSV 明细表、`holdout_btc_provenance_and_config.json` 及 3 张配图 `figures/fig6_1..3*.png`，未提交 `.npz`）。
+- **当前状态**：**已完成第6.1节正式缓存转换与历史留出回测归档并暂停**，等待用户验收与下一步指令。
+
 
 
 

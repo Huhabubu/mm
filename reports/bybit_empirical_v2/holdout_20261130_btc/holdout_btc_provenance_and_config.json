@@ -1,0 +1,366 @@
+{
+  "schema": "section_6_1_holdout_20261130_btc_provenance_v1",
+  "date_utc": "2026-11-30",
+  "symbol": "BTC",
+  "signal_exchange": "binance_futures",
+  "making_exchange": "bybit_linear",
+  "models_evaluated": [
+    "glft",
+    "risk_side_pause"
+  ],
+  "evaluation_protocol": "audited_scheme_b_v2",
+  "single_day_n1_policy": "Economic comparison ONLY; no daily statistical significance tests performed on n=1 holdout day.",
+  "gha_runs": {
+    "phase0_raw_audit_run_id": 47643083177,
+    "phase1_v2_cache_convert_run_id": 47650431236,
+    "phase2_holdout_backtest_run_id": 47658793374,
+    "phase2_git_commit": "cd5feb1c",
+    "phase2_elapsed_s": 599.76,
+    "phase2_peak_rss_mb": 9154.8
+  },
+  "cache": {
+    "strict_cache_only": true,
+    "signal_cache_key": "a42fb21e4ba60d510b98767d",
+    "maker_cache_key": "d171fc074e63438ac133ae9f",
+    "cross_day_seed_sha256": null,
+    "converter_sha256": "c7b01b52599a84b134fd3f309d75562655bd7555b1f8b66d51241a926450c647",
+    "raw_download_elapsed_s": 0.0,
+    "convert_elapsed_s": 0.0
+  },
+  "freeze_lock": {
+    "lock_file": "reports/holdout_20261130_audit/FROZEN_CONFIG_STAGE5C_LOCK.json",
+    "erratum_file": "reports/holdout_20261130_audit/FROZEN_CONFIG_ADDENDUM_ERRATUM.md",
+    "lock_sha256": "3f2d6f900c1c07b1f935bc6bf6415c43f9788f07e4d50b4723a256a87fae6aa3",
+    "all_15_frozen_scripts_verified": true,
+    "frozen_scripts": {
+      "scripts/core_glft_engine.py": {
+        "expected": "8e96ca9a11231dbba5f5cb0de68c02a466e02b92b6945405a5ef2a0b6fc3e19d",
+        "actual": "8e96ca9a11231dbba5f5cb0de68c02a466e02b92b6945405a5ef2a0b6fc3e19d",
+        "matched": true
+      },
+      "scripts/core_glft_rules.py": {
+        "expected": "65ed0b12b5b5f1c192bc22386c2f46f65f6450987539122c4ab91aea19d8aa69",
+        "actual": "65ed0b12b5b5f1c192bc22386c2f46f65f6450987539122c4ab91aea19d8aa69",
+        "matched": true
+      },
+      "scripts/glft_calibration.py": {
+        "expected": "39a73cb78e40bda62a7c4f3b203e8d1ac5a703bfca5bb9b8cf2e168409e00bd5",
+        "actual": "39a73cb78e40bda62a7c4f3b203e8d1ac5a703bfca5bb9b8cf2e168409e00bd5",
+        "matched": true
+      },
+      "scripts/cross_exchange_signal.py": {
+        "expected": "4d5b948f37f320d44d00e80ea9e6531a80bcea5033e5e031da369fd627440d5e",
+        "actual": "4d5b948f37f320d44d00e80ea9e6531a80bcea5033e5e031da369fd627440d5e",
+        "matched": true
+      },
+      "scripts/fill_quality.py": {
+        "expected": "4d2bfdf1583085571c107a33326503fa31d049fb82dfeab1f77e3bd63700784e",
+        "actual": "4d2bfdf1583085571c107a33326503fa31d049fb82dfeab1f77e3bd63700784e",
+        "matched": true
+      },
+      "scripts/execution_metrics.py": {
+        "expected": "4dd022b4cfc4caf51497f992dc004b027dad3143a2808aaab23a72b662807f80",
+        "actual": "4dd022b4cfc4caf51497f992dc004b027dad3143a2808aaab23a72b662807f80",
+        "matched": true
+      },
+      "scripts/bybit_empirical_analytics.py": {
+        "expected": "80294d2377d5e8e861520c6682bdb98ee317bdae9c51922c56c9450fe902db8e",
+        "actual": "80294d2377d5e8e861520c6682bdb98ee317bdae9c51922c56c9450fe902db8e",
+        "matched": true
+      },
+      "scripts/btc_short_horizon_and_random_pause.py": {
+        "expected": "44318c9d34f68de755cd38891fd125239eb241796820958cdc006e6a4aa2c6f1",
+        "actual": "44318c9d34f68de755cd38891fd125239eb241796820958cdc006e6a4aa2c6f1",
+        "matched": true
+      },
+      "scripts/btc_direction_controls.py": {
+        "expected": "48276a9adf664b91c693cde6e4ff8716f47fa4be9509acc25872bb36901bf961",
+        "actual": "48276a9adf664b91c693cde6e4ff8716f47fa4be9509acc25872bb36901bf961",
+        "matched": true
+      },
+      "scripts/tokyo_l2_research_stages.py": {
+        "expected": "5d266fad72d7bb77da6790cc74aae9bb31b64537925b9f44dc2f02e1b25b3d68",
+        "actual": "5d266fad72d7bb77da6790cc74aae9bb31b64537925b9f44dc2f02e1b25b3d68",
+        "matched": true
+      },
+      "scripts/tokyo_l2_eligibility.py": {
+        "expected": "564dc130025a79b965b33e29ff3e728f0c54bb9fea80598ef67375affd626a5a",
+        "actual": "564dc130025a79b965b33e29ff3e728f0c54bb9fea80598ef67375affd626a5a",
+        "matched": true
+      },
+      "scripts/tokyo_l2_raw_audit.py": {
+        "expected": "befcb8aca9477edebba0ddd5a803fc48b34ade4a47956e143369093b04f1d725",
+        "actual": "befcb8aca9477edebba0ddd5a803fc48b34ade4a47956e143369093b04f1d725",
+        "matched": true
+      },
+      "scripts/tokyo_l2_bt_convert.py": {
+        "expected": "4a9a2dbc5c28d46ef6ee72da6f0409b3dd51186cfafe6ea587b4a28cd4838796",
+        "actual": "4a9a2dbc5c28d46ef6ee72da6f0409b3dd51186cfafe6ea587b4a28cd4838796",
+        "matched": true
+      },
+      "scripts/tokyo_l2_bt_stream_convert.py": {
+        "expected": "687a3a5fd7a0e660dc376d4011ab5a4fc4eb43cff0d677429488d26afe522602",
+        "actual": "687a3a5fd7a0e660dc376d4011ab5a4fc4eb43cff0d677429488d26afe522602",
+        "matched": true
+      },
+      "scripts/tokyo_l2_exchange_adapters.py": {
+        "expected": "3847fc4a502561ee9ad67aa0a8074a2f20837e17950efcfb7cc8b6876681dfa1",
+        "actual": "3847fc4a502561ee9ad67aa0a8074a2f20837e17950efcfb7cc8b6876681dfa1",
+        "matched": true
+      }
+    }
+  },
+  "gates": {
+    "accounting_all_closed": true,
+    "causality_all_passed": true,
+    "shadow_5d_parity_verified": true,
+    "mechanism_analysis_blocked": false,
+    "shared_isolation_identical": true,
+    "shared_intervals_entered_identical": true,
+    "strict_warmup_gate_passed": true,
+    "zero_isolation_fills": true,
+    "zero_unused_depth100ms_contamination": true
+  },
+  "effective_parameters": {
+    "data_source": "google_drive_tokyo_l2",
+    "signal_exchange": "binance_futures",
+    "making_exchange": "bybit_linear",
+    "base_symbol": "BTC",
+    "signal_native_symbol": "BTCUSDT",
+    "making_native_symbol": "BTCUSDT",
+    "signal_visible_clock": "raw_local_ts_ns (exact local receipt timestamp)",
+    "binance_extra_visible_delay_ns": 0,
+    "binance_extra_visible_delay_ms": 0.0,
+    "maker_market_data_clock": "raw_local_ts_ns (exact local receipt timestamp)",
+    "order_entry_latency_ns": 1000000,
+    "order_response_latency_ns": 1000000,
+    "order_roundtrip_latency_ms": 2.0,
+    "order_latency_assumption_note": "Uniform 1ms one-way simulated assumption; not measured live exchange order latency",
+    "min_requote_ns": 0,
+    "min_requote_ms": 0.0,
+    "native_order_modify_enabled": false,
+    "ack_gating_and_cancellable_preserved": true,
+    "post_only_gtx_preserved": true,
+    "fit_mode": "physical_1tick_poisson",
+    "wait_book_after_fill": true,
+    "post_only_clamp_mode": "unified",
+    "cap_depth_at_visible_levels": false,
+    "quote_tick_mult": 1,
+    "cross_timestamp_tie_mode": "microsecond",
+    "train_seconds": 600,
+    "recalibration_interval_seconds": 5,
+    "trade_minutes": 1430,
+    "trade_steps": 858000,
+    "shared_first_eligible_entry_ns": 1795997400018000000,
+    "scenario": {
+      "exchange": "bybit_linear",
+      "native_symbol": "BTCUSDT",
+      "base_symbol": "BTC",
+      "tick": 0.1,
+      "legal_quote_tick": 0.1,
+      "quote_tick_mult": 1,
+      "lot": 0.001,
+      "min_order_size": 0.001,
+      "ctval": 1.0,
+      "qty": 0.001,
+      "position_cap": 0.02,
+      "gamma_code": 5.0,
+      "approx_order_notional_usdt": 59.9586,
+      "pretrade_mid_usdt": 59958.65,
+      "tick_relative_bps": 0.016678,
+      "maker_fee_rate": 0.0002,
+      "taker_fee_rate": 0.0005,
+      "api_maker_fee_rate": 0.0,
+      "api_taker_fee_rate": 0.0,
+      "spec_sha256": "0e6080ad45bbbb1fb4dd073c5c2f6def09ef76e07af70c52b3602aebcc9f113f"
+    },
+    "queue_model": "power_prob_queue_model(2.0)",
+    "exchange_model": "no_partial_fill_exchange",
+    "primary_pnl_basis": "zero_fee_gross_marked_pnl_usdt",
+    "supplementary_maker_rates_bps": [
+      2.0,
+      -0.5
+    ],
+    "maker_l1_exch_ahead_filtered_count": 0,
+    "maker_l1_exch_ahead_max_ns": 0
+  },
+  "audit_2_1_shadow_quote": {
+    "total_glft_fills": 21709,
+    "legacy_threatened_count": 3592,
+    "audited_causal_threatened_count": 3592,
+    "signal_class_mismatches_legacy_vs_causal": 0,
+    "legacy_only_threatened": 0,
+    "audited_causal_only_threatened": 0,
+    "exact_deadline_binance_collision_fills": 12,
+    "legacy_probe_staleness_p50_ms": 0.382464,
+    "legacy_probe_staleness_p95_ms": 10.323814399999995,
+    "quote_formula_comparison_at_deadline": {
+      "active_fills_evaluated": 3727,
+      "active_fills_quote_diff_count": 1018,
+      "active_fills_quote_diff_rate": 0.27314193721491814,
+      "threatened_fills_evaluated": 3592,
+      "threatened_fills_quote_diff_count": 1015,
+      "threatened_fills_quote_diff_rate": 0.28257238307349664,
+      "threatened_diff_with_clamped_base": 73,
+      "threatened_diff_unclamped_rounding_or_cross": 942,
+      "legacy_formula_self_crossed_active_count": 0,
+      "threatened_quote_would_change_diff": 3
+    },
+    "cancel_opportunity_reverification": {
+      "legacy_no_px_match_count": 3199,
+      "legacy_no_px_match_rate": 0.8905902004454342,
+      "legacy_with_px_match_count": 3199,
+      "legacy_with_px_match_rate": 0.8905902004454342,
+      "formula_fix_only_no_px_count": 3196,
+      "formula_fix_only_no_px_rate": 0.8897550111358574,
+      "formula_fix_only_with_px_count": 3196,
+      "formula_fix_only_with_px_rate": 0.8897550111358574,
+      "causal_read_legacy_quote_with_px_count": 3199,
+      "causal_read_legacy_quote_with_px_rate": 0.8905902004454342,
+      "full_audited_unified_both_no_px_count": 3196,
+      "full_audited_unified_both_no_px_rate": 0.8897550111358574,
+      "full_audited_unified_both_with_px_count": 3196,
+      "full_audited_unified_both_with_px_rate": 0.8897550111358574,
+      "full_audited_unified_defensive_with_px_count": 3196,
+      "full_audited_unified_defensive_with_px_rate": 0.8897550111358574,
+      "price_match_fail_among_cancellable_threatened": 0
+    }
+  },
+  "audit_2_3_warmup_boundary": {
+    "engine_t0_ns": 1795996800018000000,
+    "first_fit_ns": 1795997400018000000,
+    "strict_utc_600s_ns": 1795997400000000000,
+    "first_fit_minus_strict_600s_ms": 18.0,
+    "first_decision_ns": 1795997400118000000,
+    "first_decision_minus_strict_600s_ms": 118.0,
+    "first_submit_ns": 1795997400118000000,
+    "first_submit_minus_strict_600s_ms": 118.0,
+    "first_fill_observed_ns": 1795997400143000000,
+    "first_fill_exchange_ns": 1795997400142000000,
+    "decisions_before_strict_600s": 0,
+    "submits_before_strict_600s": 0,
+    "cancels_before_strict_600s": 0,
+    "fills_before_strict_600s": 0,
+    "tradable_tracked_s": 85798.006406,
+    "zero_orders_both_s": 273.939775,
+    "zero_orders_both_fraction": 0.003192845458849509,
+    "no_cancellable_both_s": 671.779308,
+    "no_cancellable_both_fraction": 0.007829777595291297,
+    "by_model_fills": {
+      "glft": {
+        "fills": 21709,
+        "first_fill_observed_ns": 1795997400143000000,
+        "first_fill_exchange_ns": 1795997400142000000,
+        "first_fill_minus_strict_600s_ms": 143.0,
+        "fills_before_strict_600s": 0
+      },
+      "risk_side_pause": {
+        "fills": 17614,
+        "first_fill_observed_ns": 1795997400143000000,
+        "first_fill_exchange_ns": 1795997400142000000,
+        "first_fill_minus_strict_600s_ms": 143.0,
+        "fills_before_strict_600s": 0
+      }
+    },
+    "all_models_zero_pre_strict_600s_fills": true,
+    "strict_warmup_gate_passed": true
+  },
+  "isolation_windows": [
+    {
+      "index": 0,
+      "start_ns": 1795996800411444202,
+      "end_ns": 1795996800974597864,
+      "duration_ms": 563.154,
+      "channels": [
+        "bybit_linear:orderbook.50",
+        "bybit_linear:l2",
+        "bybit_linear:orderbook.1",
+        "bybit_linear:publicTrade"
+      ],
+      "sources": [
+        "audit:bybit_linear:orderbook.50:continuity_unverified:switch:planned_rotation",
+        "stream_depth_unavailable:bybit_linear:planned_rotation",
+        "audit:bybit_linear:orderbook.50:depth_unavailable_planned:planned_rotation",
+        "audit:bybit_linear:orderbook.1:continuity_unverified:switch:planned_rotation",
+        "audit:bybit_linear:publicTrade:continuity_unverified:switch:planned_rotation"
+      ],
+      "any_unplanned": false,
+      "isolation_category": "planned_rotation"
+    },
+    {
+      "index": 1,
+      "start_ns": 1796015154312593422,
+      "end_ns": 1796015155315409720,
+      "duration_ms": 1002.816,
+      "channels": [
+        "binance_futures:bookTicker"
+      ],
+      "sources": [
+        "audit:binance_futures:bookTicker:continuity_unverified:switch:ws_read_error: WebSocket protocol error: Connection reset without closing handshake"
+      ],
+      "any_unplanned": true,
+      "isolation_category": "signal_gap"
+    },
+    {
+      "index": 2,
+      "start_ns": 1796040000411456512,
+      "end_ns": 1796040001279436825,
+      "duration_ms": 867.98,
+      "channels": [
+        "bybit_linear:orderbook.50",
+        "bybit_linear:l2",
+        "bybit_linear:orderbook.1",
+        "bybit_linear:publicTrade"
+      ],
+      "sources": [
+        "audit:bybit_linear:orderbook.50:depth_unavailable_planned:planned_rotation",
+        "stream_depth_unavailable:bybit_linear:planned_rotation",
+        "audit:bybit_linear:orderbook.1:continuity_unverified:switch:planned_rotation",
+        "audit:bybit_linear:orderbook.50:continuity_unverified:switch:planned_rotation",
+        "audit:bybit_linear:publicTrade:continuity_unverified:switch:planned_rotation"
+      ],
+      "any_unplanned": false,
+      "isolation_category": "planned_rotation"
+    }
+  ],
+  "channel_intervals": {
+    "maker_invalid_intervals": [
+      [
+        1795996800411444202,
+        1795996800974597864
+      ],
+      [
+        1796040000411456512,
+        1796040001279436825
+      ]
+    ],
+    "binance_only_gap_intervals": [
+      [
+        1796015154312593422,
+        1796015155315409720
+      ]
+    ],
+    "common_isolation_intervals": [
+      [
+        1795996800411444202,
+        1795996800974597864
+      ],
+      [
+        1796015154312593422,
+        1796015155315409720
+      ],
+      [
+        1796040000411456512,
+        1796040001279436825
+      ]
+    ]
+  },
+  "shared_unique_summary_counts": {
+    "baseline_fills": 21709,
+    "signal_model_fills": 17614,
+    "shared_count": 15646,
+    "baseline_only_count": 6063,
+    "signal_model_only_count": 1968,
+    "net_fill_diff": -4095
+  }
+}
