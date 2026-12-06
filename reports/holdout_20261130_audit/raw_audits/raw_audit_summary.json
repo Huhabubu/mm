@@ -1,0 +1,100 @@
+{
+  "task": "tokyo_l2_independent_raw_audit",
+  "backtest_executed": false,
+  "cache_conversion_executed": false,
+  "allow_holdout_audit_20261130": true,
+  "status": "complete",
+  "started_utc": "2026-12-06T11:19:44Z",
+  "dates": [
+    "2026-11-30"
+  ],
+  "exchanges": [
+    "binance_futures",
+    "bybit_linear"
+  ],
+  "run_id": "trial15_20261122T0745Z",
+  "setup": {
+    "hftbacktest": "2.4.4",
+    "numpy": "2.1.3",
+    "zstandard": "0.23.0",
+    "rclone_version": "rclone v1.68.2",
+    "orjson_installed": true,
+    "orjson_importable": true
+  },
+  "items": [
+    {
+      "exchange": "binance_futures",
+      "date_utc": "2026-11-30",
+      "status": "ok",
+      "report_file": "audit_binance_futures_2026-11-30.json",
+      "partitions_scanned": 96,
+      "compressed_gib": 5.8237,
+      "total_lines": 150864547,
+      "sha256_failures": 0,
+      "manifest_mismatches": 0,
+      "switches_total": 3,
+      "dual_gap_count": 0,
+      "local_loss_events": 0,
+      "timing": {
+        "download_elapsed_s": 554.53,
+        "scan_elapsed_s": 2047.39,
+        "total_elapsed_s": 2662.57
+      },
+      "peak_rss_mb": 1181.0
+    },
+    {
+      "exchange": "bybit_linear",
+      "date_utc": "2026-11-30",
+      "status": "ok",
+      "report_file": "audit_bybit_linear_2026-11-30.json",
+      "partitions_scanned": 96,
+      "compressed_gib": 1.8596,
+      "total_lines": 29954401,
+      "sha256_failures": 0,
+      "manifest_mismatches": 0,
+      "switches_total": 2,
+      "dual_gap_count": 0,
+      "local_loss_events": 0,
+      "timing": {
+        "download_elapsed_s": 338.77,
+        "scan_elapsed_s": 773.34,
+        "total_elapsed_s": 1193.27
+      },
+      "peak_rss_mb": 1097.2
+    }
+  ],
+  "failed_items": [],
+  "cross_day_handoffs": [
+    {
+      "exchange": "binance_futures",
+      "prev_date_utc": "2026-11-29",
+      "target_date_utc": "2026-11-30",
+      "status": "ok",
+      "file": "cross_day_handoff_binance_futures_2026-11-29_to_2026-11-30.json",
+      "boot_id_match": true,
+      "rx_seq_gap": 0
+    },
+    {
+      "exchange": "bybit_linear",
+      "prev_date_utc": "2026-11-29",
+      "target_date_utc": "2026-11-30",
+      "status": "ok",
+      "file": "cross_day_handoff_bybit_linear_2026-11-29_to_2026-11-30.json",
+      "boot_id_match": true,
+      "rx_seq_gap": 0
+    }
+  ],
+  "post_holdout_inventory_file": "post_holdout_inventory_after_2026-11-30.json",
+  "finished_utc": "2026-12-06T12:10:16Z",
+  "totals": {
+    "exchange_days_completed": 2,
+    "exchange_days_expected": 2,
+    "partitions_scanned": 192,
+    "compressed_gib": 7.683,
+    "total_lines": 180818948,
+    "disk_free_gib": {
+      "/kaggle/working": 19.5,
+      "/tmp": 2512.96
+    }
+  }
+}

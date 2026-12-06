@@ -159,6 +159,34 @@
 - 全部成果已统一归档于 `reports/bybit_empirical_v2/cross_asset_6_3/`（含 `CROSS_ASSET_6_3_REPORT.md`、17 份六币种统一汇总与新旧核查 CSV、`cross_asset_provenance_and_config.json`、`cross_asset_plot_source_data.json`、4 张跨币种主图 `figures/fig6_3a..d.png`，以及 `btc_7day_market_stats/`、`eth_7day_audited/`、`sol_7day/`、`xrp_7day/`、`doge_7day/`、`sui_7day/` 六个独立子目录及逐币种图件），由 [scripts/aggregate_cross_asset_6_3.py](scripts/aggregate_cross_asset_6_3.py) 可重复生成。
 - **当前状态**：**已按指令暂停，等待用户验收**。未开展 Gate/Bitget 转换回测、旧 Stage 4、Stage 5C、延迟或参数敏感性实验，未解封 `2026-11-30`，未修改受保护说明文档或论文正文，未合并至 `main` / `paper/research-v1`。
 
+## 2026-12-06 第6.1节独立历史留出检验（2026-11-30）数据准备阶段完成（已暂停等待验收）
+
+> **阶段边界与红线声明**：本轮经授权仅执行**策略与配置正式冻结**、**2026-11-30 原始数据全量只读质量审计（Binance & Bybit）**、**11-29 → 11-30 跨日盘口衔接核查**、**样本准入评估**及**11-30 之后远端文件清单盘点**。本轮**未转换任何正式缓存、未运行策略回测、未对 11-30 之后数据做任何下载或信号分析**，未修改既有质检规则（`tokyo_l2_raw_audit.py`）、准入逻辑（`tokyo_l2_eligibility.py`）、数据转换器（红线 `converter_sha256` 不变）、核心策略代码或受保护说明/论文文档。
+
+### 1. 策略与实验配置正式冻结（先于留出数据接触完成）
+- **冻结提交**：Commit `6b91fdbd`（早于 Run `47643083177` 触发），完整清单归档于 `reports/holdout_20261130_audit/FROZEN_CONFIG_STAGE5C_LOCK.json`。
+- **冻结内容**：基于 `2026-11-23..29` BTC 主实验与既定库存约束，正式锁定 **`risk_side_pause`**（对照基准 `glft`）、全套冻结实验参数、Scheme B 评价口径，以及 15 份核心策略/规则/校准/质检/转换脚本 SHA-256（基线 `exp/bybit-v2-backtest-acceptance @ 913aa3f8`、`collector_sha = 78f7a69a`、`converter_sha256 = c7b01b52599a84b134fd3f309d75562655bd7555b1f8b66d51241a926450c647`）。
+
+### 2. 2026-11-30 全量只读原始审计与跨日衔接核查（Run `47643083177`，Commit `dfbb582f`）
+- **最小范围日期放行**：仅在 `kaggle/tasks/raw_data_audit.py` 增加显式开关 `--allow-holdout-audit-20261130`（默认仍拦截 `11-30`，且任何情形下均拦截 `12-01+` 扫描）、跨日边界只读核查 `--check-cross-day-handoff-from 2026-11-29` 及清单盘点 `--inventory-dates-after 2026-11-30`；本地门禁测试及 `scripts/test_tokyo_l2_raw_audit.py` **6/6** 通过。
+- **归档完整性（100% 无损）**：
+  - `binance_futures`：**96 / 96** 分区（`5.8237 GiB`，`150,864,547` 行），`sha256/decompress/manifest` 失败均 `0`、`rx_seq` 逆序/重复/跨窗断裂 `0`、单调时钟回退/窗外时间戳 `0`、本地丢包 `0`、**双连中断 `0`**、Chrony `1440/1440` 通过（`max err = 0.2165 ms`）；目标 6 币种经济合约规格与 11-29 完全一致。
+  - `bybit_linear`：**96 / 96** 分区（`1.8596 GiB`，`29,954,401` 行），`sha256/decompress/manifest` 失败均 `0`、`rx_seq` 异常 `0`、本地丢包 `0`、**双连中断 `0`**、非计划切换 `0`、链断/交叉/负延迟/非法价量均 `0`，Chrony `1440/1440` 通过；目标 6 币种经济合约规格无变更。
+- **策略依赖频道质量与异常对账**：
+  - **Binance `bookTicker`（策略唯一使用的 Binance 频道）**：全天仅 `05:05:54.312593Z` 发生 1 次单连非计划切主（`B → A`，`dual_gap = 0`），仅造成 **`2.816 ms`（BTC）至 `5.674 ms`（DOGE）** `continuity_unverified`，交易段有效率 **`99.999993%–99.999997%`**（预热期 `100%`）。
+  - **Bybit 做市频道**：全天仅 `00:00:00.411Z`（预热内）与 `12:00:00.411Z`（L2 计划清空 `15.7–17.9 ms`）两次例行计划轮换，交易段有效率 **`99.996433%–99.999916%`**（BTC `99.999571%`）。
+  - **未使用频道与生产 QA 对账**：`binance_futures depth@100ms`（策略不使用）在 `05:05:54Z` 切主后 BTC/DOGE 出现 `missing_anchor`（666,674 / 600,731 帧），解释了 `origin/tokyo-l2-qa-state` 中 `2026-11-30T05:00Z` 失败标记；其余 5 个生产 QA 失败窗全部属于 `bitget_v3`，与 Binance/Bybit 无关。
+- **11-29 → 11-30 跨日盘口衔接结论**：**不需要沿用 `2026-11-25` 跨日盘口种子机制**。实测两所跨午夜均满足 `boot_id_match = True`、`rx_seq_gap = 0`、`economic_spec_equal = True`、`same_conn_and_epoch = True`；且 Bybit 在 `00:00:00.411Z` 执行例行计划轮换后，全部 6 币种于 **`+419.4 ms`（BTC）至 `+422.0 ms`（SUI）** 均收到全新自然 L2 快照并完成 `DEPTH_RECOVERED`（完全落在 600s 预热窗首秒内，与 11-23/24/26/27/28/29 常规非种子日一致）。
+- **样本准入评估**：在既有冻结 Bybit v2 规则下，`2026-11-30` 全部 6 币种（含主留出目标 BTC）均达到 **`tier1_formal_eligible`**，后续若授权进入缓存转换与回测阶段，直接沿用标准自然快照路径与 `build_strategy_isolation_intervals`（隔离 `05:05:54Z` Binance `bookTicker` `2.8–5.7 ms` 切主 + `00:00Z`/`12:00Z` Bybit 计划轮换）即可。
+
+### 3. 2026-11-30 之后远端文件清单盘点（零下载、零信号分析）
+- 远端 `qa:raw/` 在 `2026-11-30` 之后仅观测到 **`2026-12-01`** 一个不完整自然日（四所均在 `11:15Z` 前停止，各有 **45 / 96** 个已配对并入索引的 15 分钟分区、缺失 `11:15Z–23:45Z` 共 51 窗；Chrony 与 16 份 Spec 文件存在），`2026-12-02` 及之后无归档文件。
+- **结论**：`2026-11-30` 之后**完整（96/96 分区）自然日为 `0` 天**，`2026-11-30` 是当前归档中唯一完整的独立历史留出自然日。
+
+### 4. 归档产物与暂停状态
+- 全部产物归档于 `reports/holdout_20261130_audit/`（含 `FROZEN_CONFIG_STAGE5C_LOCK.json`、`HOLDOUT_20261130_AUDIT_AND_FREEZE_REPORT.md`、5 份汇总/隔离/衔接/准入/盘点 CSV 及 `raw_audits/` 下 6 份脱敏 JSON），秘密扫描 `0` 违规。
+- **当前状态**：**已完成第6.1节数据准备阶段并暂停**，未转换 `2026-11-30` 正式缓存、未运行策略回测、未修改论文正文，等待用户验收与授权下一步指令。
+
 
 
 
