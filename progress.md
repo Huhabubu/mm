@@ -126,6 +126,39 @@
 - **已归档产物**：全部位于 `reports/bybit_empirical_v2/btc_short_horizon_and_random_pause/`（含 `BTC_SHORT_HORIZON_AND_RANDOM_PAUSE_REPORT.md`、3 份专项审计 CSV、6 份实验 A 8 期限汇总/逐日 CSV、6 份实验 B 匹配/策略/固定基准风险时点 CSV/JSON、`provenance_and_config_sh_rp.json` 及 4 张高分辨率配图 `figures/fig_exp_a_8horizon_markout.png`、`figures/fig_exp_a_toxicity_vs_horizon.png`、`figures/fig_exp_b_pause_distribution.png`、`figures/fig_exp_b_fixed_baseline_risk_timing.png`）。
 - **当前状态**：**已按指令暂停**，未启动任何其他币种、ETH、Gate/Bitget、旧 Stage 4、Stage 5C、延迟/队列敏感性、参数调整或 `2026-11-30` 样本外运行，亦未合并至 `main` / `paper/research-v1`，等待用户验收与下一步指令。
 
+## 2026-12-06 第6.3节 Bybit 六币种跨币种稳健性检验完成与统一 Scheme B 归档（已暂停等待验收）
+
+> **研究性质与红线声明**：本轮为**跨币种市场外部有效性验证**（非时间样本外检验），严格在 `2026-11-23` 至 `2026-11-29` UTC 冻结 v2 缓存上运行（`strict_cache_only = True`，未重下原始行情、未重新转换、`converter_sha256 = c7b01b52599a84b134fd3f309d75562655bd7555b1f8b66d51241a926450c647` 未变，`2026-11-30` 留出日未触碰）。核心交易引擎、规则、GLFT 校准、信号定义与冻结策略参数（`core_glft_engine.py`、`core_glft_rules.py`、`glft_calibration.py`、`cross_exchange_signal.py`、`fill_quality.py`）及全部受保护说明文档（`docs/`、`README.md`、`AGENTS.md`）均**零修改**。
+
+### 1. 统一评价口径（Scheme B）接入与本地单元测试
+- **评价层升级**（commit `be21c16`）：将 BTC 专项审计验收的 Scheme B 评价修正接入通用批量回测流程（[scripts/bybit_empirical_analytics.py](scripts/bybit_empirical_analytics.py)、[scripts/tokyo_l2_research_stages.py](scripts/tokyo_l2_research_stages.py)、[kaggle/tasks/bybit_empirical_batch.py](kaggle/tasks/bybit_empirical_batch.py)），涵盖：(1) 影子报价复用 `core_glft_rules.quoted_ticks(..., clamp_mode="unified")` 及价格匹配；(2) 理论撤单截止时刻因果读取冻结公共信号序列（非隔离区 Binance 静默 >250ms 按 `inactive` 归类，保证与影子撤单口径零失配）；(3) Markout 按依赖频道剔除目标市场无效窗、保留仅跨 Binance 缺口样本，同步输出本地+交易所双时钟 8 期限（`1–1000ms`）；(4) 严格 600s 预热边界审计；(5) 统一相对价差中位数、BBO 原始消息到达率 vs 真实报价变动率、引擎有效信号占比与标准化库存 RMS（`×单笔`）。
+- **本地实测验收**：`scripts/test_bybit_empirical_analytics.py` **9/9** 通过（含真实 `hftbacktest==2.4.4` 交易路径逐比特零差异检验、`CURVE_KEY_RE` 白名单校验、红线 `converter_sha256` 校验与参照核验门禁测试）。
+
+### 2. 样本覆盖、运行来源与全量门禁验收（42 / 42 市场日、168 / 168 核心模型日）
+- **BTC（7/7 日正式复用 + 只读微结构补算）**：直接复用既有 `btc_7day/`、`btc_direction_controls_5_4/` 与 `btc_short_horizon_and_random_pause/` 已验收 Scheme B 产物（未重跑 BTC 策略）；通过 Run `47606638212`（`--market-stats-only-symbols BTC`，7/7 日均验证 `strategy_executed = False`）只读扫描 Bybit L1 缓存补齐统一微结构统计。
+- **ETH（7/7 日独立 Scheme B 评价重算，Run `47606638212`，commit `baedf8c`）**：与旧正式 Run `47111165444` 对比，**28/28 核心模型日交易路径零差异**（`max_fills_diff = 0`、`max_gross_diff = 0.0`、`max_rms_diff = 0.0`），500ms/1000ms Clean Markout 评价差最大仅 `0.00020 bps` / `0.00009 bps`。
+- **新增四币种正式核心回测（28/28 市场日、112/112 核心模型日、28/28 影子回放；原有 `focused_acceptance` 工程验收产物独立保留、未重复计入）**：
+  - `2026-11-26 DOGE`（Step 2 单日全链路验收，Run `47605774748`，commit `be21c16`，`357.9s`）：与 `focused_acceptance` 4/4 模型交易路径零差异，全部门禁通过；后续 Batch 3 通过 `--skip-pairs 2026-11-26:DOGE` 复用、无重复计数。
+  - `SOL & XRP`（Step 4a Batch 2，14/14 市场日，Run `47622817866`，commit `5651a94`）。
+  - `DOGE & SUI`（Step 4b Batch 3，剩余 13/13 市场日，Run `47629162451`，commit `6b9283c`；额外核验 `2026-11-24 SUI` 与 `focused_acceptance` 4/4 模型交易路径零差异）。
+- **全量门禁结果**：会计闭合 `42/42`、因果时序 `42/42`、五维影子一致性 `42/42`、四模型共享隔离一致 `42/42`、隔离内零成交 `42/42`、严格 600s 前四模型零成交 `42/42`、秘密扫描 `0` 违规。
+- **Audit 2.3 如实披露（`2026-11-25 XRP`）**：41/42 日严格 600s 边界前零决策/挂撤；唯独 `2026-11-25 XRP` 因冻结跨日盘口种子时间戳早于 00:00 UTC `-148 ms`，冻结引擎按 `t0 + 600s` 计时致首次决策与首批 2 笔初始挂单落在 `-48 ms`（`decisions=5, submits=2, cancels=0, fills=0`，四模型首笔成交均统一落在 `+1028.0 ms` 且起始时刻一致）。已保持核心引擎未动，如实记录并同步给出剔除 `11-25` 与剔除 `11-25, 11-26` 稳健性子样本对照，结论无实质变化。
+
+### 3. 六币种核心实证发现（统一 Scheme B，零手续费主口径，7 日等权均值）
+- **54 项预锁非参数配对检验（6 币种 × 3 策略 vs `glft` × 3 核心指标）**：全部 **54 / 54** 项均达成 **7 / 7 日正向改善**（双侧精确符号检验 `p = 0.015625`，Wilcoxon `W = 0, p = 0.015625`；因 `n=7` 最小可达精确 `p = 0.015625`，单币种 Bonf-9=`0.140625`、全跨币种 Bonf-54=`0.843750` 均如实报告且不将 42 市场日视为 42 独立日期）。
+- **经济改善梯度与微结构关联**：
+  - `risk_side_pause` 相对 `glft` 日均零费减亏（USDT）：BTC `+21.56`（`-17.0%`）、ETH `+59.75`（`-25.5%`）、SOL `+33.25`（`-31.2%`）、XRP `+32.82`（`-28.4%`）、DOGE `+28.02`（`-28.2%`）、SUI `+23.55`（`-29.5%`），且在 **42/42 市场日**均严格优于 `both_1p0` 与 `defensive_1p0`。
+  - 单位成交额毛损益改善（`Δbps`，`risk_side_pause`）随最小档位/价差增宽与盘口更新放缓呈单调放大：BTC `+0.0243` → ETH `+0.0356` → XRP `+0.0625` → SOL `+0.0782` → DOGE `+0.0892` → SUI `+0.0918 bps`（与相对价差中位数描述性 Spearman `ρ = +0.943`、与 BBO 消息率 `ρ = -0.943`）；500ms Clean Total Markout 同步改善 `+0.0240` 至 `+0.0683 bps`，500ms 严重毒单捕获率由 BTC `14.09%` 升至中盘四币种 `23.46%–26.89%`。
+  - **操作负荷与机制核查**：`risk_side_pause` 在 6/6 币种峰值单秒挂撤量（`171–244 ops/s`）均低于基准 `glft`（`197–335 ops/s`）；Audit 2.1 在宽档位中盘币种上修正显著（DOGE 理论可撤率 `98.17% -> 87.18%`、SOL `91.36% -> 83.11%`、SUI `95.12% -> 89.82%`、XRP `98.38% -> 95.06%`）。
+- **如实披露的尾部风险与权衡**：
+  - `both_1p0` 在 **6/6 币种**均造成 500ms 条件左尾（ES10）恶化（`-0.007` 至 `-0.113 bps`，SUI 独有追单成交 ES10 低至 `-5.589 bps`）；
+  - `risk_side_pause` 在 6/6 币种均降低固定阈值 500ms/1000ms 严重毒单率（`10.00–10.05% -> 9.18–9.74%`），并在 4/6 币种改善 500ms ES10，但在 SOL（`-0.0150 bps`）与 DOGE（`-0.0148 bps`）上因成交收缩后未预警本地跳价在缩小分母中占比略升而出现极微弱条件 ES10 下移；
+  - 全部 3 种信号策略在 6/6 币种均降低标准化库存 RMS（`×单笔`），但中盘四币种上 `risk_side_pause` 略高于 `defensive_1p0`（如 SOL `1.122` vs `1.074`）；全部 6 币种绝对零费及费后净损益仍为负值。
+
+### 4. 已归档产物与暂停状态
+- 全部成果已统一归档于 `reports/bybit_empirical_v2/cross_asset_6_3/`（含 `CROSS_ASSET_6_3_REPORT.md`、17 份六币种统一汇总与新旧核查 CSV、`cross_asset_provenance_and_config.json`、`cross_asset_plot_source_data.json`、4 张跨币种主图 `figures/fig6_3a..d.png`，以及 `btc_7day_market_stats/`、`eth_7day_audited/`、`sol_7day/`、`xrp_7day/`、`doge_7day/`、`sui_7day/` 六个独立子目录及逐币种图件），由 [scripts/aggregate_cross_asset_6_3.py](scripts/aggregate_cross_asset_6_3.py) 可重复生成。
+- **当前状态**：**已按指令暂停，等待用户验收**。未开展 Gate/Bitget 转换回测、旧 Stage 4、Stage 5C、延迟或参数敏感性实验，未解封 `2026-11-30`，未修改受保护说明文档或论文正文，未合并至 `main` / `paper/research-v1`。
+
 
 
 
