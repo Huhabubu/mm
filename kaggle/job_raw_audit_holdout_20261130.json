@@ -1,0 +1,31 @@
+{
+  "task": "kaggle/tasks/raw_data_audit.py",
+  "args": [
+    "--dates",
+    "2026-11-30",
+    "--exchanges",
+    "binance_futures",
+    "bybit_linear",
+    "--allow-holdout-audit-20261130",
+    "--check-cross-day-handoff-from",
+    "2026-11-29",
+    "--inventory-dates-after",
+    "2026-11-30",
+    "--exchange-workers",
+    "2",
+    "--batch-windows",
+    "8",
+    "--download-workers",
+    "3"
+  ],
+  "files": [
+    "scripts/tokyo_l2_raw_audit.py",
+    "scripts/tokyo_l2_exchange_adapters.py",
+    "scripts/tokyo_l2_bt_fetch.py",
+    "scripts/tokyo_l2_bt_cache.py",
+    "scripts/tokyo_l2_gdrive_cache.py",
+    "scripts/tokyo_l2_experiment_config.py"
+  ],
+  "timeout_minutes": 180,
+  "note": "Section 6.1 Holdout Data Prep: Authorized read-only full-EOF raw audit of 2026-11-30 (Binance & Bybit), 2026-11-29->2026-11-30 cross-day orderbook handoff audit, and manifest-only file inventory for dates after 2026-11-30. Zero cache conversion, zero backtest, zero signal analysis."
+}
