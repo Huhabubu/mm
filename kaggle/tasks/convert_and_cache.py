@@ -943,6 +943,7 @@ def run_grouped_batch_convert_and_cache(
     bwlimit: str = "10M",
     skip_kaggle_setup: bool = False,
     batch_label: str = "bybit_v2_batch",
+    allow_stage5c_holdout_20261130: bool = False,
 ) -> dict[str, Any]:
     """Grouped `(date_utc, exchange, cache_role)` multi-symbol v2 conversion & persistence scheduler.
 
@@ -965,7 +966,12 @@ def run_grouped_batch_convert_and_cache(
     if not ordered_dates:
         raise ValueError("dates must not be empty")
     for d in ordered_dates:
-        assert_not_holdout_date(d, stage5c_authorized=False)
+        if d >= "2026-12-01":
+            raise ValueError(f"Date {d!r} >= 2026-12-01 is strictly forbidden")
+        assert_not_holdout_date(
+            d,
+            stage5c_authorized=bool(allow_stage5c_holdout_20261130 and d == "2026-11-30"),
+        )
 
     ordered_exchanges = [str(e).strip() for e in exchanges]
     ordered_symbols = [str(s).strip().upper() for s in symbols]
@@ -2029,6 +2035,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--cache-rclone-conf", type=Path, default=None)
     ap.add_argument("--collector-config", type=Path, default=ub.DEFAULT_COLLECTOR_CONFIG)
     ap.add_argument("--out-dir", type=Path, default=ub.WORK)
+    ap.add_argument(
+        "--allow-stage5c-holdout-20261130",
+        action="store_true",
+        help="Explicitly authorize formal v2 cache conversion of 2026-11-30 holdout (2026-12-01+ remains hard-blocked).",
+    )
     args = ap.parse_args(argv)
 
     if args.focused_verify_date:
@@ -2069,6 +2080,7 @@ def main(argv: list[str] | None = None) -> int:
             tpslimit=args.tpslimit,
             bwlimit=args.bwlimit,
             batch_label=args.batch_label,
+            allow_stage5c_holdout_20261130=bool(args.allow_stage5c_holdout_20261130),
         )
         return 0
 

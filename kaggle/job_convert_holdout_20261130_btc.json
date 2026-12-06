@@ -1,0 +1,42 @@
+{
+  "task": "kaggle/tasks/convert_and_cache.py",
+  "args": [
+    "--grouped-batch",
+    "--batch-label",
+    "holdout_v2_20261130_btc",
+    "--dates",
+    "2026-11-30",
+    "--exchanges",
+    "binance_futures",
+    "bybit_linear",
+    "--symbols",
+    "BTC",
+    "--allow-stage5c-holdout-20261130",
+    "--audit-digest",
+    "holdout_20261130_audit_47643083177",
+    "--verify-reuse-after-upload",
+    "--batch-windows",
+    "8",
+    "--download-workers",
+    "8",
+    "--transfers",
+    "1",
+    "--checkers",
+    "2",
+    "--tpslimit",
+    "2",
+    "--bwlimit",
+    "10M"
+  ],
+  "files": [
+    "scripts/tokyo_l2_eligibility.py",
+    "scripts/tokyo_l2_exchange_adapters.py",
+    "scripts/tokyo_l2_bt_cache.py",
+    "scripts/tokyo_l2_gdrive_cache.py",
+    "scripts/tokyo_l2_bt_fetch.py",
+    "scripts/tokyo_l2_bt_convert.py",
+    "scripts/tokyo_l2_bt_stream_convert.py"
+  ],
+  "timeout_minutes": 180,
+  "note": "Section 6.1 Holdout Phase 1: Convert ONLY the 2 formal decoupled v2 caches for 2026-11-30 BTC (Binance signal_bbo + Bybit maker_market) via natural snapshot path (NO cross-day seed), with upload checksum & clean-dir reuse verification."
+}
