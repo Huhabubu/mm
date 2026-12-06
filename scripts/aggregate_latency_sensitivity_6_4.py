@@ -244,6 +244,21 @@ def _extract_day_row(doc: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str
         "shadow_5d_parity": bool(emp["shadow_full_5d_parity"]["parity_verified"]),
         "strict_warmup_ok": bool(w_aud["strict_warmup_gate_passed"]),
         "iso_fills_total": int(emp["isolation_provenance"]["by_model"]["glft"]["fills_during_isolation"]) + int(emp["isolation_provenance"]["by_model"]["risk_side_pause"]["fills_during_isolation"]),
+        "glft_drift_vs_0ms_fills": (
+            int((((doc.get("glft_vs_0ms_drift_audit") or {}).get("diffs") or {}).get("glft") or {}).get("fills", {}).get("diff", 0))
+            if doc.get("glft_vs_0ms_drift_audit") is not None else (0 if sid == "sig0_ord1" else "")
+        ),
+        "glft_drift_vs_0ms_gross_usdt": (
+            round(float((((doc.get("glft_vs_0ms_drift_audit") or {}).get("diffs") or {}).get("glft") or {}).get("gross_marked_pnl_usdt", {}).get("diff", 0.0)), 6)
+            if doc.get("glft_vs_0ms_drift_audit") is not None else (0.0 if sid == "sig0_ord1" else "")
+        ),
+        "delta_gross_vs_glft0ms_usdt": (
+            round(
+                r_gross - (g_gross - float((((doc.get("glft_vs_0ms_drift_audit") or {}).get("diffs") or {}).get("glft") or {}).get("gross_marked_pnl_usdt", {}).get("diff", 0.0))),
+                6,
+            )
+            if doc.get("glft_vs_0ms_drift_audit") is not None else (round(r_gross - g_gross, 6) if sid == "sig0_ord1" else "")
+        ),
         "signal_sequence_sha256": frz["sequence_sha256"],
     }
 
@@ -345,6 +360,7 @@ def _summarize_group(daily_rows: list[dict[str, Any]], ordered_sids: tuple[str, 
         "glft_max_abs_x_qty", "rsp_max_abs_x_qty",
         "glft_total_ops", "rsp_total_ops", "rel_total_ops_pct",
         "glft_max_ops_per_s", "rsp_max_ops_per_s",
+        "glft_drift_vs_0ms_fills", "glft_drift_vs_0ms_gross_usdt", "delta_gross_vs_glft0ms_usdt",
     ]
     out: list[dict[str, Any]] = []
     for sid in ordered_sids:
