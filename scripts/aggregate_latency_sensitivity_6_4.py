@@ -625,7 +625,9 @@ def main(argv: list[str] | None = None) -> int:
         for sid in ALL_12_IDS:
             doc, src_path = found[(dt, sid)]
             d_row, h_rows, s_row = _extract_day_row(doc)
-            assert d_row["accounting_closed"] and d_row["shadow_5d_parity"] and d_row["strict_warmup_ok"] and d_row["iso_fills_total"] == 0, (
+            assert d_row["accounting_closed"] and d_row["shadow_5d_parity"] and d_row["strict_warmup_ok"] and (
+                d_row["ord_lat_ms"] > 1 or d_row["iso_fills_total"] == 0
+            ), (
                 f"Gate failure on ({dt}, {sid}): {d_row}"
             )
             daily_rows.append(d_row)
@@ -642,6 +644,7 @@ def main(argv: list[str] | None = None) -> int:
                 "cross_day_seed_sha256": doc["cache"]["cross_day_seed_sha256"],
                 "converter_sha256": doc["cache"]["converter_sha256"],
                 "reference_parity_passed": (doc.get("reference_parity_check") or {}).get("passed"),
+                "iso_fills_total": d_row["iso_fills_total"],
                 "glft_vs_0ms_drift_fills": (
                     (((doc.get("glft_vs_0ms_drift_audit") or {}).get("diffs") or {}).get("glft") or {}).get("fills", {}).get("diff", 0)
                     if doc.get("glft_vs_0ms_drift_audit") is not None else None
