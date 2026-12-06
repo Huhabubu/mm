@@ -24,6 +24,7 @@ ALLOWED_TASKS = frozenset({
     "kaggle/tasks/convert_and_cache.py",
     "kaggle/tasks/day1_bybit_acceptance.py",
     "kaggle/tasks/bybit_empirical_batch.py",
+    "kaggle/tasks/bybit_latency_sensitivity_batch.py",
     "kaggle/tasks/btc_direction_controls_batch.py",
     "kaggle/tasks/btc_short_horizon_random_pause_batch.py",
     "kaggle/tasks/raw_data_audit.py",
@@ -233,6 +234,7 @@ def main():
         "kaggle/tasks/convert_and_cache.py",
         "kaggle/tasks/day1_bybit_acceptance.py",
         "kaggle/tasks/bybit_empirical_batch.py",
+        "kaggle/tasks/bybit_latency_sensitivity_batch.py",
         "kaggle/tasks/btc_direction_controls_batch.py",
         "kaggle/tasks/btc_short_horizon_random_pause_batch.py",
     ) and not args.cache_cred_dataset:
@@ -271,6 +273,7 @@ def main():
             inc_proto = not (
                 task in (
                     "kaggle/tasks/bybit_empirical_batch.py",
+                    "kaggle/tasks/bybit_latency_sensitivity_batch.py",
                     "kaggle/tasks/btc_direction_controls_batch.py",
                     "kaggle/tasks/btc_short_horizon_random_pause_batch.py",
                 )
