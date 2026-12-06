@@ -1,0 +1,106 @@
+{
+  "schema": "stage5c_section6_1_strategy_and_config_freeze_v1",
+  "frozen_at_utc": "2026-12-06T11:17:31Z",
+  "stage_status": "frozen_prior_to_20261130_holdout_audit",
+  "holdout_date_utc": "2026-11-30",
+  "holdout_backtest_executed": false,
+  "holdout_cache_converted": false,
+  "git_provenance": {
+    "experiment_branch": "exp/bybit-v2-backtest-acceptance",
+    "experiment_freeze_base_sha": "913aa3f8e76f1b70d722fcc331164fe255a966d7",
+    "paper_branch": "paper/research-v1",
+    "paper_branch_sha": "28f5e6b80f1583ac76fc3a0dd09862b5bfc61427",
+    "collector_frozen_sha": "78f7a69ac070cdb1d823e93a871b0801c4a1e3b7",
+    "converter_sha256": "c7b01b52599a84b134fd3f309d75562655bd7555b1f8b66d51241a926450c647"
+  },
+  "frozen_strategy_selection": {
+    "selected_primary_strategy": "risk_side_pause",
+    "baseline_comparator": "glft",
+    "selection_window_utc": [
+      "2026-11-23",
+      "2026-11-29"
+    ],
+    "selection_basis_symbol": "BTC",
+    "selection_basis_evidence": {
+      "btc_7day_equal_weighted": {
+        "glft_gross_pnl_usdt": -126.76,
+        "risk_side_pause_gross_pnl_usdt": -105.2,
+        "delta_gross_pnl_usdt": 21.56245,
+        "delta_gross_pnl_bps": 0.02427,
+        "delta_tm_500ms_bps": 0.023972,
+        "tm_500ms_es10_bps": -3.6709,
+        "glft_tm_500ms_es10_bps": -3.7103,
+        "rms_inventory_over_order_qty": 0.739,
+        "glft_rms_inventory_over_order_qty": 0.801,
+        "max_ops_per_s": 243,
+        "glft_max_ops_per_s": 299,
+        "improved_days": "7/7",
+        "exact_sign_and_wilcoxon_p": 0.015625,
+        "vs_random_time_pause_ratio": 6.0
+      },
+      "rationale": "Selected strictly from 2026-11-23..29 BTC main study under frozen inventory constraints prior to inspecting 2026-11-30: risk_side_pause achieved the best 7-day equal-weighted zero-fee gross PnL, both fee scenarios (+2 bps / -0.5 bps), 500ms/1000ms left-tail ES10, lowest standardized inventory RMS (0.739x order_qty), and lowest peak order-ops rate (243 ops/s, below glft 299 ops/s)."
+    }
+  },
+  "frozen_parameters": {
+    "signal_exchange": "binance_futures",
+    "making_exchange": "bybit_linear",
+    "primary_holdout_symbol": "BTC",
+    "target_order_notional_usdt": 80.0,
+    "inventory_cap_order_qty_multiple": 20,
+    "economic_gamma_per_usdt": 50.0,
+    "gamma_code_formula": "50.0 * contract_value * pretrade_mid_usdt",
+    "glft_fit_mode": "physical_1tick_poisson",
+    "rolling_estimation_window_s": 600,
+    "parameter_update_interval_s": 5,
+    "signal_activation_threshold_sigma": 1.645,
+    "signal_beta": 1.0,
+    "signal_stale_expire_ms": 250,
+    "binance_extra_visible_latency_ms": 0,
+    "order_entry_latency_ms": 1,
+    "order_response_latency_ms": 1,
+    "min_cancel_replace_interval_ms": 0,
+    "native_modify_enabled": false,
+    "post_fill_book_sync": true,
+    "legal_quote_clamp_mode": "unified",
+    "queue_model": "PowerProbQueueModel2(exponent=2.0)",
+    "fill_model": "NoPartialFillExchange",
+    "primary_fee_bps": 0.0,
+    "secondary_fee_scenarios_bps": [
+      2.0,
+      -0.5
+    ],
+    "evaluation_protocol": "audited_scheme_b_v2",
+    "primary_markout_horizons_ms": [
+      100,
+      500,
+      1000
+    ],
+    "extended_markout_horizons_ms": [
+      1,
+      5,
+      10,
+      20,
+      50,
+      100,
+      500,
+      1000
+    ]
+  },
+  "frozen_file_sha256": {
+    "scripts/core_glft_engine.py": "8e96ca9a11231dbba5f5cb0de68c02a466e02b92b6945405a5ef2a0b6fc3e19d",
+    "scripts/core_glft_rules.py": "65ed0b12b5b5f1c192bc22386c2f46f65f6450987539122c4ab91aea19d8aa69",
+    "scripts/glft_calibration.py": "39a73cb78e40bda62a7c4f3b203e8d1ac5a703bfca5bb9b8cf2e168409e00bd5",
+    "scripts/cross_exchange_signal.py": "4d5b948f37f320d44d00e80ea9e6531a80bcea5033e5e031da369fd627440d5e",
+    "scripts/fill_quality.py": "4d2bfdf1583085571c107a33326503fa31d049fb82dfeab1f77e3bd63700784e",
+    "scripts/execution_metrics.py": "4dd022b4cfc4caf51497f992dc004b027dad3143a2808aaab23a72b662807f80",
+    "scripts/bybit_empirical_analytics.py": "80294d2377d5e8e861520c6682bdb98ee317bdae9c51922c56c9450fe902db8e",
+    "scripts/btc_short_horizon_and_random_pause.py": "44318c9d34f68de755cd38891fd125239eb241796820958cdc006e6a4aa2c6f1",
+    "scripts/btc_direction_controls.py": "48276a9adf664b91c693cde6e4ff8716f47fa4be9509acc25872bb36901bf961",
+    "scripts/tokyo_l2_research_stages.py": "5d266fad72d7bb77da6790cc74aae9bb31b64537925b9f44dc2f02e1b25b3d68",
+    "scripts/tokyo_l2_eligibility.py": "564dc130025a79b965b33e29ff3e728f0c54bb9fea80598ef67375affd626a5a",
+    "scripts/tokyo_l2_raw_audit.py": "befcb8aca9477edebba0ddd5a803fc48b34ade4a47956e143369093b04f1d725",
+    "scripts/tokyo_l2_bt_convert.py": "4a9a2dbc5c28d46ef6ee72da6f0409b3dd51186cfafe6ea587b4a28cd4838796",
+    "scripts/tokyo_l2_bt_stream_convert.py": "687a3a5fd7a0e660dc376d4011ab5a4fc4eb43cff0d677429488d26afe522602",
+    "scripts/tokyo_l2_exchange_adapters.py": "3847fc4a502561ee9ad67aa0a8074a2f20837e17950efcfb7cc8b6876681dfa1"
+  }
+}
