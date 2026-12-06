@@ -478,10 +478,11 @@ def _plot_all(
     ax.set_xticks(x_pos_a); ax.set_xticklabels([f"{x}ms" for x in xs_a])
     ax.set_xlabel("Binance Extra Visible Delay (ms, Order Latency Fixed at 1ms/1ms)")
     ax.set_ylabel("Threatened Fill Share (%)")
+    ax.set_ylim(-0.6, 13.8)
     ax2.set_ylabel("Inventory RMS Ratio (RSP / GLFT)", color="#D62728")
-    ax2.set_ylim(0.85, 1.05)
+    ax2.set_ylim(0.84, 1.05)
     ax.set_title("(d) Threatened-Side Exposure & Inventory RMS Ratio")
-    ax.legend(handles=[l1, l2, l3], fontsize=8.0, frameon=True, loc="center right")
+    ax.legend(handles=[l1, l2, l3], fontsize=7.9, frameon=True, loc="center left", bbox_to_anchor=(0.01, 0.28))
 
     fig.suptitle("Section 6.4 Experiment A (BTC, 2026-11-23..29): Response to Binance Extra Visible Signal Delay", y=1.01, fontsize=11.5)
     fig.tight_layout()
@@ -554,10 +555,11 @@ def _plot_all(
     ax.set_xticks(x_pos_b); ax.set_xticklabels([f"{x}/{x}ms" for x in xs_b])
     ax.set_xlabel("Bybit Symmetric Order Entry / Response Latency (ms, Signal Delay = 0ms)")
     ax.set_ylabel("7-Day Mean Gross PnL (USDT)")
+    ax.set_ylim(-135.5, -102.5)
     ax2.set_ylabel("Inventory RMS Ratio (RSP / GLFT)", color="#D62728")
-    ax2.set_ylim(0.85, 1.05)
+    ax2.set_ylim(0.84, 1.05)
     ax.set_title("(d) Absolute Execution Degradation & Inventory Control")
-    ax.legend(handles=[l1, l2, l3], fontsize=8.0, frameon=True, loc="lower left")
+    ax.legend(handles=[l1, l2, l3], fontsize=7.9, frameon=True, loc="upper right")
 
     fig.suptitle("Section 6.4 Experiment B (BTC, 2026-11-23..29): Response to Bybit Order Entry/Response Latency", y=1.01, fontsize=11.5)
     fig.tight_layout()
@@ -576,17 +578,18 @@ def _plot_all(
             out.append(float(np.mean(vs)))
         return out
 
-    fig, (axL, axR) = plt.subplots(1, 2, figsize=(12.8, 4.8), sharey=True)
+    fig, (axL, axR) = plt.subplots(1, 2, figsize=(12.8, 4.9), sharey=True)
     cmap_a = plt.cm.viridis(np.linspace(0.1, 0.9, len(EXP_A_IDS)))
     for sid, col in zip(EXP_A_IDS, cmap_a):
         ms = sid.split("_")[0].replace("sig", "")
         axL.plot(hx, _mean_h8(sid), "o-", color=col, lw=1.6, label=f"+{ms} ms")
     axL.axhline(0, color="#555", lw=0.9, ls="--")
     axL.set_xticks(hx); axL.set_xticklabels([f"{h}ms" for h in h_vals])
+    axL.set_ylim(-0.0028, 0.0305)
     axL.set_xlabel("Evaluation Horizon")
     axL.set_ylabel("7-Day Mean Delta Total Markout (RSP - GLFT, bps)")
     axL.set_title("(a) Exp A: Signal Extra Delay (Order 1ms/1ms)")
-    axL.legend(fontsize=8.0, ncol=2, frameon=True)
+    axL.legend(fontsize=8.0, ncol=3, frameon=True, loc="upper left")
 
     cmap_b = plt.cm.plasma(np.linspace(0.1, 0.85, len(EXP_B_IDS)))
     for sid, col in zip(EXP_B_IDS, cmap_b):
@@ -596,7 +599,7 @@ def _plot_all(
     axR.set_xticks(hx); axR.set_xticklabels([f"{h}ms" for h in h_vals])
     axR.set_xlabel("Evaluation Horizon")
     axR.set_title("(b) Exp B: Order Entry/Response Latency (Signal +0ms)")
-    axR.legend(fontsize=8.0, ncol=2, frameon=True)
+    axR.legend(fontsize=8.0, ncol=3, frameon=True, loc="upper left")
 
     fig.suptitle("Section 6.4 (BTC, 7-Day Mean, Local Clock Scheme B): 8-Horizon Markout Gain Across Latency Tiers", y=1.01, fontsize=11)
     fig.tight_layout()
