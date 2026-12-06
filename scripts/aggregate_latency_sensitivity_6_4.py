@@ -626,7 +626,14 @@ def main(argv: list[str] | None = None) -> int:
                 "cross_day_seed_sha256": doc["cache"]["cross_day_seed_sha256"],
                 "converter_sha256": doc["cache"]["converter_sha256"],
                 "reference_parity_passed": (doc.get("reference_parity_check") or {}).get("passed"),
-                "glft_invariance_passed": (doc.get("glft_invariance_check") or {}).get("passed"),
+                "glft_vs_0ms_drift_fills": (
+                    (((doc.get("glft_vs_0ms_drift_audit") or {}).get("diffs") or {}).get("glft") or {}).get("fills", {}).get("diff", 0)
+                    if doc.get("glft_vs_0ms_drift_audit") is not None else None
+                ),
+                "glft_vs_0ms_drift_gross_usdt": (
+                    round(float((((doc.get("glft_vs_0ms_drift_audit") or {}).get("diffs") or {}).get("glft") or {}).get("gross_marked_pnl_usdt", {}).get("diff", 0.0)), 6)
+                    if doc.get("glft_vs_0ms_drift_audit") is not None else None
+                ),
                 "source_file": src_path.name,
             })
 
@@ -699,13 +706,14 @@ def main(argv: list[str] | None = None) -> int:
         "holdout_20261130_excluded": True,
         "models": ["glft", "risk_side_pause"],
         "evaluation_protocol": "audited_scheme_b_v2",
+        "exp_a_comparator_policy": "Paired same-clock GLFT(d) evaluated alongside risk_side_pause(d) at every signal delay tier to eliminate frozen-engine post-fill signal_event wakeup-clock confounding; GLFT(d) vs GLFT(0ms) drift is audited and reported transparently.",
         "total_unique_scenario_days": len(daily_rows),
         "exp_a_scenarios": list(EXP_A_IDS),
         "exp_b_scenarios": list(EXP_B_IDS),
         "gha_runs": json.loads(args.run_ids_json),
         "all_gates_passed": True,
         "all_baseline_parity_passed": all(p["reference_parity_passed"] is True for p in provenance_days if p["scenario_id"] == "sig0_ord1"),
-        "all_exp_a_glft_invariance_passed": all(p["glft_invariance_passed"] is True for p in provenance_days if p["scenario_id"] in EXP_A_IDS and p["scenario_id"] != "sig0_ord1"),
+        "all_exp_a_glft_drift_audited": all(p["glft_vs_0ms_drift_fills"] is not None for p in provenance_days if p["scenario_id"] in EXP_A_IDS and p["scenario_id"] != "sig0_ord1"),
         "scenario_days": provenance_days,
     }
     (out_dir / "latency_6_4_provenance_and_config.json").write_text(

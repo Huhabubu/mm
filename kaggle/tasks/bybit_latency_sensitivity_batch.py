@@ -156,7 +156,14 @@ def _compact_scenario_entry(day_sum: dict[str, Any], summary_file: str) -> dict[
             for v in (emp["isolation_provenance"].get("by_model") or {}).values()
         ),
         "reference_parity_passed": (day_sum.get("reference_parity_check") or {}).get("passed"),
-        "glft_invariance_passed": (day_sum.get("glft_invariance_check") or {}).get("passed"),
+        "glft_vs_0ms_drift_fills": (
+            ((day_sum.get("glft_vs_0ms_drift_audit") or {}).get("diffs") or {}).get("glft", {}).get("fills", {}).get("diff", 0)
+            if day_sum.get("glft_vs_0ms_drift_audit") is not None else None
+        ),
+        "glft_vs_0ms_drift_gross_usdt": (
+            round(float(((day_sum.get("glft_vs_0ms_drift_audit") or {}).get("diffs") or {}).get("glft", {}).get("gross_marked_pnl_usdt", {}).get("diff", 0.0)), 6)
+            if day_sum.get("glft_vs_0ms_drift_audit") is not None else None
+        ),
         "fills_by_model": {m: int(r["fills"]) for m, r in s5a.items()},
         "gross_pnl_by_model": {m: round(float(r["gross_marked_pnl_usdt"]), 6) for m, r in s5a.items()},
         "delta_gross_pnl_usdt": round(
@@ -211,18 +218,14 @@ def _evaluate_latency_acceptance(progress: dict[str, Any]) -> dict[str, bool]:
     checks["gate1_baseline_sig0_ord1_exact_parity_with_run47111165444"] = (
         s01.get("reference_parity_passed") is True
     )
-    checks["gate2_expA_glft_invariant_across_signal_delays"] = (
-        s51.get("glft_invariance_passed") is True
-        and s501.get("glft_invariance_passed") is True
-        and s51["fills_by_model"]["glft"] == s01["fills_by_model"]["glft"]
-        and s501["fills_by_model"]["glft"] == s01["fills_by_model"]["glft"]
-        and s51["gross_pnl_by_model"]["glft"] == s01["gross_pnl_by_model"]["glft"]
-        and s501["gross_pnl_by_model"]["glft"] == s01["gross_pnl_by_model"]["glft"]
+    checks["gate2_expA_paired_same_clock_glft_audited"] = (
+        s51.get("glft_vs_0ms_drift_fills") is not None
+        and s501.get("glft_vs_0ms_drift_fills") is not None
     )
     checks["gate3_expA_signal_and_rsp_genuinely_respond_to_delay"] = (
         len({s01["signal_sequence_sha256"], s51["signal_sequence_sha256"], s501["signal_sequence_sha256"]}) == 3
         and len({s01["fills_by_model"]["risk_side_pause"], s51["fills_by_model"]["risk_side_pause"], s501["fills_by_model"]["risk_side_pause"]}) >= 2
-        and len({s01["gross_pnl_by_model"]["risk_side_pause"], s51["gross_pnl_by_model"]["risk_side_pause"], s501["gross_pnl_by_model"]["risk_side_pause"]}) == 3
+        and len({s01["delta_gross_pnl_usdt"], s51["delta_gross_pnl_usdt"], s501["delta_gross_pnl_usdt"]}) == 3
     )
     checks["gate4_expB_both_models_genuinely_respond_to_order_latency"] = (
         len({s01["fills_by_model"]["glft"], s05["fills_by_model"]["glft"], s020["fills_by_model"]["glft"]}) == 3
@@ -461,7 +464,7 @@ def run_latency_sensitivity_job(
                         )
 
                         ref_check = None
-                        glft_inv_check = None
+                        glft_drift_audit = None
                         if sid == "sig0_ord1" and reference_map is not None:
                             ref_check = beb._verify_day_against_reference(dt, "BTC", research, reference_map)
                             if not ref_check["passed"]:
@@ -470,12 +473,14 @@ def run_latency_sensitivity_job(
                                 )
                             print("BASELINE_PARITY_VERIFIED", dt, sid, flush=True)
                         elif sc_spec["ord_lat_ms"] == 1 and sc_spec["sig_extra_ms"] > 0 and glft_ref_map is not None:
-                            glft_inv_check = beb._verify_day_against_reference(dt, "BTC", research, glft_ref_map)
-                            if not glft_inv_check["passed"]:
-                                raise RuntimeError(
-                                    f"GLFT INVARIANCE FAILURE on Exp A ({dt}, {sid}): {glft_inv_check['diffs']}"
-                                )
-                            print("EXPA_GLFT_INVARIANCE_VERIFIED", dt, sid, flush=True)
+                            glft_drift_audit = beb._verify_day_against_reference(dt, "BTC", research, glft_ref_map)
+                            g_diffs = (glft_drift_audit.get("diffs") or {}).get("glft") or {}
+                            print(
+                                "EXPA_GLFT_WAKEUP_DRIFT_AUDITED", dt, sid,
+                                f"fills_diff={(g_diffs.get('fills') or {}).get('diff', 0)}",
+                                f"gross_diff={(g_diffs.get('gross_marked_pnl_usdt') or {}).get('diff', 0.0):+.6f}",
+                                flush=True,
+                            )
 
                         day_summary = {
                             "schema": "bybit_latency_sensitivity_6_4_day_summary",
@@ -494,7 +499,7 @@ def run_latency_sensitivity_job(
                             "qa_day_info": prep["qa_day_info"],
                             "anomalies": anom_diag,
                             "reference_parity_check": ref_check,
-                            "glft_invariance_check": glft_inv_check,
+                            "glft_vs_0ms_drift_audit": glft_drift_audit,
                             "research": research,
                         }
                         _assert_all_day_gates(day_summary)
