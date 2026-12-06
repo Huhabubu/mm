@@ -1557,3 +1557,387 @@ def build_compact_day_curves(
             out[f"fills_{mname}_tm_{h}ms"] = np.asarray(ann[f"total_markout_{h}ms_bps"], dtype=np.float32)
             out[f"fills_{mname}_fresh_{h}ms"] = np.asarray(ann[f"total_fresh_{h}ms"], dtype=bool)
     return out
+
+
+# ------------------------------------------------------------------ Scheme B Audited Helpers & Market Microstructure
+def classify_fills_from_frozen_sequence_causal(
+    fills: dict[str, np.ndarray],
+    seq_ts_ns: np.ndarray,
+    seq_active: np.ndarray,
+    seq_direction: np.ndarray,
+    seq_abs_gap_usdt: np.ndarray,
+    seq_signal_valid: np.ndarray,
+    seq_in_isolation: np.ndarray,
+    *,
+    order_entry_latency_ns: int,
+    guard_ns: int,
+    trade_start_ns: int,
+    isolation_intervals: list[tuple[int, int]] | None = None,
+) -> dict[str, Any]:
+    """Causal at-deadline 4-way fill classification from the frozen public signal sequence.
+
+    Follows the audited Scheme B convention (matching `audit_shadow_quote_and_cancel_opportunity`
+    and `classify_fills_four_way_from_probes`):
+      - `signal_unevaluable`: deadline inside isolation window, before warmup end, or prior to
+        first frozen sequence record.
+      - `threatened` / `opposite`: evaluable & active (`seq_active == 1`).
+      - `inactive`: evaluable & not active (including quiet Binance >250ms outside outages,
+        which is tracked separately in `inactive_binance_quiet_gt_250ms`).
+    """
+    exch_ts = np.asarray(fills["exchange_timestamp_ns"], dtype=np.int64)
+    side = np.asarray(fills["side"], dtype=np.int64)
+    n = int(len(side))
+    if n == 0:
+        empty_i = np.empty(0, dtype=np.int64)
+        empty_f = np.empty(0, dtype=np.float64)
+        empty_b = np.empty(0, dtype=bool)
+        return {
+            "exchange_timestamp_ns": empty_i,
+            "side": empty_i,
+            "order_request_deadline_ns": empty_i,
+            "signal_class": np.empty(0, dtype="<U24"),
+            "unevaluable_reason": np.empty(0, dtype="<U32"),
+            "threatened": empty_b,
+            "opposite": empty_b,
+            "inactive": empty_b,
+            "signal_unevaluable": empty_b,
+            "inactive_binance_quiet_gt_250ms": empty_b,
+            "effective_gap_usdt": empty_f,
+            "signal_active_at_deadline": empty_b,
+            "seq_signal_valid_at_deadline": empty_b,
+        }
+
+    deadline = exch_ts - int(order_entry_latency_ns) - int(guard_ns)
+    pos = np.searchsorted(seq_ts_ns, deadline, side="right") - 1
+    no_seq = pos < 0
+    safe = np.maximum(pos, 0)
+
+    has_seq = len(seq_ts_ns) > 0
+    if has_seq:
+        s_act = np.where(no_seq, np.int8(0), seq_active[safe])
+        s_dir = np.where(no_seq, np.int8(0), seq_direction[safe])
+        s_abs_gap = np.where(no_seq, 0.0, seq_abs_gap_usdt[safe])
+        s_val = np.where(no_seq, np.int8(0), seq_signal_valid[safe])
+        s_iso = np.where(no_seq, np.int8(0), seq_in_isolation[safe])
+    else:
+        s_act = np.zeros(n, dtype=np.int8)
+        s_dir = np.zeros(n, dtype=np.int8)
+        s_abs_gap = np.zeros(n, dtype=np.float64)
+        s_val = np.zeros(n, dtype=np.int8)
+        s_iso = np.zeros(n, dtype=np.int8)
+
+    in_iso = (s_iso == 1) | _timestamps_in_intervals(deadline, isolation_intervals)
+    pre_warmup = deadline < int(trade_start_ns)
+    uneval = in_iso | pre_warmup | no_seq
+    uneval_reason = np.where(
+        in_iso, "isolation_window",
+        np.where(pre_warmup, "pre_warmup", np.where(no_seq, "no_frozen_signal_yet", "")),
+    )
+
+    eff_gap = np.where((~uneval) & (s_act == 1), s_abs_gap * s_dir.astype(np.float64), 0.0)
+    active = (~uneval) & (s_act == 1) & np.isfinite(eff_gap) & (eff_gap != 0.0)
+    threatened = active & (((eff_gap > 0.0) & (side == -1)) | ((eff_gap < 0.0) & (side == 1)))
+    opposite = active & (~threatened)
+    inactive = (~uneval) & (~active)
+    inactive_quiet = inactive & (s_val == 0)
+
+    signal_class = np.where(
+        uneval, "signal_unevaluable",
+        np.where(threatened, "threatened", np.where(opposite, "opposite", "inactive")),
+    )
+
+    return {
+        "exchange_timestamp_ns": exch_ts,
+        "side": side,
+        "order_request_deadline_ns": deadline,
+        "signal_class": signal_class,
+        "unevaluable_reason": uneval_reason,
+        "threatened": threatened,
+        "opposite": opposite,
+        "inactive": inactive,
+        "signal_unevaluable": uneval,
+        "inactive_binance_quiet_gt_250ms": inactive_quiet,
+        "effective_gap_usdt": eff_gap,
+        "signal_active_at_deadline": active,
+        "seq_signal_valid_at_deadline": (s_val == 1),
+    }
+
+
+def build_audited_annotated_3h_from_8h(
+    ann8: dict[str, Any],
+    fills: dict[str, np.ndarray],
+) -> dict[str, np.ndarray]:
+    """Adapt channel-aware local-clock 8-horizon annotations to the 100/500/1000ms analytics schema."""
+    out: dict[str, np.ndarray] = {
+        "exchange_timestamp_ns": np.asarray(fills["exchange_timestamp_ns"], dtype=np.int64),
+        "local_observed_ns": np.asarray(fills["local_observed_ns"], dtype=np.int64),
+        "side": np.asarray(fills["side"], dtype=np.int64),
+        "exec_price": np.asarray(fills["exec_price"], dtype=np.float64),
+        "exec_qty": np.asarray(fills["exec_qty"], dtype=np.float64),
+        "fill_notional_usdt": np.asarray(ann8["notional_usdt"], dtype=np.float64),
+    }
+    loc_h = ann8["clocks"]["local"]["horizons"]
+    for h in HORIZONS:
+        hd = loc_h[h]
+        out[f"total_markout_{h}ms_bps"] = np.asarray(hd["tm_bps"], dtype=np.float64)
+        out[f"total_fresh_{h}ms"] = np.asarray(hd["clean_fresh"], dtype=bool)
+        out[f"future_quote_updated_{h}ms"] = np.asarray(hd["future_quote_updated"], dtype=bool)
+    return out
+
+
+def _interarrival_stats_ms(
+    ts_ns: np.ndarray,
+    maker_invalid_intervals: list[tuple[int, int]] | None,
+) -> dict[str, Any]:
+    """Compute interarrival distribution (ms), excluding gaps spanning maker invalid windows."""
+    if len(ts_ns) < 2:
+        return {
+            "interval_count": 0,
+            "excluded_cross_invalid_intervals": 0,
+            "mean_ms": None,
+            "p50_ms": None,
+            "p90_ms": None,
+            "p95_ms": None,
+            "p99_ms": None,
+            "max_ms": None,
+        }
+    t0 = ts_ns[:-1]
+    t1 = ts_ns[1:]
+    cross = _window_overlaps_intervals(t0, t1, maker_invalid_intervals)
+    ok = (~cross) & (t1 >= t0)
+    dt_ms = (t1[ok] - t0[ok]).astype(np.float64) / 1e6
+    if not len(dt_ms):
+        return {
+            "interval_count": 0,
+            "excluded_cross_invalid_intervals": int(cross.sum()),
+            "mean_ms": None,
+            "p50_ms": None,
+            "p90_ms": None,
+            "p95_ms": None,
+            "p99_ms": None,
+            "max_ms": None,
+        }
+    return {
+        "interval_count": int(len(dt_ms)),
+        "excluded_cross_invalid_intervals": int(cross.sum()),
+        "mean_ms": float(np.mean(dt_ms)),
+        "p50_ms": float(np.quantile(dt_ms, 0.50)),
+        "p90_ms": float(np.quantile(dt_ms, 0.90)),
+        "p95_ms": float(np.quantile(dt_ms, 0.95)),
+        "p99_ms": float(np.quantile(dt_ms, 0.99)),
+        "max_ms": float(np.max(dt_ms)),
+    }
+
+
+def _compute_valid_session_seconds(
+    trade_start_ns: int,
+    trade_stop_ns: int,
+    invalid_intervals: list[tuple[int, int]] | None,
+) -> float:
+    total = max(0, int(trade_stop_ns) - int(trade_start_ns))
+    if not invalid_intervals or total == 0:
+        return total / 1e9
+    clipped = []
+    for s, e in invalid_intervals:
+        cs = max(int(s), int(trade_start_ns))
+        ce = min(int(e), int(trade_stop_ns))
+        if ce > cs:
+            clipped.append((cs, ce))
+    if not clipped:
+        return total / 1e9
+    clipped.sort()
+    merged = [clipped[0]]
+    for s, e in clipped[1:]:
+        ps, pe = merged[-1]
+        if s <= pe:
+            merged[-1] = (ps, max(pe, e))
+        else:
+            merged.append((s, e))
+    inv_ns = sum(e - s for s, e in merged)
+    return max(0, total - inv_ns) / 1e9
+
+
+def compute_market_microstructure_metrics(
+    *,
+    date_utc: str,
+    symbol: str,
+    maker_l1_local_ns: np.ndarray,
+    maker_l1_mid: np.ndarray,
+    maker_l1_bid: np.ndarray | None,
+    maker_l1_ask: np.ndarray | None,
+    maker_l1_bid_qty: np.ndarray | None = None,
+    maker_l1_ask_qty: np.ndarray | None = None,
+    trade_start_ns: int,
+    trade_stop_ns: int,
+    maker_invalid_intervals: list[tuple[int, int]] | None = None,
+) -> dict[str, Any]:
+    """Uniform cross-asset target-market BBO microstructure statistics on [trade_start, trade_stop).
+
+    Explicitly separates raw BBO message arrival rate from true quote-change rate
+    (BBO price change, mid-price change, and price-or-size top-of-book change),
+    and reports time-weighted relative bid-ask spread median/mean/quantiles (bps)
+    plus 1-second mid-price log-return volatility (bps).
+    """
+    from fill_quality import asof_quotes
+
+    ts = np.asarray(maker_l1_local_ns, dtype=np.int64)
+    mid = np.asarray(maker_l1_mid, dtype=np.float64)
+    has_ba = (maker_l1_bid is not None) and (maker_l1_ask is not None)
+    bid = np.asarray(maker_l1_bid, dtype=np.float64) if has_ba else None
+    ask = np.asarray(maker_l1_ask, dtype=np.float64) if has_ba else None
+    has_qty = (maker_l1_bid_qty is not None) and (maker_l1_ask_qty is not None)
+    bqty = np.asarray(maker_l1_bid_qty, dtype=np.float64) if has_qty else None
+    aqty = np.asarray(maker_l1_ask_qty, dtype=np.float64) if has_qty else None
+
+    if len(ts) > 1 and np.any(ts[1:] < ts[:-1]):
+        order = np.argsort(ts, kind="mergesort")
+        ts = ts[order]
+        mid = mid[order]
+        if bid is not None and ask is not None:
+            bid = bid[order]
+            ask = ask[order]
+        if bqty is not None and aqty is not None:
+            bqty = bqty[order]
+            aqty = aqty[order]
+
+    inv_list = list(maker_invalid_intervals or [])
+    valid_session_s = _compute_valid_session_seconds(int(trade_start_ns), int(trade_stop_ns), inv_list)
+
+    in_win = (ts >= int(trade_start_ns)) & (ts < int(trade_stop_ns))
+    in_inv = _timestamps_in_intervals(ts, inv_list)
+    valid_px = np.isfinite(mid) & (mid > 0.0)
+    if bid is not None and ask is not None:
+        valid_px = valid_px & np.isfinite(bid) & np.isfinite(ask) & (bid > 0.0) & (ask > bid)
+    sel = in_win & (~in_inv) & valid_px
+
+    ts_v = ts[sel]
+    mid_v = mid[sel]
+    bid_v = bid[sel] if bid is not None else None
+    ask_v = ask[sel] if ask is not None else None
+    bqty_v = bqty[sel] if bqty is not None else None
+    aqty_v = aqty[sel] if aqty is not None else None
+
+    n_msg = int(len(ts_v))
+    msg_rate_hz = (n_msg / valid_session_s) if valid_session_s > 0 else None
+    msg_ia = _interarrival_stats_ms(ts_v, inv_list)
+
+    # Spread stats (time-weighted and message-level)
+    spread_block: dict[str, Any] = {
+        "has_bid_ask": has_ba,
+        "tw_valid_seconds": 0.0,
+        "tw_median_bps": None,
+        "tw_mean_bps": None,
+        "tw_p10_bps": None,
+        "tw_p90_bps": None,
+        "msg_median_bps": None,
+        "msg_mean_bps": None,
+    }
+    if has_ba and bid_v is not None and ask_v is not None and n_msg > 0:
+        rel_sp = 10_000.0 * (ask_v - bid_v) / mid_v
+        spread_block["msg_median_bps"] = float(np.median(rel_sp))
+        spread_block["msg_mean_bps"] = float(np.mean(rel_sp))
+        # Time-weighted duration until next valid BBO message (or trade_stop_ns for last),
+        # setting weight=0 for intervals crossing a maker_invalid_interval
+        t_next = np.empty(n_msg, dtype=np.int64)
+        if n_msg > 1:
+            t_next[:-1] = ts_v[1:]
+        t_next[-1] = int(trade_stop_ns)
+        cross_inv = _window_overlaps_intervals(ts_v, t_next, inv_list)
+        dt_s = np.where((~cross_inv) & (t_next > ts_v), (t_next - ts_v).astype(np.float64) / 1e9, 0.0)
+        ok_w = dt_s > 0.0
+        if ok_w.any():
+            w_sum = float(np.sum(dt_s[ok_w]))
+            qs = _weighted_quantiles(rel_sp[ok_w], dt_s[ok_w], (0.10, 0.50, 0.90))
+            spread_block["tw_valid_seconds"] = round(w_sum, 3)
+            spread_block["tw_median_bps"] = qs["p50"]
+            spread_block["tw_mean_bps"] = float(np.dot(rel_sp[ok_w], dt_s[ok_w]) / w_sum)
+            spread_block["tw_p10_bps"] = qs["p10"]
+            spread_block["tw_p90_bps"] = qs["p90"]
+
+    # True quote-change frequencies & interarrival intervals
+    def _change_stats(changed_mask: np.ndarray) -> dict[str, Any]:
+        ts_c = ts_v[changed_mask]
+        cnt = int(len(ts_c))
+        return {
+            "count": cnt,
+            "rate_hz": (cnt / valid_session_s) if valid_session_s > 0 else None,
+            "fraction_of_bbo_messages": (cnt / n_msg) if n_msg > 0 else None,
+            "interarrival": _interarrival_stats_ms(ts_c, inv_list),
+        }
+
+    if n_msg >= 2:
+        mid_chg = np.empty(n_msg, dtype=bool)
+        mid_chg[0] = False
+        mid_chg[1:] = mid_v[1:] != mid_v[:-1]
+        if bid_v is not None and ask_v is not None:
+            px_chg = np.empty(n_msg, dtype=bool)
+            px_chg[0] = False
+            px_chg[1:] = (bid_v[1:] != bid_v[:-1]) | (ask_v[1:] != ask_v[:-1])
+        else:
+            px_chg = mid_chg
+        if bid_v is not None and ask_v is not None and bqty_v is not None and aqty_v is not None:
+            any_chg = np.empty(n_msg, dtype=bool)
+            any_chg[0] = False
+            any_chg[1:] = (
+                (bid_v[1:] != bid_v[:-1])
+                | (ask_v[1:] != ask_v[:-1])
+                | (bqty_v[1:] != bqty_v[:-1])
+                | (aqty_v[1:] != aqty_v[:-1])
+            )
+        else:
+            any_chg = px_chg
+    else:
+        mid_chg = np.zeros(n_msg, dtype=bool)
+        px_chg = np.zeros(n_msg, dtype=bool)
+        any_chg = np.zeros(n_msg, dtype=bool)
+
+    # 1-second log-return volatility on [trade_start_ns, trade_stop_ns) excluding maker_invalid
+    vol_1s_bps = None
+    vol_1s_valid_returns = 0
+    vol_1s_total_steps = 0
+    if len(ts) > 0:
+        keep_last = np.r_[ts[:-1] != ts[1:], True] if len(ts) > 1 else np.array([True])
+        ts_d = ts[keep_last]
+        mid_d = mid[keep_last]
+        grid_1s = np.arange(int(trade_start_ns), int(trade_stop_ns), NS, dtype=np.int64)
+        vol_1s_total_steps = max(0, len(grid_1s) - 1)
+        if len(grid_1s) >= 2:
+            m1, age1, v1 = asof_quotes(ts_d, mid_d, grid_1s, True, int(trade_stop_ns) + 1)
+            in_inv_1s = _timestamps_in_intervals(grid_1s, inv_list)
+            ok_pt = v1 & (~in_inv_1s) & np.isfinite(m1) & (m1 > 0.0) & (age1 >= 0) & (age1 <= 10 * NS)
+            cross_1s = _window_overlaps_intervals(grid_1s[:-1], grid_1s[1:], inv_list)
+            ok_ret = ok_pt[:-1] & ok_pt[1:] & (~cross_1s)
+            vol_1s_valid_returns = int(ok_ret.sum())
+            if vol_1s_valid_returns >= 2:
+                lr = np.log(m1[1:][ok_ret] / m1[:-1][ok_ret])
+                vol_1s_bps = float(np.std(lr, ddof=1) * 10_000.0)
+
+    return {
+        "schema": "bybit_market_microstructure_v1",
+        "date_utc": date_utc,
+        "symbol": symbol,
+        "window": {
+            "trade_start_ns": int(trade_start_ns),
+            "trade_stop_ns": int(trade_stop_ns),
+            "valid_session_seconds": round(valid_session_s, 3),
+            "maker_invalid_intervals_count": len(inv_list),
+        },
+        "relative_spread": spread_block,
+        "bbo_message_arrivals": {
+            "count": n_msg,
+            "rate_hz": msg_rate_hz,
+            "interarrival": msg_ia,
+        },
+        "bbo_price_changes": _change_stats(px_chg),
+        "mid_price_changes": _change_stats(mid_chg),
+        "bbo_price_or_size_changes": _change_stats(any_chg),
+        "volatility_1s": {
+            "log_return_std_bps": vol_1s_bps,
+            "valid_returns": vol_1s_valid_returns,
+            "total_1s_steps": vol_1s_total_steps,
+            "coverage_fraction": (
+                float(vol_1s_valid_returns / vol_1s_total_steps) if vol_1s_total_steps > 0 else None
+            ),
+        },
+    }
+

@@ -528,6 +528,8 @@ def run_stage3_shadow_audit(
     guard_ns: int,
     min_cancel_ns: int,
     return_raw_extras: bool = False,
+    frozen_signal_arrays: tuple[Any, ...] | None = None,
+    strict_warmup_ns: int | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]] | tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Run read-only shadow replay of baseline `glft`, verify bit-for-bit parity, and summarize Stage 3."""
     from hftbacktest import Recorder, ROIVectorMarketDepthBacktest
@@ -568,6 +570,8 @@ def run_stage3_shadow_audit(
                 "shadow_decisions": int(baseline_result.get("decisions", 0)),
                 "shadow_max_ops": int(baseline_result.get("max_ops_per_sec", 0)),
                 "probe_rows": np.empty((0, 25), dtype=np.float64),
+                "audited_probe_rows": np.empty((0, 28), dtype=np.float64),
+                "boundary_stats": np.zeros(14, dtype=np.int64),
                 "inverse": np.empty(0, dtype=np.int64),
                 "unique_probes": np.empty(0, dtype=np.int64),
             }
@@ -582,15 +586,51 @@ def run_stage3_shadow_audit(
     engine = ROIVectorMarketDepthBacktest([make_asset()])
     recorder = Recorder(engine.num_assets, trade_steps + 100)
     diag = np.zeros(12, dtype=np.float64)
+    audited_probe_rows: np.ndarray | None = None
+    boundary_stats: np.ndarray | None = None
     try:
-        raw = run_core_glft(
-            engine, binance_visible_ns, binance_mid, trade_steps,
-            0.0, grid, basis, sigma, 0, scenario["gamma_code"],
-            scenario["tick"], scenario["ctval"], scenario["qty"], scenario["position_cap"],
-            recorder.recorder, trade_stop_ns, unique_probes, True,
-            diagnostics=diag,
-            **core_options,
-        )
+        if frozen_signal_arrays is not None:
+            from btc_short_horizon_and_random_pause import run_audited_baseline_shadow_numba
+            iso_arr = core_options.get("isolation_intervals_ns")
+            if iso_arr is None:
+                iso_arr = np.empty((0, 2), dtype=np.int64)
+            sh_iso = np.zeros(6, dtype=np.int64)
+            sw_ns = int(strict_warmup_ns) if strict_warmup_ns is not None else 0
+            raw, probe_rows, audited_probe_rows, boundary_stats = run_audited_baseline_shadow_numba(
+                engine, binance_visible_ns, binance_mid, trade_steps,
+                grid, basis, sigma, scenario["gamma_code"],
+                scenario["tick"], scenario["ctval"], scenario["qty"], scenario["position_cap"],
+                recorder.recorder, trade_stop_ns, unique_probes,
+                frozen_signal_arrays[0], frozen_signal_arrays[2], frozen_signal_arrays[3],
+                frozen_signal_arrays[4], frozen_signal_arrays[5],
+                frozen_signal_arrays[7], frozen_signal_arrays[8], sw_ns,
+                int(core_options["min_requote_ns"]),
+                str(core_options["fit_mode"]),
+                bool(core_options["wait_book_after_fill"]),
+                str(core_options["post_only_clamp_mode"]),
+                bool(core_options["cap_depth_at_visible_levels"]),
+                int(core_options["forced_start_ns"]),
+                core_options["gate_book_local_ns"],
+                core_options["gate_book_exchange_ns"],
+                diag,
+                int(core_options["quote_tick_mult"]),
+                str(core_options["cross_timestamp_tie_mode"]),
+                iso_arr,
+                sh_iso,
+            )
+            probe_rows = np.asarray(probe_rows, dtype=np.float64)
+            audited_probe_rows = np.asarray(audited_probe_rows, dtype=np.float64)
+            boundary_stats = np.asarray(boundary_stats, dtype=np.int64)
+        else:
+            raw = run_core_glft(
+                engine, binance_visible_ns, binance_mid, trade_steps,
+                0.0, grid, basis, sigma, 0, scenario["gamma_code"],
+                scenario["tick"], scenario["ctval"], scenario["qty"], scenario["position_cap"],
+                recorder.recorder, trade_stop_ns, unique_probes, True,
+                diagnostics=diag,
+                **core_options,
+            )
+            probe_rows = np.asarray(raw[-2][4], dtype=np.float64)
         shadow_fills = {
             "exchange_timestamp_ns": np.asarray(raw[-5], dtype=np.int64),
             "side": np.asarray(raw[-4], dtype=np.int64),
@@ -614,7 +654,6 @@ def run_stage3_shadow_audit(
             for field in ("end_net_marked_equity_usdt", "fee_usdt", "balance_usdt", "end_position_contracts", "trading_value_usdt"):
                 if not math.isclose(float(st[field]), float(base_trading[field]), rel_tol=0.0, abs_tol=1e-7):
                     raise ValueError(f"Stage 3 shadow replay ledger parity failed on {field}: {st[field]} != {base_trading[field]}")
-        probe_rows = np.asarray(raw[-2][4], dtype=np.float64)
     finally:
         engine.close()
 
@@ -765,6 +804,8 @@ def run_stage3_shadow_audit(
             "shadow_decisions": shadow_decisions,
             "shadow_max_ops": shadow_max_ops,
             "probe_rows": probe_rows,
+            "audited_probe_rows": audited_probe_rows,
+            "boundary_stats": boundary_stats,
             "inverse": inverse,
             "unique_probes": unique_probes,
         }
@@ -1239,6 +1280,10 @@ def run_models_on_arrays(
     enable_empirical_v2_analytics: bool = False,
     isolation_records: list[dict[str, Any]] | None = None,
     curves_out_path: Path | None = None,
+    maker_l1_bid: np.ndarray | None = None,
+    maker_l1_ask: np.ndarray | None = None,
+    maker_l1_bid_qty: np.ndarray | None = None,
+    maker_l1_ask_qty: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Run all configured models & research stages (1, 2, 3, 4, 5A, 5B, 5C) on one converted day.
 
@@ -1558,7 +1603,10 @@ def run_models_on_arrays(
             trading["position_mean_contracts"] = pos_mean_c
             trading["pos_std_over_order_qty"] = pos_std_c / scenario["qty"]
             trading["mean_abs_inventory_contracts"] = float(raw[23]) / active_duration_s
-            trading["rms_inventory_contracts"] = math.sqrt(max(0.0, float(raw[24])) / active_duration_s)
+            rms_inv_c = math.sqrt(max(0.0, float(raw[24])) / active_duration_s)
+            trading["rms_inventory_contracts"] = rms_inv_c
+            trading["rms_inventory_over_order_qty"] = rms_inv_c / float(scenario["qty"])
+            trading["rms_inventory_notional_usdt"] = rms_inv_c * float(scenario["ctval"]) * float(scenario["pretrade_mid_usdt"])
             trading["max_abs_position_base"] = float(trading["max_abs_position_contracts"]) * scenario["ctval"]
             trading["end_position_base"] = float(trading["end_position_contracts"]) * scenario["ctval"]
             trading["active_inventory_samples"] = int(len(records))
@@ -1737,7 +1785,57 @@ def run_models_on_arrays(
         finally:
             engine.close()
 
-    # Stage 3 shadow audit on baseline `glft`
+    # Optional Frozen Public Signal Sequence pass (Scheme B causal public signal & engine duty cycle)
+    frozen_seq: tuple[Any, ...] | None = None
+    frozen_signal_summary: dict[str, Any] | None = None
+    frozen_pass_elapsed = 0.0
+    if enable_empirical_v2_analytics:
+        import btc_direction_controls as bdc
+        t_frz = time.time()
+        frz_engine = ROIVectorMarketDepthBacktest([make_asset()])
+        frz_iso_arr = (
+            iso_iv_arr if iso_iv_arr is not None else np.empty((0, 2), dtype=np.int64)
+        )
+        try:
+            frozen_seq = bdc.freeze_public_signal_sequence_numba(
+                frz_engine,
+                binance_visible_ns,
+                binance_mid,
+                trade_steps,
+                grid,
+                basis,
+                sigma,
+                scenario["tick"],
+                int(scenario["quote_tick_mult"]),
+                trade_stop_ns,
+                shared_start,
+                str(strat["fit_mode"]),
+                str(strat["cross_timestamp_tie_mode"]),
+                frz_iso_arr,
+                True,
+            )
+        finally:
+            frz_engine.close()
+        frozen_pass_elapsed = round(time.time() - t_frz, 2)
+        frozen_signal_summary = bdc.summarize_frozen_signal_sequence(
+            frozen_seq, date_utc, cfg["base_symbol"]
+        )
+        durs = frozen_signal_summary["durations_seconds"]
+        trad_non_iso_s = float(durs["evaluable_s"]) + float(durs["stale_or_invalid_s"])
+        durs["tradable_non_isolated_s"] = round(trad_non_iso_s, 6)
+        durs["duty_cycle_over_tradable"] = (
+            float(durs["active_s"]) / trad_non_iso_s if trad_non_iso_s > 0.0 else None
+        )
+        print(
+            "FROZEN_PUBLIC_SIGNAL_DONE", date_utc, cfg["base_symbol"],
+            f"sha={frozen_signal_summary['sequence_sha256'][:12]}",
+            f"ep={frozen_signal_summary['episodes']['total_continuous_episodes']}",
+            f"engine_duty={durs['duty_cycle_over_evaluable']}",
+            f"elapsed={frozen_pass_elapsed}s",
+            flush=True,
+        )
+
+    # Stage 3 shadow audit on baseline `glft` (uses audited unified shadow replay under Scheme B)
     stage3_report: dict[str, Any]
     stage3_classified: dict[str, Any] | None = None
     shadow_extras: dict[str, Any] | None = None
@@ -1762,6 +1860,8 @@ def run_models_on_arrays(
             guard_ns=guard_ns,
             min_cancel_ns=min_requote_ns,
             return_raw_extras=enable_empirical_v2_analytics,
+            frozen_signal_arrays=frozen_seq,
+            strict_warmup_ns=trade_start_ns,
         )
         if enable_empirical_v2_analytics:
             stage3_classified, stage3_report, shadow_extras = s3_res
@@ -1776,15 +1876,19 @@ def run_models_on_arrays(
     else:
         stage3_report = {"status": "skipped", "executed": False}
 
-    # Optional Empirical v2 Analytics (Paper 5.1, 5.2 stratification, 5.3 toxicity & shared/unique fills, 5D shadow parity)
+    # Optional Empirical v2 Analytics (Scheme B Audited Evaluation + 8-Horizon Dual-Clock + Market Microstructure)
     empirical_v2: dict[str, Any] | None = None
     if enable_empirical_v2_analytics:
+        import btc_short_horizon_and_random_pause as bsrp
         from bybit_empirical_analytics import (
             annotate_isolation_records,
+            build_audited_annotated_3h_from_8h,
             build_compact_day_curves,
             classify_fills_four_way_from_probes,
+            classify_fills_from_frozen_sequence_causal,
             compute_common_signal_stratification,
             compute_glft_severe_thresholds,
+            compute_market_microstructure_metrics,
             compute_native_bbo_signal_health,
             compute_shared_and_unique_fills,
             compute_toxicity_diagnostics,
@@ -1792,7 +1896,11 @@ def run_models_on_arrays(
             verify_shadow_replay_full_parity,
         )
 
+        assert frozen_seq is not None and frozen_signal_summary is not None
         t_emp = time.time()
+        annotated_iso_recs = annotate_isolation_records(isolation_records or [])
+        channel_ivs = bsrp.build_channel_interval_sets(annotated_iso_recs)
+
         print("EMPIRICAL_V2_SIGNAL_HEALTH_START", date_utc, cfg["base_symbol"], flush=True)
         signal_health = compute_native_bbo_signal_health(
             date_utc=date_utc,
@@ -1817,46 +1925,52 @@ def run_models_on_arrays(
             flush=True,
         )
 
-        # Order-independent Common Public Signal pass (cap=0 feed-only, shadow_gate=True)
-        # Probed at the union of all 4 core models' theoretical pre-fill cancel deadlines.
-        all_deadlines_list = [
-            np.asarray(v["fills"]["exchange_timestamp_ns"], dtype=np.int64) - int(order_entry_ns) - int(guard_ns)
-            for v in internal_artifacts.values()
-            if len(v["fills"]["side"]) > 0
-        ]
-        if all_deadlines_list:
-            union_probes = np.unique(np.concatenate(all_deadlines_list))
-            t_cp = time.time()
-            cp_engine = ROIVectorMarketDepthBacktest([make_asset()])
-            cp_diag = np.zeros(12, dtype=np.float64)
-            try:
-                cp_raw = run_core_glft(
-                    cp_engine, binance_visible_ns, binance_mid, trade_steps,
-                    0.0, grid, basis, sigma, 0, scenario["gamma_code"],
-                    scenario["tick"], scenario["ctval"], scenario["qty"], 0.0,
-                    None, trade_stop_ns, union_probes, True,
-                    diagnostics=cp_diag,
-                    **core_options,
-                )
-                common_probe_rows = np.asarray(cp_raw[-2][4], dtype=np.float64)
-            finally:
-                cp_engine.close()
-            common_pass_elapsed = round(time.time() - t_cp, 2)
-        else:
-            union_probes = np.empty(0, dtype=np.int64)
-            common_probe_rows = np.empty((0, 25), dtype=np.float64)
-            common_pass_elapsed = 0.0
+        # Uniform target-market BBO microstructure metrics (spread median, msg vs true quote-change rate, 1s vol)
+        market_microstructure = compute_market_microstructure_metrics(
+            date_utc=date_utc,
+            symbol=cfg["base_symbol"],
+            maker_l1_local_ns=m_loc,
+            maker_l1_mid=m_mid,
+            maker_l1_bid=maker_l1_bid,
+            maker_l1_ask=maker_l1_ask,
+            maker_l1_bid_qty=maker_l1_bid_qty,
+            maker_l1_ask_qty=maker_l1_ask_qty,
+            trade_start_ns=trade_start_ns,
+            trade_stop_ns=trade_stop_ns,
+            maker_invalid_intervals=channel_ivs["maker_invalid_intervals"],
+        )
 
+        # Causal at-deadline 4-way classification for all 4 core models against the frozen public signal
         common_classified_by_model: dict[str, dict[str, Any]] = {}
         for mname, art in internal_artifacts.items():
-            mf = art["fills"]
-            if len(mf["side"]) > 0:
-                m_dl = np.asarray(mf["exchange_timestamp_ns"], dtype=np.int64) - int(order_entry_ns) - int(guard_ns)
-                m_inv = np.searchsorted(union_probes, m_dl)
-            else:
-                m_inv = np.empty(0, dtype=np.int64)
-            common_classified_by_model[mname] = classify_fills_four_way_from_probes(
-                mf, common_probe_rows, m_inv,
+            common_classified_by_model[mname] = classify_fills_from_frozen_sequence_causal(
+                art["fills"],
+                frozen_seq[0],
+                frozen_seq[2],
+                frozen_seq[3],
+                frozen_seq[4],
+                frozen_seq[7],
+                frozen_seq[8],
+                order_entry_latency_ns=order_entry_ns,
+                guard_ns=guard_ns,
+                trade_start_ns=trade_start_ns,
+                isolation_intervals=active_iso_list,
+            )
+
+        # Audited Section 2.1 (unified shadow quote + causal read-order + price match) & 2.3 (warmup boundary)
+        shadow_full_parity: dict[str, Any] = {"parity_verified": False, "reason": "stage3_not_run"}
+        audit_2_1_and_2_3: dict[str, Any] | None = None
+        shadow_legacy_4way_glft: dict[str, Any] | None = None
+        if shadow_extras is not None and "glft" in internal_artifacts:
+            glft_art = internal_artifacts["glft"]
+            assert shadow_extras.get("audited_probe_rows") is not None
+            assert shadow_extras.get("boundary_stats") is not None
+            audit_2_1_and_2_3 = bsrp.audit_shadow_quote_and_cancel_opportunity(
+                fills=glft_art["fills"],
+                legacy_probe_rows=shadow_extras["probe_rows"],
+                audited_probe_rows=shadow_extras["audited_probe_rows"],
+                inverse=shadow_extras["inverse"],
+                boundary_stats=shadow_extras["boundary_stats"],
                 order_entry_latency_ns=order_entry_ns,
                 guard_ns=guard_ns,
                 min_cancel_ns=min_requote_ns,
@@ -1864,13 +1978,42 @@ def run_models_on_arrays(
                 trade_start_ns=trade_start_ns,
                 isolation_intervals=active_iso_list,
             )
+            # Extend warmup boundary audit to verify zero fills before strict 600s across ALL 4 models
+            by_model_warmup: dict[str, Any] = {}
+            for mname, art in internal_artifacts.items():
+                mf = art["fills"]
+                nf = int(len(mf["side"]))
+                if nf > 0:
+                    pre_f = int(np.sum((mf["local_observed_ns"] < trade_start_ns) | (mf["exchange_timestamp_ns"] < trade_start_ns)))
+                    ff_obs = int(mf["local_observed_ns"][0])
+                    ff_exc = int(mf["exchange_timestamp_ns"][0])
+                    ff_off_ms = round((ff_obs - trade_start_ns) / 1e6, 6)
+                else:
+                    pre_f = 0
+                    ff_obs = -1
+                    ff_exc = -1
+                    ff_off_ms = None
+                by_model_warmup[mname] = {
+                    "fills": nf,
+                    "first_fill_observed_ns": ff_obs,
+                    "first_fill_exchange_ns": ff_exc,
+                    "first_fill_minus_strict_600s_ms": ff_off_ms,
+                    "fills_before_strict_600s": pre_f,
+                }
+            w_aud = audit_2_1_and_2_3["audit_2_3_warmup_boundary"]
+            w_aud["by_model_fills"] = by_model_warmup
+            w_aud["all_models_zero_pre_strict_600s_fills"] = all(
+                v["fills_before_strict_600s"] == 0 for v in by_model_warmup.values()
+            )
+            w_aud["strict_warmup_gate_passed"] = (
+                w_aud["decisions_before_strict_600s"] == 0
+                and w_aud["submits_before_strict_600s"] == 0
+                and w_aud["cancels_before_strict_600s"] == 0
+                and w_aud["fills_before_strict_600s"] == 0
+                and w_aud["all_models_zero_pre_strict_600s_fills"]
+            )
 
-        # 4-way classification from baseline shadow replay probe rows + 5D parity verification
-        shadow_full_parity: dict[str, Any] = {"parity_verified": False, "reason": "stage3_not_run"}
-        shadow_4way_glft: dict[str, Any] | None = None
-        if shadow_extras is not None and "glft" in internal_artifacts:
-            glft_art = internal_artifacts["glft"]
-            shadow_4way_glft = classify_fills_four_way_from_probes(
+            shadow_legacy_4way_glft = classify_fills_four_way_from_probes(
                 glft_art["fills"],
                 shadow_extras["probe_rows"],
                 shadow_extras["inverse"],
@@ -1893,24 +2036,68 @@ def run_models_on_arrays(
                 base_max_ops=glft_art["max_ops_per_sec"],
                 shadow_max_ops=shadow_extras["shadow_max_ops"],
                 common_glft_class=common_classified_by_model["glft"]["signal_class"],
-                shadow_glft_class=shadow_4way_glft["signal_class"],
+                shadow_glft_class=audit_2_1_and_2_3["audited_glft_signal_class"],
             )
             stage3_report["parity_verified"] = bool(shadow_full_parity["parity_verified"])
             stage3_report["full_5d_parity"] = shadow_full_parity
 
         mechanism_blocked = not bool(shadow_full_parity.get("parity_verified", False))
+
+        # Section 2.2 Channel-Aware 8-Horizon Dual-Clock Markout across all 4 core models
+        g_mid_clk = np.ascontiguousarray(m_mid[~exch_ahead_mask], dtype=np.float64) if exch_ahead_count else np.ascontiguousarray(m_mid, dtype=np.float64)
+        ann8_by_model: dict[str, dict[str, Any]] = {}
+        audited_annotated_by_model: dict[str, dict[str, np.ndarray]] = {}
+        for mname, art in internal_artifacts.items():
+            ann8 = bsrp.annotate_fills_8_horizons(
+                fills=art["fills"],
+                maker_local_ts=book_locals,
+                maker_local_mid=g_mid_clk,
+                maker_exch_ts=book_exchanges,
+                maker_exch_mid=g_mid_clk,
+                day_end_ns=int(day_end_ns),
+                ctval=scenario["ctval"],
+                channel_intervals=channel_ivs,
+            )
+            ann8_by_model[mname] = ann8
+            audited_annotated_by_model[mname] = build_audited_annotated_3h_from_8h(ann8, art["fills"])
+
+        glft_thresholds_8h = (
+            bsrp.compute_glft_8_horizon_thresholds(ann8_by_model["glft"])
+            if "glft" in ann8_by_model else {}
+        )
+        markout_8h_by_model: dict[str, Any] = {}
+        for mname, ann8 in ann8_by_model.items():
+            markout_8h_by_model[mname] = bsrp.summarize_8_horizon_model(
+                ann8=ann8,
+                signal_class=common_classified_by_model[mname]["signal_class"],
+                glft_thresholds_8h=glft_thresholds_8h,
+                include_age_strata=False,
+            )
+
+        # Audited Scheme B 3-horizon (100/500/1000ms) thresholds & stratification
         glft_thresholds = (
-            compute_glft_severe_thresholds(internal_artifacts["glft"]["annotated"])
-            if "glft" in internal_artifacts else {}
+            compute_glft_severe_thresholds(audited_annotated_by_model["glft"])
+            if "glft" in audited_annotated_by_model else {}
         )
         common_stratification = compute_common_signal_stratification(
             date_utc=date_utc,
             symbol=cfg["base_symbol"],
-            annotated_by_model={k: v["annotated"] for k, v in internal_artifacts.items()},
+            annotated_by_model=audited_annotated_by_model,
             classified_by_model=common_classified_by_model,
             glft_thresholds=glft_thresholds,
         )
 
+        # Legacy 3-horizon comparison baseline (preserved for explicit old-vs-new diff)
+        legacy_glft_thresholds = (
+            compute_glft_severe_thresholds(internal_artifacts["glft"]["annotated"])
+            if "glft" in internal_artifacts else {}
+        )
+        legacy_eval_comparison: dict[str, Any] = {
+            "legacy_glft_severe_thresholds": legacy_glft_thresholds,
+        }
+
+        toxicity_8h: dict[str, Any] = {}
+        shared_unique_8h: dict[str, Any] = {}
         if mechanism_blocked:
             toxicity_diag = {
                 "status": "blocked_by_shadow_parity_failure",
@@ -1927,38 +2114,70 @@ def run_models_on_arrays(
                 "reason": shadow_full_parity.get("reason"),
             }
         else:
-            # Share exact baseline `glft` classification between Section 5.4 and Section 6.3
-            assert shadow_4way_glft is not None
+            assert audit_2_1_and_2_3 is not None and shadow_extras is not None and shadow_legacy_4way_glft is not None
             glft_shared_cls = common_classified_by_model["glft"]
-            # Copy shadow-replay 5-criterion order-book cancel checks onto shared baseline dict
-            for ck in (
-                "open_order_present_in_local_engine",
-                "order_cancellable_in_local_engine",
-                "shadow_quote_would_change",
-                "side_action_rate_ready",
-                "order_price_matches_fill",
-                "theoretical_pre_fill_cancel_request",
-                "theoretical_pre_fill_cancel_and_price_matched",
-            ):
-                glft_shared_cls[ck] = shadow_4way_glft[ck]
+            glft_fills = internal_artifacts["glft"]["fills"]
+            n_g = int(len(glft_shared_cls["side"]))
+
+            # Extract audited unified-quote order-book cancel criteria from audited_probe_rows
+            if n_g > 0:
+                ap = shadow_extras["audited_probe_rows"][shadow_extras["inverse"]]
+                g_side = glft_shared_cls["side"]
+                g_dl = glft_shared_cls["order_request_deadline_ns"]
+                g_px = np.asarray(glft_fills["exec_price"], dtype=np.float64)
+                a_otick = np.where(g_side == 1, ap[:, 0], ap[:, 1])
+                a_nopen = np.where(g_side == 1, ap[:, 2], ap[:, 3])
+                a_ncan = np.where(g_side == 1, ap[:, 4], ap[:, 5])
+                a_uni_both = np.where(g_side == 1, ap[:, 13], ap[:, 14])
+                a_uni_def = np.where(g_side == 1, ap[:, 15], ap[:, 16])
+                a_act = np.where(g_side == 1, ap[:, 24], ap[:, 25])
+                aud_has_open = (a_nopen > 0.0) & np.isfinite(a_otick)
+                aud_has_cancel = (a_ncan > 0.0) & np.isfinite(a_otick)
+                aud_uni_both_chg = aud_has_cancel & np.isfinite(a_uni_both) & (a_otick != a_uni_both)
+                aud_uni_def_chg = aud_has_cancel & np.isfinite(a_uni_def) & (a_otick != a_uni_def)
+                aud_rate_ok = (g_dl - a_act) >= int(min_requote_ns)
+                aud_px_match = aud_has_open & np.isclose(
+                    a_otick * float(scenario["tick"]), g_px, rtol=0.0, atol=max(1e-9, 0.05 * scenario["tick"])
+                )
+                aud_thr = glft_shared_cls["threatened"]
+                aud_can_no_px = aud_thr & aud_has_cancel & aud_uni_both_chg & aud_rate_ok
+                aud_can_px = aud_can_no_px & aud_px_match
+                aud_def_can_px = aud_thr & aud_has_cancel & aud_uni_def_chg & aud_rate_ok & aud_px_match
+            else:
+                empty_b = np.empty(0, dtype=bool)
+                aud_has_open = aud_has_cancel = aud_uni_both_chg = aud_rate_ok = aud_px_match = empty_b
+                aud_can_no_px = aud_can_px = aud_def_can_px = empty_b
+
+            glft_shared_cls["open_order_present_in_local_engine"] = aud_has_open
+            glft_shared_cls["order_cancellable_in_local_engine"] = aud_has_cancel
+            glft_shared_cls["shadow_quote_would_change"] = aud_uni_both_chg
+            glft_shared_cls["side_action_rate_ready"] = aud_rate_ok
+            glft_shared_cls["order_price_matches_fill"] = aud_px_match
+            glft_shared_cls["theoretical_pre_fill_cancel_request"] = aud_can_no_px
+            glft_shared_cls["theoretical_pre_fill_cancel_and_price_matched"] = aud_can_px
 
             toxicity_diag = compute_toxicity_diagnostics(
                 date_utc=date_utc,
                 symbol=cfg["base_symbol"],
-                glft_annotated=internal_artifacts["glft"]["annotated"],
+                glft_annotated=audited_annotated_by_model["glft"],
                 glft_classified=glft_shared_cls,
                 glft_thresholds=glft_thresholds,
+            )
+            toxicity_8h = bsrp.compute_8_horizon_toxicity_diagnostics(
+                glft_ann8=ann8_by_model["glft"],
+                glft_signal_class=glft_shared_cls["signal_class"],
+                glft_thresholds_8h=glft_thresholds_8h,
             )
             shared_unique = compute_shared_and_unique_fills(
                 date_utc=date_utc,
                 symbol=cfg["base_symbol"],
-                glft_fills=internal_artifacts["glft"]["fills"],
-                glft_annotated=internal_artifacts["glft"]["annotated"],
+                glft_fills=glft_fills,
+                glft_annotated=audited_annotated_by_model["glft"],
                 glft_classified=glft_shared_cls,
                 signal_models={
                     k: {
                         "fills": v["fills"],
-                        "annotated": v["annotated"],
+                        "annotated": audited_annotated_by_model[k],
                         "classified": common_classified_by_model[k],
                     }
                     for k, v in internal_artifacts.items()
@@ -1966,35 +2185,58 @@ def run_models_on_arrays(
                 },
                 glft_thresholds=glft_thresholds,
             )
-            n_g = int(len(glft_shared_cls["side"]))
+            for mname, art in internal_artifacts.items():
+                if mname == "glft":
+                    continue
+                shared_unique_8h[mname] = bsrp.compute_8_horizon_shared_unique(
+                    glft_fills=glft_fills,
+                    glft_ann8=ann8_by_model["glft"],
+                    model_fills=art["fills"],
+                    model_ann8=ann8_by_model[mname],
+                    glft_thresholds_8h=glft_thresholds_8h,
+                )
+
             th = glft_shared_cls["threatened"]
             n_th = int(th.sum())
             cancel_opp_5 = {
+                "protocol": "audited_scheme_b_unified_quoted_ticks_causal",
                 "total_glft_fills": n_g,
                 "threatened_fills": n_th,
-                "open_order_present_among_threatened": int(np.sum(th & glft_shared_cls["open_order_present_in_local_engine"])),
-                "cancellable_among_threatened": int(np.sum(th & glft_shared_cls["order_cancellable_in_local_engine"])),
-                "quote_would_change_among_threatened": int(np.sum(th & glft_shared_cls["shadow_quote_would_change"])),
-                "rate_ready_among_threatened": int(np.sum(th & glft_shared_cls["side_action_rate_ready"])),
-                "price_matches_fill_among_threatened": int(np.sum(th & glft_shared_cls["order_price_matches_fill"])),
-                "theoretical_pre_fill_cancellable": int(np.sum(glft_shared_cls["theoretical_pre_fill_cancel_request"])),
-                "theoretical_pre_fill_cancellable_and_price_matched": int(
-                    np.sum(glft_shared_cls["theoretical_pre_fill_cancel_and_price_matched"])
-                ),
+                "open_order_present_among_threatened": int(np.sum(th & aud_has_open)),
+                "cancellable_among_threatened": int(np.sum(th & aud_has_cancel)),
+                "quote_would_change_among_threatened": int(np.sum(th & aud_uni_both_chg)),
+                "rate_ready_among_threatened": int(np.sum(th & aud_rate_ok)),
+                "price_matches_fill_among_threatened": int(np.sum(th & aud_px_match)),
+                "theoretical_pre_fill_cancellable": int(np.sum(aud_can_no_px)),
+                "theoretical_pre_fill_cancellable_and_price_matched": int(np.sum(aud_can_px)),
+                "theoretical_pre_fill_defensive_cancellable_and_price_matched": int(np.sum(aud_def_can_px)),
                 "theoretical_cancellable_fraction_of_threatened": (
-                    float(np.sum(glft_shared_cls["theoretical_pre_fill_cancel_request"]) / n_th)
-                    if n_th > 0 else None
+                    float(np.sum(aud_can_no_px) / n_th) if n_th > 0 else None
                 ),
                 "theoretical_cancellable_and_price_matched_fraction_of_threatened": (
-                    float(np.sum(glft_shared_cls["theoretical_pre_fill_cancel_and_price_matched"]) / n_th)
-                    if n_th > 0 else None
+                    float(np.sum(aud_can_px) / n_th) if n_th > 0 else None
+                ),
+                "theoretical_defensive_cancellable_and_price_matched_fraction_of_threatened": (
+                    float(np.sum(aud_def_can_px) / n_th) if n_th > 0 else None
                 ),
             }
+
+            # Legacy toxicity & cancel-opp comparison (Run 47111165444 protocol)
+            legacy_tox = compute_toxicity_diagnostics(
+                date_utc=date_utc,
+                symbol=cfg["base_symbol"],
+                glft_annotated=internal_artifacts["glft"]["annotated"],
+                glft_classified=shadow_legacy_4way_glft,
+                glft_thresholds=legacy_glft_thresholds,
+            )
+            legacy_eval_comparison["legacy_toxicity_diagnostics"] = legacy_tox
+            legacy_eval_comparison["legacy_cancel_opp_summary"] = audit_2_1_and_2_3[
+                "audit_2_1_shadow_quote_and_cancel_opp"
+            ]["cancel_opportunity_reverification"]
 
         glft_cal_summary = summarize_calibration_trace(
             models_out.get("glft", {}).get("calibration_trace") or []
         )
-        annotated_iso_recs = annotate_isolation_records(isolation_records or [])
         iso_by_model = {
             mname: {
                 "windows_count": int((mobj.get("isolation_audit") or {}).get("isolation_windows_count", 0)),
@@ -2011,7 +2253,7 @@ def run_models_on_arrays(
         if curves_out_path is not None:
             curves_dict = build_compact_day_curves(
                 models_records={k: v["records"] for k, v in internal_artifacts.items()},
-                annotated_by_model={k: v["annotated"] for k, v in internal_artifacts.items()},
+                annotated_by_model=audited_annotated_by_model,
                 classified_by_model=common_classified_by_model,
                 ctval=scenario["ctval"],
                 day_start_ns=int(day_start_ns),
@@ -2021,16 +2263,38 @@ def run_models_on_arrays(
             curves_saved_path = str(curves_out_path)
 
         empirical_v2 = {
+            "evaluation_protocol": "audited_scheme_b_v2",
             "elapsed_s": round(time.time() - t_emp, 2),
-            "common_public_signal_pass_elapsed_s": common_pass_elapsed,
-            "common_public_signal_unique_probes": int(len(union_probes)),
+            "common_public_signal_pass_elapsed_s": frozen_pass_elapsed,
+            "common_public_signal_unique_probes": int(len(frozen_seq[0])),
+            "frozen_public_signal": frozen_signal_summary,
             "signal_health_native_bbo": signal_health,
+            "market_microstructure": market_microstructure,
             "shadow_full_5d_parity": shadow_full_parity,
             "mechanism_analysis_blocked": mechanism_blocked,
             "common_signal_stratification": common_stratification,
             "toxicity_diagnostics": toxicity_diag,
             "theoretical_cancel_opportunity_5criteria": cancel_opp_5,
             "shared_and_unique_fills": shared_unique,
+            "audited_eval_v2": {
+                "audit_2_1_shadow_quote_and_cancel_opp": (
+                    audit_2_1_and_2_3["audit_2_1_shadow_quote_and_cancel_opp"]
+                    if audit_2_1_and_2_3 is not None else None
+                ),
+                "audit_2_3_warmup_boundary": (
+                    audit_2_1_and_2_3["audit_2_3_warmup_boundary"]
+                    if audit_2_1_and_2_3 is not None else None
+                ),
+                "channel_intervals": {
+                    k: [[int(s), int(e)] for s, e in v]
+                    for k, v in channel_ivs.items()
+                },
+                "glft_thresholds_8h": glft_thresholds_8h,
+                "markout_8h_by_model": markout_8h_by_model,
+                "toxicity_8h": toxicity_8h,
+                "shared_unique_8h": shared_unique_8h,
+            },
+            "legacy_eval_comparison": legacy_eval_comparison,
             "glft_calibration_trajectory": glft_cal_summary,
             "isolation_provenance": {
                 "shared_four_model_isolation_windows_identical": all_models_same_iso_windows,
@@ -2042,6 +2306,7 @@ def run_models_on_arrays(
         }
         print(
             "EMPIRICAL_V2_DONE", date_utc, cfg["base_symbol"],
+            f"protocol=audited_scheme_b_v2",
             f"shadow_5d_parity={shadow_full_parity.get('parity_verified')}",
             f"blocked={mechanism_blocked}",
             f"elapsed={empirical_v2['elapsed_s']}s",

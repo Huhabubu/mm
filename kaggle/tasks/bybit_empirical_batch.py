@@ -483,6 +483,7 @@ def _run_one_market_day(
     conv_sha: str,
     out_days_dir: Path,
     cache_input_dir: Path | None = None,
+    reference_map: dict[tuple[str, str, str], dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     from tokyo_l2_eligibility import build_strategy_isolation_intervals
     from tokyo_l2_research_stages import run_models_on_arrays
@@ -534,6 +535,13 @@ def _run_one_market_day(
         anom_diag["isolation_intervals"] = iso_records
 
         arrays = ub._load_converted_arrays(prep["artifacts"])
+        import numpy as np
+        with np.load(prep["artifacts"]["follower_l1_bbo"], allow_pickle=False) as zl:
+            maker_l1_bid = zl["bid_px"].copy() if "bid_px" in zl.files else None
+            maker_l1_ask = zl["ask_px"].copy() if "ask_px" in zl.files else None
+            maker_l1_bid_qty = zl["bid_qty"].copy() if "bid_qty" in zl.files else None
+            maker_l1_ask_qty = zl["ask_qty"].copy() if "ask_qty" in zl.files else None
+
         research = run_models_on_arrays(
             config=cfg,
             date_utc=date_utc,
@@ -553,10 +561,25 @@ def _run_one_market_day(
             enable_empirical_v2_analytics=True,
             isolation_records=iso_records,
             curves_out_path=curves_path,
+            maker_l1_bid=maker_l1_bid,
+            maker_l1_ask=maker_l1_ask,
+            maker_l1_bid_qty=maker_l1_bid_qty,
+            maker_l1_ask_qty=maker_l1_ask_qty,
         )
+
+        ref_check = None
+        if reference_map is not None:
+            ref_check = _verify_day_against_reference(date_utc, sym, research, reference_map)
+            if not ref_check["passed"]:
+                raise RuntimeError(
+                    f"TRADING-PATH PARITY FAILURE vs historical reference on ({date_utc}, {sym}): "
+                    f"{json.dumps(ref_check['diffs'], ensure_ascii=False)}"
+                )
+            print("REFERENCE_TRADING_PATH_VERIFIED", date_utc, sym, f"models={len(ref_check['models_checked'])}", flush=True)
 
         day_summary = {
             "schema": "bybit_empirical_v2_day_summary",
+            "evaluation_protocol": "audited_scheme_b_v2",
             "status": "complete",
             "date_utc": date_utc,
             "symbol": sym,
@@ -569,18 +592,256 @@ def _run_one_market_day(
             "cache": prep["cache"],
             "qa_day_info": prep["qa_day_info"],
             "anomalies": anom_diag,
+            "reference_parity_check": ref_check,
             "research": research,
         }
         _write_json(summary_path, day_summary)
+        w_gate = (
+            (research["empirical_v2"].get("audited_eval_v2") or {})
+            .get("audit_2_3_warmup_boundary", {})
+            .get("strict_warmup_gate_passed")
+        )
         print(
             "MARKET_DAY_COMPLETE", date_utc, sym,
             f"elapsed_s={day_summary['elapsed_s']}",
             f"rss_mb={day_summary['peak_rss_mb']}",
             f"iso_windows={len(iso_records)}",
             f"shadow_5d={research['empirical_v2']['shadow_full_5d_parity']['parity_verified']}",
+            f"warmup_strict_ok={w_gate}",
             flush=True,
         )
         return day_summary
+    finally:
+        shutil.rmtree(day_scratch, ignore_errors=True)
+        gc.collect()
+
+
+def _load_reference_map(ref_path: Path) -> dict[tuple[str, str, str], dict[str, Any]]:
+    """Load historical official trading-path reference metrics from JSON or CSV."""
+    p = _resolve_repo_file(ref_path)
+    out: dict[tuple[str, str, str], dict[str, Any]] = {}
+    if p.suffix.lower() == ".json":
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        sym = str(doc.get("symbol") or "").upper()
+        for dt, m_dict in (doc.get("models_by_date") or {}).items():
+            for mname, vals in m_dict.items():
+                out[(str(dt), sym, str(mname))] = dict(vals)
+        return out
+    with p.open("r", encoding="utf-8", newline="") as fh:
+        for row in csv.DictReader(fh):
+            key = (str(row["date_utc"]), str(row["symbol"]).upper(), str(row["model"]))
+            out[key] = dict(row)
+    return out
+
+
+def _verify_day_against_reference(
+    date_utc: str,
+    symbol: str,
+    research: dict[str, Any],
+    ref_map: dict[tuple[str, str, str], dict[str, Any]],
+) -> dict[str, Any]:
+    """Verify strict trading-path invariance against a historical official run."""
+    import math
+    s5a_map = {r["model"]: r for r in (research.get("stage5a") or {}).get("table") or ()}
+    s1_map = (research.get("stage1") or {}).get("models") or {}
+    models_map = research.get("models") or {}
+    diffs: dict[str, dict[str, Any]] = {}
+    checked: list[str] = []
+
+    for mname, mobj in models_map.items():
+        ref = ref_map.get((date_utc, symbol.upper(), mname))
+        if ref is None:
+            continue
+        checked.append(mname)
+        r5a = s5a_map[mname]
+        r1 = s1_map[mname]
+        tr = mobj["trading"]
+        m_diffs: dict[str, Any] = {}
+
+        int_checks = [
+            ("fills", int(r5a["fills"]), ("fills",)),
+            ("buy_fills", int(r5a["buy_fills"]), ("buy_fills",)),
+            ("sell_fills", int(r5a["sell_fills"]), ("sell_fills",)),
+            ("submissions", int(r5a["submits"]), ("submissions", "submits")),
+            ("cancel_requests", int(r5a["cancels"]), ("cancel_requests", "cancels")),
+            ("max_ops_per_sec", int(r5a["max_order_ops_per_s"]), ("max_ops_per_sec", "max_ops_per_s")),
+            ("decisions", int(mobj["decisions"]), ("decisions",)),
+        ]
+        for label, actual_i, keys in int_checks:
+            for rk in keys:
+                if rk in ref and ref[rk] not in (None, ""):
+                    exp_i = int(float(ref[rk]))
+                    if actual_i != exp_i:
+                        m_diffs[label] = {"actual": actual_i, "reference": exp_i, "diff": actual_i - exp_i}
+                    break
+
+        float_checks = [
+            ("turnover_usdt", float(r5a["turnover_usdt"]), ("turnover_usdt",), 1e-4),
+            ("gross_marked_pnl_usdt", float(r5a["gross_marked_pnl_usdt"]), ("gross_marked_pnl_usdt", "gross_pnl_usdt"), 1e-5),
+            ("net_marked_pnl_usdt_2bps", float(tr["net_marked_pnl_usdt_2bps"]), ("net_marked_pnl_usdt_2bps", "net_pnl_plus2bps_usdt"), 1e-5),
+            ("fee_usdt_2bps", float(tr["fee_usdt_2bps"]), ("fee_usdt_2bps",), 1e-5),
+            ("balance_usdt", float(tr["balance_usdt"]), ("balance_usdt",), 1e-5),
+            ("end_position_contracts", float(r5a["end_position_contracts"]), ("end_position_contracts",), 1e-9),
+            ("rms_inventory_contracts", float(r5a["rms_inventory_contracts"]), ("rms_inventory_contracts",), 1e-7),
+            ("max_abs_position_contracts", float(r5a["max_abs_position_contracts"]), ("max_abs_position_contracts",), 1e-9),
+            ("spread_capture_a_usdt", float(r1["spread_capture_usdt"]), ("spread_capture_a_usdt",), 1e-5),
+            ("inventory_pnl_a_usdt", float(r1["inventory_price_pnl_usdt"]), ("inventory_pnl_a_usdt",), 1e-5),
+        ]
+        for label, actual_f, keys, tol in float_checks:
+            for rk in keys:
+                if rk in ref and ref[rk] not in (None, ""):
+                    exp_f = float(ref[rk])
+                    if not math.isclose(actual_f, exp_f, rel_tol=0.0, abs_tol=tol):
+                        m_diffs[label] = {"actual": actual_f, "reference": exp_f, "diff": actual_f - exp_f}
+                    break
+        if m_diffs:
+            diffs[mname] = m_diffs
+
+    return {
+        "date_utc": date_utc,
+        "symbol": symbol.upper(),
+        "models_checked": checked,
+        "passed": len(checked) > 0 and len(diffs) == 0,
+        "diffs": diffs,
+    }
+
+
+def _run_market_stats_only_day(
+    *,
+    date_utc: str,
+    symbol: str,
+    meta_cache: PerDateMetadataCache,
+    inv_map: dict[tuple[str, str, str], dict[str, str]],
+    audit_gap_rows: list[dict[str, Any]],
+    remote_cache: Any,
+    conv_sha: str,
+    out_stats_dir: Path,
+    cache_input_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Read-only v2 maker-cache scan for uniform market microstructure statistics (ZERO strategy replay)."""
+    import numpy as np
+    from bybit_empirical_analytics import annotate_isolation_records, compute_market_microstructure_metrics
+    import btc_short_horizon_and_random_pause as bsrp
+    from tokyo_l2_bt_cache import compute_exchange_cache_key, source_partitions_digest, verify_exchange_cache_dir
+    from tokyo_l2_bt_fetch import day_start_s
+    from tokyo_l2_eligibility import assert_not_holdout_date, build_strategy_isolation_intervals
+    from tokyo_l2_exchange_adapters import contract_spec_digest, load_live_contract_from_meta
+
+    t0 = time.time()
+    assert_not_holdout_date(date_utc, stage5c_authorized=False)
+    sym = symbol.upper()
+    mak_native = f"{sym}USDT"
+    day_start_ns = day_start_s(date_utc) * ub.NS
+    day_end_ns = day_start_ns + ub.DAY_NS
+    trade_start_ns = day_start_ns + 600 * ub.NS
+    trade_stop_ns = min(day_end_ns, trade_start_ns + 1430 * 60 * ub.NS)
+    conv_ver = "stream_convert_v3_v2"
+    tier = "formal"
+
+    mak_inv = inv_map[(date_utc, MAKING_EXCHANGE, sym)]
+    expected_mak_key = str(mak_inv["cache_key"]).strip()
+    mak_seed_sha = str(mak_inv.get("cross_day_seed_sha256") or "").strip() or None
+
+    sig_cands = meta_cache.get_cands(date_utc, SIGNAL_EXCHANGE)
+    mak_cands = meta_cache.get_cands(date_utc, MAKING_EXCHANGE)
+    run_id, _ = meta_cache.get_qa(date_utc)
+    cands_by_window: dict[str, list[dict[str, Any]]] = {}
+    for c in sig_cands + mak_cands:
+        cands_by_window.setdefault(str(c["window_id"]), []).append(c)
+    protocol_audit = ub._audit_staged_protocol(cands_by_window, run_id, SIGNAL_EXCHANGE, MAKING_EXCHANGE, sym)
+
+    meta_dir, _ = meta_cache.get_meta_dir(date_utc)
+    live = load_live_contract_from_meta(
+        ub.REMOTE, meta_dir, MAKING_EXCHANGE, mak_native, day_start_ns,
+        quote_tick_mult=1, hbt_tick_size_override=None,
+    )
+    spec_sha = contract_spec_digest(live["contract"])
+    mak_src_sha = source_partitions_digest(mak_cands)
+    mak_key = compute_exchange_cache_key(
+        exchange=MAKING_EXCHANGE, cache_role="maker_market", base_symbol=sym, date_utc=date_utc,
+        source_sha256=mak_src_sha, converter_sha256=conv_sha, converter_version=conv_ver,
+        contract_spec_sha256=spec_sha, tier=tier, cross_day_seed_sha256=mak_seed_sha,
+    )
+    if mak_key != expected_mak_key:
+        raise RuntimeError(f"STRICT CACHE KEY MISMATCH (market_stats_only) for ({date_utc}, {sym}): {mak_key} != {expected_mak_key}")
+
+    day_scratch = ub.SCRATCH / f"mstats_{date_utc}_{sym}"
+    day_scratch.mkdir(parents=True, exist_ok=True)
+    try:
+        local_dst = day_scratch / f"v2_maker_market_{mak_key}"
+        mak_dir = None
+        mak_man = None
+        if cache_input_dir is not None:
+            for cand_dir in (
+                Path(cache_input_dir) / MAKING_EXCHANGE / sym / date_utc / mak_key,
+                Path(cache_input_dir) / mak_key,
+            ):
+                ok, _, man = verify_exchange_cache_dir(
+                    cand_dir, exchange=MAKING_EXCHANGE, cache_role="maker_market", base_symbol=sym,
+                    date_utc=date_utc, source_sha256=mak_src_sha, converter_sha256=conv_sha,
+                    converter_version=conv_ver, contract_spec_sha256=spec_sha, tier=tier,
+                    cross_day_seed_sha256=mak_seed_sha,
+                )
+                if ok and man is not None:
+                    mak_dir, mak_man = cand_dir, man
+                    break
+        if mak_dir is None:
+            ok_r, r_reason, r_man, _ = remote_cache.try_fetch_verified_exchange_cache(
+                local_dst, exchange=MAKING_EXCHANGE, cache_role="maker_market", base_symbol=sym,
+                date_utc=date_utc, source_sha256=mak_src_sha, converter_sha256=conv_sha,
+                converter_version=conv_ver, contract_spec_sha256=spec_sha, tier=tier,
+                cross_day_seed_sha256=mak_seed_sha,
+            )
+            if not (ok_r and r_man is not None):
+                raise RuntimeError(f"STRICT CACHE MISS (market_stats_only) {date_utc} {sym}: {r_reason}")
+            mak_dir, mak_man = local_dst, r_man
+
+        mak_report = json.loads((mak_dir / mak_man["aux_files"]["stream_report"]["file"]).read_text(encoding="utf-8"))
+        _, iso_records = build_strategy_isolation_intervals(
+            signal_exchange=SIGNAL_EXCHANGE, making_exchange=MAKING_EXCHANGE, base_symbol=sym,
+            day_start_ns=day_start_ns, day_end_ns=day_end_ns,
+            stream_report=mak_report,
+            protocol_intervals=protocol_audit.get("strategy_channel_intervals") or [],
+            audit_gap_rows=audit_gap_rows, date_utc=date_utc,
+            unplanned_recovery_ns=1_000_000_000, planned_recovery_ns=500_000_000,
+            include_planned_depth_clears=True,
+        )
+        annotated_iso = annotate_isolation_records(iso_records)
+        channel_ivs = bsrp.build_channel_interval_sets(annotated_iso)
+
+        l1_path = mak_dir / mak_man["artifacts"]["follower_l1_bbo"]["file"]
+        with np.load(l1_path, allow_pickle=False) as zl:
+            m_loc = zl["local_ts_ns"].copy()
+            m_mid = zl["mid_px"].copy()
+            m_bid = zl["bid_px"].copy() if "bid_px" in zl.files else None
+            m_ask = zl["ask_px"].copy() if "ask_px" in zl.files else None
+            m_bqty = zl["bid_qty"].copy() if "bid_qty" in zl.files else None
+            m_aqty = zl["ask_qty"].copy() if "ask_qty" in zl.files else None
+
+        mstats = compute_market_microstructure_metrics(
+            date_utc=date_utc, symbol=sym,
+            maker_l1_local_ns=m_loc, maker_l1_mid=m_mid,
+            maker_l1_bid=m_bid, maker_l1_ask=m_ask,
+            maker_l1_bid_qty=m_bqty, maker_l1_ask_qty=m_aqty,
+            trade_start_ns=trade_start_ns, trade_stop_ns=trade_stop_ns,
+            maker_invalid_intervals=channel_ivs["maker_invalid_intervals"],
+        )
+        payload = {
+            "schema": "bybit_market_stats_readonly_day",
+            "status": "complete",
+            "date_utc": date_utc,
+            "symbol": sym,
+            "strategy_executed": False,
+            "maker_cache_key": mak_key,
+            "cross_day_seed_sha256": mak_seed_sha,
+            "converter_sha256": conv_sha,
+            "elapsed_s": round(time.time() - t0, 2),
+            "market_microstructure": mstats,
+        }
+        out_path = out_stats_dir / f"{date_utc}_{sym}_market_stats.json"
+        _write_json(out_path, payload)
+        print("MARKET_STATS_ONLY_DONE", date_utc, sym, f"elapsed_s={payload['elapsed_s']}", flush=True)
+        return payload
     finally:
         shutil.rmtree(day_scratch, ignore_errors=True)
         gc.collect()
@@ -599,6 +860,9 @@ def run_empirical_job(
     cache_input_dir: Path | None = None,
     cache_rclone_conf: Path | None = None,
     skip_kaggle_setup: bool = False,
+    skip_pairs: list[str] | None = None,
+    reference_path: Path | None = None,
+    market_stats_only_symbols: list[str] | None = None,
 ) -> dict[str, Any]:
     ub._ensure_sys_path()
     out_dir = Path(out_dir)
@@ -718,7 +982,25 @@ def run_empirical_job(
                 ("2026-11-26", "DOGE"),
             ]
         else:
-            targets = [(d, s.upper()) for s in symbols for d in dates]
+            skip_set: set[tuple[str, str]] = set()
+            for item in (skip_pairs or []):
+                tok = str(item).strip()
+                if not tok:
+                    continue
+                sep = ":" if ":" in tok else "_"
+                d_part, s_part = tok.split(sep, 1)
+                skip_set.add((d_part.strip(), s_part.strip().upper()))
+            targets = [
+                (d, s.upper())
+                for s in symbols
+                for d in dates
+                if (d, s.upper()) not in skip_set
+            ]
+
+        reference_map = _load_reference_map(reference_path) if reference_path is not None else None
+        progress["reference_path"] = str(reference_path) if reference_path is not None else None
+        progress["skip_pairs"] = list(skip_pairs or [])
+        progress["market_stats_only"] = {}
 
         completed = 0
         failed = 0
@@ -746,6 +1028,7 @@ def run_empirical_job(
                     conv_sha=conv_sha,
                     out_days_dir=out_days_dir,
                     cache_input_dir=cache_input_dir,
+                    reference_map=reference_map,
                 )
                 progress["market_days"][key] = _compact_day_index_entry(day_sum, summary_path.name, curves_path.name)
                 completed += 1
@@ -761,12 +1044,49 @@ def run_empirical_job(
                 print("MARKET_DAY_FAILED", dt, sym, f"{type(exc).__name__}: {exc}", flush=True)
             _write_json(prog_path, progress)
 
+        mstats_completed = 0
+        mstats_failed = 0
+        if market_stats_only_symbols:
+            out_stats_dir = out_dir / "market_stats"
+            out_stats_dir.mkdir(parents=True, exist_ok=True)
+            for sym_raw in market_stats_only_symbols:
+                sym = str(sym_raw).upper()
+                for dt in dates:
+                    key = f"{dt}_{sym}"
+                    try:
+                        ms_res = _run_market_stats_only_day(
+                            date_utc=dt,
+                            symbol=sym,
+                            meta_cache=meta_cache,
+                            inv_map=inv_map,
+                            audit_gap_rows=audit_gap_rows,
+                            remote_cache=remote_cache,
+                            conv_sha=conv_sha,
+                            out_stats_dir=out_stats_dir,
+                            cache_input_dir=cache_input_dir,
+                        )
+                        progress["market_stats_only"][key] = {
+                            "status": "complete",
+                            "file": f"market_stats/{key}_market_stats.json",
+                            "maker_cache_key": ms_res["maker_cache_key"],
+                            "elapsed_s": ms_res["elapsed_s"],
+                        }
+                        mstats_completed += 1
+                    except Exception as exc:
+                        mstats_failed += 1
+                        progress["market_stats_only"][key] = {
+                            "status": "failed",
+                            "error": f"{type(exc).__name__}: {exc}"[:2000],
+                        }
+                        print("MARKET_STATS_ONLY_FAILED", dt, sym, f"{type(exc).__name__}: {exc}", flush=True)
+                    _write_json(prog_path, progress)
+
         if mode == "focused_acceptance":
             checks = _evaluate_focused_acceptance(progress, out_days_dir)
             progress["acceptance_checks"] = checks
-            all_ok = all(checks.values()) and failed == 0
+            all_ok = all(checks.values()) and failed == 0 and mstats_failed == 0
         else:
-            all_ok = (completed == len(targets)) and (failed == 0)
+            all_ok = (completed == len(targets)) and (failed == 0) and (mstats_failed == 0)
 
         progress["status"] = "complete" if all_ok else "failed"
         progress["finished_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -775,9 +1095,12 @@ def run_empirical_job(
         progress["summary"] = {
             "mode": mode,
             "batch_label": batch_label,
+            "evaluation_protocol": "audited_scheme_b_v2",
             "targets_total": len(targets),
             "completed": completed,
             "failed": failed,
+            "market_stats_only_completed": mstats_completed,
+            "market_stats_only_failed": mstats_failed,
             "all_ok": all_ok,
             "index_discover_elapsed_s": meta_cache.index_discover_elapsed_s,
             "disk_free_gib": {
@@ -810,8 +1133,12 @@ def _compact_day_index_entry(day_sum: dict[str, Any], summary_file: str, curves_
     emp = res["empirical_v2"]
     s5a = {r["model"]: r for r in (res.get("stage5a") or {}).get("table") or ()}
     iso_cats = [r.get("isolation_category") for r in emp["isolation_provenance"]["intervals"]]
+    aud_v2 = emp.get("audited_eval_v2") or {}
+    w_aud = aud_v2.get("audit_2_3_warmup_boundary") or {}
+    frz = emp.get("frozen_public_signal") or {}
     return {
         "status": "complete",
+        "evaluation_protocol": emp.get("evaluation_protocol", "legacy"),
         "date_utc": day_sum["date_utc"],
         "symbol": day_sum["symbol"],
         "elapsed_s": day_sum["elapsed_s"],
@@ -825,11 +1152,14 @@ def _compact_day_index_entry(day_sum: dict[str, Any], summary_file: str, curves_
         "shared_four_model_isolation_identical": emp["isolation_provenance"]["shared_four_model_isolation_windows_identical"],
         "shadow_5d_parity_verified": emp["shadow_full_5d_parity"]["parity_verified"],
         "mechanism_blocked": emp["mechanism_analysis_blocked"],
+        "strict_warmup_gate_passed": w_aud.get("strict_warmup_gate_passed"),
+        "reference_parity_passed": (day_sum.get("reference_parity_check") or {}).get("passed"),
         "accounting_all_closed": all(
             bool(m.get("accounting_closed")) for m in (res.get("stage1") or {}).get("models", {}).values()
         ),
         "signal_activations": emp["signal_health_native_bbo"]["episodes"]["total_activations"],
-        "signal_duty_cycle": emp["signal_health_native_bbo"]["session"]["duty_cycle"],
+        "signal_duty_cycle_native_bbo": emp["signal_health_native_bbo"]["session"]["duty_cycle"],
+        "signal_duty_cycle_engine": (frz.get("durations_seconds") or {}).get("duty_cycle_over_evaluable"),
         "gross_pnl_by_model": {m: round(float(r["gross_marked_pnl_usdt"]), 6) for m, r in s5a.items()},
         "fills_by_model": {m: int(r["fills"]) for m, r in s5a.items()},
     }
@@ -908,6 +1238,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--batch-label", required=True)
     ap.add_argument("--dates", nargs="+", default=list(ALL_BYBIT_DATES))
     ap.add_argument("--symbols", nargs="+", default=list(ALL_BYBIT_SYMBOLS))
+    ap.add_argument("--skip-pairs", nargs="*", default=[])
+    ap.add_argument("--reference-json", type=Path, default=None)
+    ap.add_argument("--market-stats-only-symbols", nargs="*", default=[])
     ap.add_argument("--out-dir", type=Path, default=ub.WORK)
     ap.add_argument("--inventory-csv", type=Path, default=Path("reports/batch_convert_bybit_v2/merged_84_cache_inventory.csv"))
     ap.add_argument("--gap-csv", type=Path, default=Path("reports/data_audit_20261123_20261129/connection_gap_intervals.csv"))
@@ -929,6 +1262,9 @@ def main(argv: list[str] | None = None) -> int:
         cache_input_dir=args.cache_input_dir,
         cache_rclone_conf=args.cache_rclone_conf,
         skip_kaggle_setup=args.skip_kaggle_setup,
+        skip_pairs=list(args.skip_pairs),
+        reference_path=args.reference_json,
+        market_stats_only_symbols=list(args.market_stats_only_symbols),
     )
     return 0
 

@@ -319,9 +319,150 @@ class TestBybitEmpiricalAnalytics(unittest.TestCase):
             for m in ("both_1p0", "defensive_1p0", "risk_side_pause"):
                 self.assertIn(m, emp["shared_and_unique_fills"]["vs_models"])
             self.assertTrue(curves_path.is_file())
+            import re
+            curve_key_re = re.compile(
+                r"^(model_names|"
+                r"curve_(glft|both_1p0|defensive_1p0|risk_side_pause)_(t_s|gross_pnl_usdt|pos_contracts)|"
+                r"fills_(glft|both_1p0|defensive_1p0|risk_side_pause)_(side|notional_usdt|signal_class_id|tm_(100|500|1000)ms|fresh_(100|500|1000)ms))$"
+            )
             with np.load(curves_path, allow_pickle=False) as zc:
                 self.assertIn("curve_glft_gross_pnl_usdt", zc.files)
                 self.assertIn("fills_both_1p0_tm_500ms", zc.files)
+                for k in zc.files:
+                    self.assertRegex(k, curve_key_re, f"Unexpected curves NPZ key: {k}")
+
+            # Scheme B audited evaluation fields
+            self.assertEqual(emp["evaluation_protocol"], "audited_scheme_b_v2")
+            self.assertIn("frozen_public_signal", emp)
+            self.assertIn("market_microstructure", emp)
+            self.assertIn("audited_eval_v2", emp)
+            self.assertIn("legacy_eval_comparison", emp)
+            aud_v2 = emp["audited_eval_v2"]
+            self.assertTrue(aud_v2["audit_2_3_warmup_boundary"]["strict_warmup_gate_passed"])
+            self.assertEqual(aud_v2["audit_2_3_warmup_boundary"]["decisions_before_strict_600s"], 0)
+            self.assertEqual(aud_v2["audit_2_3_warmup_boundary"]["submits_before_strict_600s"], 0)
+            self.assertEqual(aud_v2["audit_2_3_warmup_boundary"]["cancels_before_strict_600s"], 0)
+            self.assertEqual(aud_v2["audit_2_3_warmup_boundary"]["fills_before_strict_600s"], 0)
+            for m in ("glft", "both_1p0", "defensive_1p0", "risk_side_pause"):
+                self.assertIn("1", aud_v2["markout_8h_by_model"][m]["clocks"]["local"]["horizons"])
+                self.assertIn("500", aud_v2["markout_8h_by_model"][m]["clocks"]["exchange"]["horizons"])
+
+            # Trading-path invariance vs enable_empirical_v2_analytics=False
+            res_plain = run_models_on_arrays(
+                config=cfg,
+                date_utc="2026-11-28",
+                hbt_path=syn["hbt_path"],
+                bbo_local_ns=syn["bbo_local_ns"],
+                bbo_mid=syn["bbo_mid"],
+                maker_l1_local_ns=syn["maker_l1_local_ns"],
+                maker_l1_exch_ns=syn["maker_l1_exch_ns"],
+                maker_l1_mid=syn["maker_l1_mid"],
+                contract_spec=syn["contract_spec"],
+                day_start_ns=syn["day_start_ns"],
+                day_end_ns=syn["day_end_ns"],
+                roi_low=59_000.0,
+                roi_high=61_000.0,
+                episodes=[],
+                isolation_intervals=iso_tuples,
+                enable_empirical_v2_analytics=False,
+            )
+            for m in ("glft", "both_1p0", "defensive_1p0", "risk_side_pause"):
+                t_aud = res["models"][m]["trading"]
+                t_pln = res_plain["models"][m]["trading"]
+                self.assertEqual(t_aud["engine_fills"], t_pln["engine_fills"])
+                self.assertEqual(t_aud["submissions"], t_pln["submissions"])
+                self.assertEqual(t_aud["cancel_requests"], t_pln["cancel_requests"])
+                self.assertAlmostEqual(t_aud["gross_marked_pnl_usdt"], t_pln["gross_marked_pnl_usdt"], places=10)
+                self.assertAlmostEqual(t_aud["rms_inventory_contracts"], t_pln["rms_inventory_contracts"], places=10)
+
+            # Reference parity check passes on exact match and fails on injected diff
+            ref_map = {}
+            for r in res_plain["stage5a"]["table"]:
+                m = r["model"]
+                ref_map[("2026-11-28", "BTC", m)] = {
+                    "fills": r["fills"],
+                    "buy_fills": r["buy_fills"],
+                    "sell_fills": r["sell_fills"],
+                    "submissions": r["submits"],
+                    "cancel_requests": r["cancels"],
+                    "max_ops_per_sec": r["max_order_ops_per_s"],
+                    "decisions": res_plain["models"][m]["decisions"],
+                    "turnover_usdt": r["turnover_usdt"],
+                    "gross_marked_pnl_usdt": r["gross_marked_pnl_usdt"],
+                    "rms_inventory_contracts": r["rms_inventory_contracts"],
+                }
+            chk_ok = beb._verify_day_against_reference("2026-11-28", "BTC", res, ref_map)
+            self.assertTrue(chk_ok["passed"], chk_ok)
+            ref_map[("2026-11-28", "BTC", "glft")]["fills"] += 1
+            chk_bad = beb._verify_day_against_reference("2026-11-28", "BTC", res, ref_map)
+            self.assertFalse(chk_bad["passed"])
+            self.assertIn("fills", chk_bad["diffs"]["glft"])
+
+    def test_market_microstructure_metrics_msg_vs_price_change(self):
+        """Distinguish raw BBO message arrival rate from true price-change rate and compute TW spread median."""
+        t0 = 1_795_564_800 * NS
+        trade_start = t0 + 600 * NS
+        trade_stop = trade_start + 10 * NS
+        # 10 messages over 10s (1 Hz msg rate), but only 3 price changes (at indices 2, 5, 8)
+        ts = np.array([trade_start + i * NS for i in range(10)], dtype=np.int64)
+        bid = np.array([100.0, 100.0, 100.1, 100.1, 100.1, 100.2, 100.2, 100.2, 100.0, 100.0], dtype=np.float64)
+        ask = np.array([100.1, 100.1, 100.2, 100.2, 100.2, 100.4, 100.4, 100.4, 100.1, 100.1], dtype=np.float64)
+        mid = 0.5 * (bid + ask)
+        bqty = np.array([10.0, 12.0, 12.0, 12.0, 15.0, 15.0, 15.0, 15.0, 15.0, 15.0], dtype=np.float64)
+        aqty = np.full(10, 10.0, dtype=np.float64)
+
+        ms = bea.compute_market_microstructure_metrics(
+            date_utc="2026-11-28",
+            symbol="TEST",
+            maker_l1_local_ns=ts,
+            maker_l1_mid=mid,
+            maker_l1_bid=bid,
+            maker_l1_ask=ask,
+            maker_l1_bid_qty=bqty,
+            maker_l1_ask_qty=aqty,
+            trade_start_ns=trade_start,
+            trade_stop_ns=trade_stop,
+            maker_invalid_intervals=[],
+        )
+        self.assertEqual(ms["bbo_message_arrivals"]["count"], 10)
+        self.assertAlmostEqual(ms["bbo_message_arrivals"]["rate_hz"], 1.0, places=6)
+        self.assertEqual(ms["bbo_price_changes"]["count"], 3)
+        self.assertAlmostEqual(ms["bbo_price_changes"]["rate_hz"], 0.3, places=6)
+        self.assertEqual(ms["bbo_price_or_size_changes"]["count"], 5)  # +2 qty changes at idx 1, 4
+        # 7s with ~10 bps spread (0.1/100.05) and 3s with ~20 bps spread (0.2/100.3) -> median ~9.995 bps
+        self.assertAlmostEqual(ms["relative_spread"]["tw_median_bps"], 10_000.0 * 0.1 / 100.05, places=2)
+        self.assertIsNotNone(ms["volatility_1s"]["log_return_std_bps"])
+
+    def test_causal_frozen_classifier_quiet_binance_is_inactive(self):
+        """Quiet Binance (>250ms outside isolation) is classified as inactive, NOT signal_unevaluable."""
+        t0 = 1_795_564_800 * NS
+        trade_start = t0 + 600 * NS
+        seq_ts = np.array([trade_start, trade_start + 1 * NS, trade_start + 2 * NS, trade_start + 3 * NS], dtype=np.int64)
+        seq_act = np.array([0, 1, 0, 0], dtype=np.int8)
+        seq_dir = np.array([0, 1, 0, 0], dtype=np.int8)
+        seq_gap = np.array([0.0, 5.0, 0.0, 0.0], dtype=np.float64)
+        seq_val = np.array([1, 1, 0, 0], dtype=np.int8)  # index 2: quiet Binance (>250ms); index 3: isolation
+        seq_iso = np.array([0, 0, 0, 1], dtype=np.int8)
+
+        # 4 fills whose deadlines land in slots 0, 1 (sell -> threatened), 2 (quiet -> inactive!), 3 (iso -> uneval)
+        lat = 1_000_000
+        grd = 1_000
+        fills = {
+            "exchange_timestamp_ns": np.array([
+                trade_start + 500_000 + lat + grd,
+                trade_start + 1_500_000_000 + lat + grd,
+                trade_start + 2_500_000_000 + lat + grd,
+                trade_start + 3_500_000_000 + lat + grd,
+            ], dtype=np.int64),
+            "side": np.array([1, -1, 1, -1], dtype=np.int64),
+        }
+        cls = bea.classify_fills_from_frozen_sequence_causal(
+            fills, seq_ts, seq_act, seq_dir, seq_gap, seq_val, seq_iso,
+            order_entry_latency_ns=lat, guard_ns=grd, trade_start_ns=trade_start,
+            isolation_intervals=[(trade_start + 3 * NS, trade_start + 4 * NS)],
+        )
+        self.assertEqual(cls["signal_class"].tolist(), ["inactive", "threatened", "inactive", "signal_unevaluable"])
+        self.assertEqual(cls["inactive_binance_quiet_gt_250ms"].tolist(), [False, False, True, False])
 
 
 if __name__ == "__main__":
