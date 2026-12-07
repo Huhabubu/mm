@@ -283,10 +283,10 @@ def _extract_day_row(doc: dict[str, Any], qcode: str, source_kind: str) -> tuple
     )
     # Also capture baseline-only ALL fills & RSP-only ALL fills 500ms markout for full decomposition
     su500 = su["horizons"]["500"]
-    base_only_all_fills = int(su500["baseline_only_all"]["fills"])
-    base_only_all_500 = float(su500["baseline_only_all"]["total_markout"]["mean_bps"]) if base_only_all_fills > 0 else float("nan")
-    model_only_all_fills = int(su500["model_only_all"]["fills"])
-    model_only_all_500 = float(su500["model_only_all"]["total_markout"]["mean_bps"]) if model_only_all_fills > 0 else float("nan")
+    base_only_all_fills = int(su500["baseline_only"]["fills"])
+    base_only_all_500 = float(su500["baseline_only"]["total_markout"]["mean_bps"]) if base_only_all_fills > 0 else float("nan")
+    model_only_all_fills = int(su500["signal_model_only"]["fills"])
+    model_only_all_500 = float(su500["signal_model_only"]["total_markout"]["mean_bps"]) if model_only_all_fills > 0 else float("nan")
 
     theo_can_cnt = int(c_rev["full_audited_unified_both_with_px_count"])
     theo_can_rate = (
@@ -618,8 +618,9 @@ def _plot_all(
         ax.text(i, v + sd_dg[i] + 1.1, f"{v:+.2f} USDT\n({lr:.1f}% red.)", ha="center", va="bottom", fontsize=8.0, color="#124E78", fontweight="bold")
     ax.axhline(0, color="#555", lw=0.9, ls="--")
     ax.set_xticks(x); ax.set_xticklabels(xlabels)
+    ax.set_xlim(-0.38, 2.38)
     ax.set_ylabel("Paired Delta Gross PnL (RSP - GLFT, USDT)")
-    ax.set_ylim(min(-1.0, min(m_dg) - max(sd_dg) - 4), max(m_dg) + max(sd_dg) + 9.5)
+    ax.set_ylim(min(-1.0, min(m_dg) - max(sd_dg) - 4), max(m_dg) + max(sd_dg) + 10.0)
     ax.set_title("(b) Paired Zero-Fee Loss Reduction Across Queue Models")
     ax.legend(fontsize=8.0, loc="lower right", frameon=True)
 
@@ -635,9 +636,10 @@ def _plot_all(
     ax.plot(x, m_500, "s-", color="#2CA02C", lw=2.1, label="Delta 500ms Markout (bps)")
     ax.plot(x, m_1000, "o--", color="#1F77B4", lw=1.8, label="Delta 1000ms Markout (bps)")
     for i, (vg, v5) in enumerate(zip(m_gb, m_500)):
-        ax.text(i, max(vg, v5, m_1000[i]) + 0.0020, f"bps:{vg:+.4f}\n500:{v5:+.4f}", ha="center", va="bottom", fontsize=7.6, color="#222")
+        ax.text(i, max(vg, v5, m_1000[i]) + 0.0022, f"bps:{vg:+.4f}\n500:{v5:+.4f}", ha="center", va="bottom", fontsize=7.6, color="#222")
     ax.axhline(0, color="#555", lw=0.9, ls="--")
     ax.set_xticks(x); ax.set_xticklabels(xlabels)
+    ax.set_xlim(-0.38, 2.38)
     ax.set_xlabel("Queue Model (Ordered by Single-Step Conservatism: Q1 -> Q0 -> Q2)")
     ax.set_ylabel("Paired Improvement vs GLFT (bps)")
     ax.set_ylim(-0.004, max(max(m_gb), max(m_1000)) * 1.85)
@@ -656,14 +658,15 @@ def _plot_all(
     l2, = ax.plot(x, theo, "^-", color="#E67E22", lw=2.0, label="Theoretical Cancel Opp. Rate (%, left)")
     l3, = ax2.plot(x, avd_q, "o--", color="#7B3294", lw=1.9, label="Avoided Threatened 500ms Markout (bps, right)")
     for i, (tr, aq, rm) in enumerate(zip(theo, avd_q, rms_r)):
-        ax.text(i, tr - 3.6, f"{tr:.1f}%", ha="center", va="top", fontsize=7.8, color="#B35900")
-        ax2.text(i, aq + 0.025, f"{aq:+.3f}bps\n(RMS:{rm:.3f})", ha="center", va="bottom", fontsize=7.6, color="#5E2373")
+        ax.text(i, tr + 2.0, f"{tr:.1f}%", ha="center", va="bottom", fontsize=7.9, color="#B35900", fontweight="bold")
+        ax2.text(i, aq - 0.025, f"{aq:+.3f}bps\n(RMS:{rm:.3f})", ha="center", va="top", fontsize=7.6, color="#5E2373")
     ax.set_xticks(x); ax.set_xticklabels(xlabels)
+    ax.set_xlim(-0.38, 2.38)
     ax.set_xlabel("Queue Model (Ordered by Single-Step Conservatism: Q1 -> Q0 -> Q2)")
     ax.set_ylabel("Rate (%)")
-    ax.set_ylim(55, 108)
+    ax.set_ylim(52, 108)
     ax2.set_ylabel("Avoided Threatened 500ms Markout (bps)", color="#5E2373")
-    ax2.set_ylim(min(avd_q) - 0.30, max(avd_q) + 0.35)
+    ax2.set_ylim(min(avd_q) - 0.35, max(avd_q) + 0.30)
     ax.set_title("(d) Adverse-Selection Avoidance Mechanism & Avoided Fill Toxicity")
     ax.legend(handles=[l1, l2, l3], fontsize=7.7, loc="lower left", frameon=True)
 

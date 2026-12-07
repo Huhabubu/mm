@@ -1,0 +1,268 @@
+{
+  "schema": "bybit_iso_boundary_forensic_20261126_ord20_v1",
+  "status": "complete",
+  "standalone_diagnostic_not_counted_in_queue_days": true,
+  "date_utc": "2026-11-26",
+  "symbol": "BTC",
+  "scenario_id": "sig0_ord20",
+  "queue_model": "power_prob_queue_model(2.0)",
+  "order_entry_latency_ms": 20,
+  "order_response_latency_ms": 20,
+  "converter_sha256": "c7b01b52599a84b134fd3f309d75562655bd7555b1f8b66d51241a926450c647",
+  "cache": {
+    "schema": "tokyo_l2_converted_cache_v2",
+    "tier": "formal",
+    "strict_cache_only": true,
+    "cache_hit": true,
+    "signal_cache_hit": true,
+    "maker_cache_hit": true,
+    "signal_cache_key": "13eee639627723657de74202",
+    "maker_cache_key": "b2df2f326dc57886616b098a",
+    "expected_signal_key_matched": true,
+    "expected_maker_key_matched": true,
+    "cross_day_seed_sha256": null,
+    "converter_sha256": "c7b01b52599a84b134fd3f309d75562655bd7555b1f8b66d51241a926450c647",
+    "signal_reason": "remote_cache_v2_hit_verified",
+    "maker_reason": "remote_cache_v2_hit_verified",
+    "signal_remote_fetch": {
+      "schema": "tokyo_l2_converted_cache_v2",
+      "tier": "formal",
+      "exchange": "binance_futures",
+      "cache_role": "signal_bbo",
+      "remote_dir": "converted_hbt/binance_futures/BTC/2026-11-26/13eee639627723657de74202",
+      "cache_key": "13eee639627723657de74202",
+      "download_elapsed_s": 27.83,
+      "downloaded_bytes": 319886596,
+      "files_downloaded": [
+        "binance_bbo_BTC_20261126.npz",
+        "binance_bbo_report.json"
+      ]
+    },
+    "maker_remote_fetch": {
+      "schema": "tokyo_l2_converted_cache_v2",
+      "tier": "formal",
+      "exchange": "bybit_linear",
+      "cache_role": "maker_market",
+      "remote_dir": "converted_hbt/bybit_linear/BTC/2026-11-26/b2df2f326dc57886616b098a",
+      "cache_key": "b2df2f326dc57886616b098a",
+      "download_elapsed_s": 60.19,
+      "downloaded_bytes": 248193516,
+      "files_downloaded": [
+        "bybit_linear_l1_BTC_20261126.npz",
+        "bybit_linear_l2_edges_BTC_20261126.npz",
+        "bybit_linear_l2_BTC_20261126.npz",
+        "contract_spec.json",
+        "stream_report.json"
+      ]
+    },
+    "raw_download_elapsed_s": 0.0,
+    "convert_elapsed_s": 0.0
+  },
+  "elapsed_s": 467.04,
+  "parity_with_archived_latency_study": true,
+  "parity_checks": {
+    "glft_fills_exact": true,
+    "rsp_fills_exact": true,
+    "glft_gross_exact": true,
+    "rsp_gross_exact": true,
+    "glft_tm500_exact": true,
+    "rsp_tm500_exact": true,
+    "glft_iso_fills_exact": true,
+    "rsp_iso_fills_exact": true,
+    "signal_sha_exact": true
+  },
+  "reproduced_metrics": {
+    "glft": {
+      "fills": 19130,
+      "gross_marked_pnl_usdt": -85.0996,
+      "tm_500ms_all_clean_bps": -0.658501,
+      "tm_500ms_excluded_isolation_overlap": 0,
+      "isolation_audit": {
+        "isolation_enabled": true,
+        "isolation_windows_count": 3,
+        "intervals_entered": 2,
+        "decisions_in_isolation": 1029,
+        "cancels_issued": 4,
+        "submits_blocked": 1029,
+        "resting_orders_at_entry": 4,
+        "fills_during_isolation_engine": 1,
+        "fills_during_isolation_verified": 1,
+        "fills_during_isolation_notional_usdt": 60.7676,
+        "anomaly_isolation_affected": true,
+        "instant_cancel_assumed": false,
+        "state_reset_performed": false,
+        "iso_boundary_fills_detail": [
+          {
+            "fill_index": 4308,
+            "exchange_timestamp_ns": 1795662870649000000,
+            "local_observed_ns": 1795662870669000000,
+            "observed_response_lag_ms": 20.0,
+            "side_int": -1,
+            "side_label": "SELL",
+            "exec_price_usdt": 60767.600000000006,
+            "exec_qty_contracts": 0.001,
+            "notional_usdt": 60.7676,
+            "eod_mark_price_usdt": 60549.75,
+            "direct_eod_mtm_pnl_usdt": 0.21785,
+            "direct_eod_mtm_pct_of_model_gross": 0.255994,
+            "matched_isolation_windows": [
+              {
+                "window_index": 1,
+                "iso_start_ns": 1795662870629876736,
+                "iso_end_ns": 1795662872335806054,
+                "iso_duration_ms": 1705.929318,
+                "exch_inside_iso": true,
+                "local_inside_iso": true,
+                "exch_offset_from_iso_start_ms": 19.123264,
+                "exch_offset_from_iso_end_ms": -1686.806054,
+                "local_offset_from_iso_start_ms": 39.123264,
+                "local_offset_from_iso_end_ms": -1666.806054,
+                "classification": "matched_inside_iso_and_reported_inside_iso",
+                "window_metadata": {
+                  "index": 1,
+                  "start_ns": 1795662870629876736,
+                  "end_ns": 1795662872335806054,
+                  "duration_ms": 1705.929,
+                  "channels": [
+                    "binance_futures:ALL",
+                    "binance_futures:bookTicker"
+                  ],
+                  "sources": [
+                    "audit:binance_futures:ALL:dual_conn_gap:binance pu mismatch: got pu=12244479447844, expected prev_u=Some(12244479394192)",
+                    "audit:binance_futures:bookTicker:dual_conn_gap:gap_start:binance pu mismatch: got pu=12244479447844, expected prev_u=Some(12244479394192)",
+                    "stream_gap:binance_futures:binance pu mismatch: got pu=12244479447844, expected prev_u=Some(12244479394192)"
+                  ],
+                  "any_unplanned": true
+                }
+              }
+            ],
+            "counterfactual_caveat": "Realized-path direct EOD mark-to-market contribution only; MUST NOT be interpreted as counterfactual total PnL change from removing this fill."
+          }
+        ]
+      }
+    },
+    "risk_side_pause": {
+      "fills": 18450,
+      "gross_marked_pnl_usdt": -81.6614,
+      "tm_500ms_all_clean_bps": -0.650578,
+      "tm_500ms_excluded_isolation_overlap": 0,
+      "isolation_audit": {
+        "isolation_enabled": true,
+        "isolation_windows_count": 3,
+        "intervals_entered": 2,
+        "decisions_in_isolation": 1029,
+        "cancels_issued": 4,
+        "submits_blocked": 1029,
+        "resting_orders_at_entry": 4,
+        "fills_during_isolation_engine": 1,
+        "fills_during_isolation_verified": 1,
+        "fills_during_isolation_notional_usdt": 60.7676,
+        "anomaly_isolation_affected": true,
+        "instant_cancel_assumed": false,
+        "state_reset_performed": false,
+        "iso_boundary_fills_detail": [
+          {
+            "fill_index": 4170,
+            "exchange_timestamp_ns": 1795662870649000000,
+            "local_observed_ns": 1795662870669000000,
+            "observed_response_lag_ms": 20.0,
+            "side_int": -1,
+            "side_label": "SELL",
+            "exec_price_usdt": 60767.600000000006,
+            "exec_qty_contracts": 0.001,
+            "notional_usdt": 60.7676,
+            "eod_mark_price_usdt": 60549.75,
+            "direct_eod_mtm_pnl_usdt": 0.21785,
+            "direct_eod_mtm_pct_of_model_gross": 0.266772,
+            "matched_isolation_windows": [
+              {
+                "window_index": 1,
+                "iso_start_ns": 1795662870629876736,
+                "iso_end_ns": 1795662872335806054,
+                "iso_duration_ms": 1705.929318,
+                "exch_inside_iso": true,
+                "local_inside_iso": true,
+                "exch_offset_from_iso_start_ms": 19.123264,
+                "exch_offset_from_iso_end_ms": -1686.806054,
+                "local_offset_from_iso_start_ms": 39.123264,
+                "local_offset_from_iso_end_ms": -1666.806054,
+                "classification": "matched_inside_iso_and_reported_inside_iso",
+                "window_metadata": {
+                  "index": 1,
+                  "start_ns": 1795662870629876736,
+                  "end_ns": 1795662872335806054,
+                  "duration_ms": 1705.929,
+                  "channels": [
+                    "binance_futures:ALL",
+                    "binance_futures:bookTicker"
+                  ],
+                  "sources": [
+                    "audit:binance_futures:ALL:dual_conn_gap:binance pu mismatch: got pu=12244479447844, expected prev_u=Some(12244479394192)",
+                    "audit:binance_futures:bookTicker:dual_conn_gap:gap_start:binance pu mismatch: got pu=12244479447844, expected prev_u=Some(12244479394192)",
+                    "stream_gap:binance_futures:binance pu mismatch: got pu=12244479447844, expected prev_u=Some(12244479394192)"
+                  ],
+                  "any_unplanned": true
+                }
+              }
+            ],
+            "counterfactual_caveat": "Realized-path direct EOD mark-to-market contribution only; MUST NOT be interpreted as counterfactual total PnL change from removing this fill."
+          }
+        ]
+      }
+    }
+  },
+  "isolation_intervals_all": [
+    {
+      "index": 0,
+      "start_ns": 1795651200411460352,
+      "end_ns": 1795651200923049216,
+      "duration_ms": 511.589,
+      "channels": [
+        "bybit_linear:orderbook.50",
+        "bybit_linear:l2"
+      ],
+      "sources": [
+        "audit:bybit_linear:orderbook.50:depth_unavailable_planned:planned_rotation",
+        "stream_depth_unavailable:bybit_linear:planned_rotation"
+      ],
+      "any_unplanned": false
+    },
+    {
+      "index": 1,
+      "start_ns": 1795662870629876736,
+      "end_ns": 1795662872335806054,
+      "duration_ms": 1705.929,
+      "channels": [
+        "binance_futures:ALL",
+        "binance_futures:bookTicker"
+      ],
+      "sources": [
+        "audit:binance_futures:ALL:dual_conn_gap:binance pu mismatch: got pu=12244479447844, expected prev_u=Some(12244479394192)",
+        "audit:binance_futures:bookTicker:dual_conn_gap:gap_start:binance pu mismatch: got pu=12244479447844, expected prev_u=Some(12244479394192)",
+        "stream_gap:binance_futures:binance pu mismatch: got pu=12244479447844, expected prev_u=Some(12244479394192)"
+      ],
+      "any_unplanned": true
+    },
+    {
+      "index": 2,
+      "start_ns": 1795694400411465408,
+      "end_ns": 1795694402166694670,
+      "duration_ms": 1755.229,
+      "channels": [
+        "bybit_linear:l2",
+        "bybit_linear:orderbook.50",
+        "binance_futures:ALL",
+        "binance_futures:bookTicker"
+      ],
+      "sources": [
+        "stream_depth_unavailable:bybit_linear:planned_rotation",
+        "audit:bybit_linear:orderbook.50:depth_unavailable_planned:planned_rotation",
+        "audit:binance_futures:ALL:dual_conn_gap:binance depth bridge failed: U=12247739057975 > snapshot S=12247739001781",
+        "audit:binance_futures:bookTicker:dual_conn_gap:gap_start:binance depth bridge failed: U=12247739057975 > snapshot S=12247739001781",
+        "stream_gap:binance_futures:binance depth bridge failed: U=12247739057975 > snapshot S=12247739001781"
+      ],
+      "any_unplanned": true
+    }
+  ],
+  "methodological_note": "Reproduced strictly from original frozen engine, v2 caches, and 20/20ms latency config without modifying raw fills or re-running the other 83 latency scenario-days. Direct EOD MTM PnL contribution is evaluated along the realized path only and MUST NOT be interpreted as the counterfactual total PnL impact of deleting the fill."
+}
