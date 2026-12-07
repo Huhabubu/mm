@@ -1,0 +1,90 @@
+{
+  "part_a": {
+    "test_01_frozen_hash_and_v3_hash": {
+      "passed": true,
+      "detail": {
+        "frozen_sha256": "c7b01b52599a84b134fd3f309d75562655bd7555b1f8b66d51241a926450c647",
+        "bitget_v3_sha256": "65da5500eef0a7ba687d8dceeebbbaeee4c09329009633964188d9070f514229"
+      }
+    },
+    "test_02_identical_snapshots_zero_diff": {
+      "passed": true,
+      "detail": {
+        "identical_diff_events": 0
+      }
+    },
+    "test_03_add_inc_dec_del_exact_reconstruction": {
+      "passed": true,
+      "detail": {
+        "bid_updates": 4,
+        "ask_updates": 4
+      }
+    },
+    "test_04_50level_boundary_exit_and_reentry": {
+      "passed": true,
+      "detail": {
+        "exit_reentry_verified": true
+      }
+    },
+    "test_05_invalid_books50_and_books1_guardrails": {
+      "passed": true,
+      "detail": {
+        "guardrails_verified": true
+      }
+    },
+    "test_06_switch_continuity_policy": {
+      "passed": true,
+      "detail": {
+        "switch_policy_cases_passed": 5
+      }
+    },
+    "test_07_public_trade_special_flag_fail_closed": {
+      "passed": true,
+      "detail": {
+        "special_trade_guard_verified": true
+      }
+    },
+    "test_08_and_09_causal_prefix_invariance_and_silent_timeout": {
+      "passed": true,
+      "detail": {
+        "class_a_windows": 3,
+        "prefix_cutoffs_checked": 72
+      }
+    },
+    "test_10_union_coverage_and_class_b_backdating": {
+      "passed": true,
+      "detail": {
+        "union_coverage_verified": true,
+        "class_b_backdate_ms": 1500.0
+      }
+    },
+    "test_11_dual_version_cache_keys_and_pilot_admission_gate": {
+      "passed": true,
+      "detail": {
+        "formal_rejection_verified": true,
+        "pilot_auth_verified": true
+      }
+    }
+  },
+  "part_b": {
+    "test_12_hbt_streaming_converter_and_book_parity": {
+      "passed": true,
+      "detail": {
+        "hbt_streaming_parity_snapshots_verified": 5
+      }
+    },
+    "test_13_hbt_queue_matching_and_boundary_semantics": {
+      "passed": true,
+      "detail": {
+        "steady_state_no_false_fill": true,
+        "interior_cancel_queue_advance": true,
+        "boundary_exit_qty0_front_clamp_confirmed": true,
+        "inflight_fill_before_1ms_cancel_preserved": true,
+        "cancelled_before_sweep_zero_fill": true
+      }
+    }
+  },
+  "hbt_available": true,
+  "all_executed_passed": true,
+  "elapsed_s": 9.47
+}

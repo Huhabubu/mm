@@ -1,0 +1,178 @@
+{
+  "glft": {
+    "model": "glft",
+    "visible_levels": 50,
+    "mirror_parity_verified": true,
+    "mirror_parity_checks": {
+      "fills_exact": true,
+      "buy_fills_exact": true,
+      "sell_fills_exact": true,
+      "submits_exact": true,
+      "cancels_exact": true,
+      "balance_exact": true,
+      "position_exact": true,
+      "turnover_exact": true
+    },
+    "mirror_vs_official": {
+      "mirror_fills": 8540,
+      "official_fills": 8540,
+      "mirror_submits": 103935,
+      "official_submits": 103935,
+      "mirror_cancels": 79570,
+      "official_cancels": 79570,
+      "mirror_balance": 97.1165,
+      "official_balance": 97.1165
+    },
+    "boundary_touch_50th": {
+      "submit_touch_50th_bid": 77,
+      "submit_touch_50th_ask": 62,
+      "submit_touch_50th_total": 139,
+      "resting_touch_50th_events_bid": 6274,
+      "resting_touch_50th_events_ask": 6918,
+      "resting_touch_50th_events_total": 13192,
+      "submit_book_had_lt_50_levels_bid": 0,
+      "submit_book_had_lt_50_levels_ask": 0
+    },
+    "orders_outside_visible_50": {
+      "submit_outside_50_bid": 1304,
+      "submit_outside_50_ask": 1204,
+      "submit_outside_50_total": 2508,
+      "resting_outside_episodes_bid": 5204,
+      "resting_outside_episodes_ask": 5139,
+      "resting_outside_episodes_total": 10343,
+      "resting_outside_total_ms_bid": 1799986.661,
+      "resting_outside_total_ms_ask": 2222594.361,
+      "resting_outside_total_ms": 4022581.022,
+      "resting_outside_max_episode_ms_bid": 17350.764,
+      "resting_outside_max_episode_ms_ask": 19402.418
+    },
+    "level_exit_and_reentry_while_resting": {
+      "level_exit_while_resting_bid": 1976,
+      "level_exit_while_resting_ask": 2187,
+      "level_exit_while_resting_total": 4163,
+      "level_reentry_while_resting_bid": 1508,
+      "level_reentry_while_resting_ask": 1626,
+      "level_reentry_while_resting_total": 3134,
+      "reentry_book_qty_sum_bid": 1009.6949,
+      "reentry_book_qty_sum_ask": 1304.1993,
+      "hftbacktest_2_4_4_queue_semantics": "When a level exits visible depth via qty=0 DEPTH_EVENT, ProbQueueModel::depth clamps order.q.front_q_qty = min(est_front, 0.0) = 0.0; if that level re-enters with qty>0 while the order still rests, front_q_qty remains 0.0 (front of queue)."
+    },
+    "fills_affected_by_boundary": {
+      "total_fills": 8540,
+      "fills_any_boundary_flag_count": 79,
+      "fills_any_boundary_flag_notional_usdt": 6110.2245,
+      "fills_touched_50th_count": 12,
+      "fills_submitted_outside_50_count": 61,
+      "fills_rested_outside_50_count": 73,
+      "fills_level_exited_while_resting_count": 8,
+      "fills_level_reentered_while_resting_count": 7,
+      "fills_exited_or_outside_notional_usdt": 5647.3296
+    },
+    "quote_margin_to_50th_level_ticks": {
+      "bid_margin_ticks": {
+        "count": 52133,
+        "min": -288,
+        "p01": -20.0,
+        "p05": 12.0,
+        "p50": 72.0
+      },
+      "ask_margin_ticks": {
+        "count": 51802,
+        "min": -169,
+        "p01": -16.0,
+        "p05": 13.0,
+        "p50": 71.0
+      },
+      "min_bid_margin_ticks": -288,
+      "min_ask_margin_ticks": -169
+    }
+  },
+  "risk_side_pause": {
+    "model": "risk_side_pause",
+    "visible_levels": 50,
+    "mirror_parity_verified": true,
+    "mirror_parity_checks": {
+      "fills_exact": true,
+      "buy_fills_exact": true,
+      "sell_fills_exact": true,
+      "submits_exact": true,
+      "cancels_exact": true,
+      "balance_exact": true,
+      "position_exact": true,
+      "turnover_exact": true
+    },
+    "mirror_vs_official": {
+      "mirror_fills": 5955,
+      "official_fills": 5955,
+      "mirror_submits": 88370,
+      "official_submits": 88370,
+      "mirror_cancels": 78272,
+      "official_cancels": 78272,
+      "mirror_balance": 39.32877,
+      "official_balance": 39.32877
+    },
+    "boundary_touch_50th": {
+      "submit_touch_50th_bid": 35,
+      "submit_touch_50th_ask": 26,
+      "submit_touch_50th_total": 61,
+      "resting_touch_50th_events_bid": 3859,
+      "resting_touch_50th_events_ask": 3955,
+      "resting_touch_50th_events_total": 7814,
+      "submit_book_had_lt_50_levels_bid": 0,
+      "submit_book_had_lt_50_levels_ask": 0
+    },
+    "orders_outside_visible_50": {
+      "submit_outside_50_bid": 452,
+      "submit_outside_50_ask": 503,
+      "submit_outside_50_total": 955,
+      "resting_outside_episodes_bid": 3050,
+      "resting_outside_episodes_ask": 3164,
+      "resting_outside_episodes_total": 6214,
+      "resting_outside_total_ms_bid": 965903.6,
+      "resting_outside_total_ms_ask": 1394756.1,
+      "resting_outside_total_ms": 2360659.7,
+      "resting_outside_max_episode_ms_bid": 39103.963,
+      "resting_outside_max_episode_ms_ask": 18582.335
+    },
+    "level_exit_and_reentry_while_resting": {
+      "level_exit_while_resting_bid": 1339,
+      "level_exit_while_resting_ask": 1425,
+      "level_exit_while_resting_total": 2764,
+      "level_reentry_while_resting_bid": 906,
+      "level_reentry_while_resting_ask": 922,
+      "level_reentry_while_resting_total": 1828,
+      "reentry_book_qty_sum_bid": 632.7211,
+      "reentry_book_qty_sum_ask": 604.6304,
+      "hftbacktest_2_4_4_queue_semantics": "When a level exits visible depth via qty=0 DEPTH_EVENT, ProbQueueModel::depth clamps order.q.front_q_qty = min(est_front, 0.0) = 0.0; if that level re-enters with qty>0 while the order still rests, front_q_qty remains 0.0 (front of queue)."
+    },
+    "fills_affected_by_boundary": {
+      "total_fills": 5955,
+      "fills_any_boundary_flag_count": 15,
+      "fills_any_boundary_flag_notional_usdt": 1160.4207,
+      "fills_touched_50th_count": 3,
+      "fills_submitted_outside_50_count": 11,
+      "fills_rested_outside_50_count": 15,
+      "fills_level_exited_while_resting_count": 4,
+      "fills_level_reentered_while_resting_count": 3,
+      "fills_exited_or_outside_notional_usdt": 1160.4207
+    },
+    "quote_margin_to_50th_level_ticks": {
+      "bid_margin_ticks": {
+        "count": 43818,
+        "min": -149,
+        "p01": -1.0,
+        "p05": 24.0,
+        "p50": 73.0
+      },
+      "ask_margin_ticks": {
+        "count": 44552,
+        "min": -80,
+        "p01": -2.0,
+        "p05": 23.0,
+        "p50": 70.0
+      },
+      "min_bid_margin_ticks": -149,
+      "min_ask_margin_ticks": -80
+    }
+  }
+}

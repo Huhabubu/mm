@@ -1,0 +1,219 @@
+{
+  "schema": "bitget_pilot_20261128_provenance_v1",
+  "phase": "Section 6.2 Phase 2 — Bitget Independent Converter & Single-Day Acceptance",
+  "branch": "exp/bybit-v2-backtest-acceptance",
+  "baseline_commit": "5dca98fa6ab434c6cd3773eee8c563678f217544",
+  "date_utc": "2026-11-28",
+  "signal_exchange": "binance_futures",
+  "making_exchange": "bitget_v3",
+  "symbol": "BTC",
+  "kaggle_runs": {
+    "job1_convert_v3": {
+      "gha_run_id": 47797708298,
+      "run_tag": "bitget_pilot_convert_20261128_v3",
+      "status": "complete",
+      "elapsed_s": 2135.53,
+      "peak_rss_mb": 9812.0,
+      "hftbacktest_version": "2.4.4",
+      "numpy_version": "2.1.3",
+      "binance_raw_downloaded": false,
+      "holdout_2026_11_30_touched": false,
+      "unit_tests_all_passed": true,
+      "unit_tests_counts": {
+        "part_a": 10,
+        "part_b_real_hbt": 2
+      }
+    },
+    "job2_replay_v3": {
+      "gha_run_id": 47808814666,
+      "run_tag": "bitget_pilot_replay_20261128_v3",
+      "status": "complete",
+      "elapsed_s": 771.01,
+      "peak_rss_mb": 7556.1,
+      "strict_cache_only": true,
+      "raw_download_elapsed_s": 0.0,
+      "convert_elapsed_s": 0.0
+    }
+  },
+  "converter_versions_and_hashes": {
+    "original_frozen_converter_version": "stream_convert_v3_v2",
+    "original_frozen_converter_sha256": "c7b01b52599a84b134fd3f309d75562655bd7555b1f8b66d51241a926450c647",
+    "original_frozen_matches_expected": true,
+    "bitget_v3_converter_version": "bitget_snapshot_diff_v3",
+    "bitget_v3_converter_sha256": "65da5500eef0a7ba687d8dceeebbbaeee4c09329009633964188d9070f514229",
+    "hashes_distinct": true
+  },
+  "dual_version_cache_keys": {
+    "binance_signal_bbo": {
+      "exchange": "binance_futures",
+      "converter_version": "stream_convert_v3_v2",
+      "converter_sha256": "c7b01b52599a84b134fd3f309d75562655bd7555b1f8b66d51241a926450c647",
+      "cache_key": "9385cde058cb60515f2e4a7f",
+      "remote_fetch": {
+        "schema": "tokyo_l2_converted_cache_v2",
+        "tier": "formal",
+        "exchange": "binance_futures",
+        "cache_role": "signal_bbo",
+        "remote_dir": "converted_hbt/binance_futures/BTC/2026-11-28/9385cde058cb60515f2e4a7f",
+        "cache_key": "9385cde058cb60515f2e4a7f",
+        "download_elapsed_s": 27.8,
+        "downloaded_bytes": 207509127,
+        "files_downloaded": [
+          "binance_bbo_BTC_20261128.npz",
+          "binance_bbo_report.json"
+        ]
+      }
+    },
+    "bitget_maker_market": {
+      "exchange": "bitget_v3",
+      "converter_version": "bitget_snapshot_diff_v3",
+      "converter_sha256": "65da5500eef0a7ba687d8dceeebbbaeee4c09329009633964188d9070f514229",
+      "cache_key": "1561f1ae8e21513b6db3d27a",
+      "eligibility_status": "bitget_pilot_candidate_pending_approval",
+      "remote_fetch": {
+        "schema": "tokyo_l2_converted_cache_v2",
+        "tier": "formal",
+        "exchange": "bitget_v3",
+        "cache_role": "maker_market",
+        "remote_dir": "converted_hbt/bitget_v3/BTC/2026-11-28/1561f1ae8e21513b6db3d27a",
+        "cache_key": "1561f1ae8e21513b6db3d27a",
+        "download_elapsed_s": 50.55,
+        "downloaded_bytes": 294175556,
+        "files_downloaded": [
+          "bitget_v3_l1_BTC_20261128.npz",
+          "bitget_v3_l2_edges_BTC_20261128.npz",
+          "bitget_v3_l2_BTC_20261128.npz",
+          "contract_spec.json",
+          "stream_report.json"
+        ]
+      }
+    },
+    "formal_batch_rejection_verified": true,
+    "formal_batch_rejection_reason": "unapproved_bitget_pilot_candidate_rejected_by_formal_batch",
+    "pilot_entrypoint_authorization_verified": true
+  },
+  "frozen_files_verification": {
+    "scripts/tokyo_l2_bt_stream_convert.py": {
+      "sha256": "687a3a5fd7a0e660dc376d4011ab5a4fc4eb43cff0d677429488d26afe522602",
+      "unchanged_vs_baseline": true
+    },
+    "scripts/tokyo_l2_bt_convert.py": {
+      "sha256": "4a9a2dbc5c28d46ef6ee72da6f0409b3dd51186cfafe6ea587b4a28cd4838796",
+      "unchanged_vs_baseline": true
+    },
+    "scripts/tokyo_l2_exchange_adapters.py": {
+      "sha256": "3847fc4a502561ee9ad67aa0a8074a2f20837e17950efcfb7cc8b6876681dfa1",
+      "unchanged_vs_baseline": true
+    },
+    "scripts/core_glft_engine.py": {
+      "sha256": "8e96ca9a11231dbba5f5cb0de68c02a466e02b92b6945405a5ef2a0b6fc3e19d",
+      "unchanged_vs_baseline": true
+    },
+    "scripts/glft_calibration.py": {
+      "sha256": "39a73cb78e40bda62a7c4f3b203e8d1ac5a703bfca5bb9b8cf2e168409e00bd5",
+      "unchanged_vs_baseline": true
+    },
+    "scripts/tokyo_l2_eligibility.py": {
+      "sha256": "564dc130025a79b965b33e29ff3e728f0c54bb9fea80598ef67375affd626a5a",
+      "unchanged_vs_baseline": true
+    },
+    "reports/holdout_20261130_audit/FROZEN_CONFIG_STAGE5C_LOCK.json": {
+      "sha256": "3f2d6f900c1c07b1f935bc6bf6415c43f9788f07e4d50b4723a256a87fae6aa3",
+      "unchanged_vs_baseline": true
+    }
+  },
+  "minimal_authorized_edit_section_10_1": {
+    "file": "scripts/tokyo_l2_research_stages.py",
+    "sha256_before": "c7e8866706d4f1c7d98c2ceed2e3c569a07bff1727125bd7c293a13a6e505a26",
+    "sha256_after": "259ec7bb2e31c9ae87385ea2e855807b1028c203970834b57519e01be2f0884e",
+    "purpose": "Add backward-compatible eval_isolation_records=None parameter to route Class B ex-post evaluation windows separately from Class A causal execution windows.",
+    "unified_diff": "diff --git a/scripts/tokyo_l2_research_stages.py b/scripts/tokyo_l2_research_stages.py\nindex ca7bcaae..06020578 100644\n--- a/scripts/tokyo_l2_research_stages.py\n+++ b/scripts/tokyo_l2_research_stages.py\n@@ -1311,6 +1311,7 @@ def run_models_on_arrays(\n     maker_l1_ask_qty: np.ndarray | None = None,\n     queue_model: str = \"power_prob_queue_model(2.0)\",\n     include_iso_boundary_fill_diagnostics: bool = False,\n+    eval_isolation_records: list[dict[str, Any]] | None = None,\n ) -> dict[str, Any]:\n     \"\"\"Run all configured models & research stages (1, 2, 3, 4, 5A, 5B, 5C) on one converted day.\n \n@@ -2007,7 +2008,12 @@ def run_models_on_arrays(\n         assert frozen_seq is not None and frozen_signal_summary is not None\n         t_emp = time.time()\n         annotated_iso_recs = annotate_isolation_records(isolation_records or [])\n-        channel_ivs = bsrp.build_channel_interval_sets(annotated_iso_recs)\n+        annotated_eval_iso_recs = (\n+            annotate_isolation_records(eval_isolation_records)\n+            if eval_isolation_records is not None\n+            else annotated_iso_recs\n+        )\n+        channel_ivs = bsrp.build_channel_interval_sets(annotated_eval_iso_recs)\n \n         print(\"EMPIRICAL_V2_SIGNAL_HEALTH_START\", date_utc, cfg[\"base_symbol\"], flush=True)\n         signal_health = compute_native_bbo_signal_health(\n@@ -2409,6 +2415,11 @@ def run_models_on_arrays(\n                 \"shared_four_model_intervals_entered_identical\": all_models_same_iso_entered,\n                 \"by_model\": iso_by_model,\n                 \"intervals\": annotated_iso_recs,\n+                **(\n+                    {\"eval_isolation_distinct\": True, \"eval_intervals\": annotated_eval_iso_recs}\n+                    if eval_isolation_records is not None\n+                    else {}\n+                ),\n             },\n             \"curves_npz_path\": curves_saved_path,\n         }\n",
+    "bybit_20261128_default_param_compat_check": {
+      "bybit_date_utc": "2026-11-28",
+      "bybit_cache_key": "4179794ca541e20b009cb5ad",
+      "trading_path_parity": {
+        "date_utc": "2026-11-28",
+        "symbol": "BTC",
+        "models_checked": [
+          "glft",
+          "risk_side_pause"
+        ],
+        "passed": true,
+        "diffs": {}
+      },
+      "markout_verified": {
+        "glft_100ms": {
+          "legacy_actual": -0.604299762187113,
+          "clean_actual": -0.6043491078832316,
+          "q0_clean_ref": -0.604349
+        },
+        "glft_500ms": {
+          "legacy_actual": -0.727281079006476,
+          "clean_actual": -0.7273431242863885,
+          "q0_clean_ref": -0.727343
+        },
+        "glft_1000ms": {
+          "legacy_actual": -0.7583134430627841,
+          "clean_actual": -0.7583791489478989,
+          "q0_clean_ref": -0.758379
+        },
+        "risk_side_pause_100ms": {
+          "legacy_actual": -0.593394965478992,
+          "clean_actual": -0.593394965478992,
+          "q0_clean_ref": -0.593395
+        },
+        "risk_side_pause_500ms": {
+          "legacy_actual": -0.7150970881157812,
+          "clean_actual": -0.7150970881157812,
+          "q0_clean_ref": -0.715097
+        },
+        "risk_side_pause_1000ms": {
+          "legacy_actual": -0.741885240492354,
+          "clean_actual": -0.741885240492354,
+          "q0_clean_ref": -0.741885
+        }
+      },
+      "markout_clean_diffs": {},
+      "all_exact_match": true
+    }
+  },
+  "real_stream_causal_prefix_invariance": {
+    "prefix_invariance_verified": true,
+    "cutoffs_checked": 73,
+    "full_class_a_windows": 5
+  },
+  "shadow_5d_parity": {
+    "parity_verified": true,
+    "checks": {
+      "fills_multiset_exact": true,
+      "fill_parity_details": {
+        "exact_row_order": true,
+        "simultaneous_hashmap_tie_reorders": 0
+      },
+      "order_behavior_exact": true,
+      "order_behavior_diffs": {},
+      "inventory_cash_trajectory_exact": true,
+      "trajectory_details": {
+        "baseline_samples": 857983,
+        "shadow_samples": 857983,
+        "timestamps_exact": true,
+        "max_abs_position_diff": 0.0,
+        "max_abs_balance_diff": 0.0
+      },
+      "final_ledger_exact": true,
+      "ledger_diffs": {},
+      "common_signal_classification_exact": true,
+      "common_signal_details": {
+        "total_fills": 8540,
+        "mismatches": 0,
+        "exact_match_rate": 1.0
+      }
+    },
+    "first_diff": null,
+    "reason": null
+  },
+  "depth_boundary_mirror_parity": {
+    "glft": true,
+    "risk_side_pause": true
+  }
+}
