@@ -30,6 +30,7 @@ ALLOWED_TASKS = frozenset({
     "kaggle/tasks/btc_short_horizon_random_pause_batch.py",
     "kaggle/tasks/raw_data_audit.py",
     "kaggle/tasks/gate_trade_latency_diag.py",
+    "kaggle/tasks/cross_exchange_6_2_admission_diag.py",
 })
 
 
@@ -226,6 +227,7 @@ def main():
         "kaggle/tasks/gdrive_cache_probe.py",
         "kaggle/tasks/raw_data_audit.py",
         "kaggle/tasks/gate_trade_latency_diag.py",
+        "kaggle/tasks/cross_exchange_6_2_admission_diag.py",
     )
     if not is_cache_probe and not args.cred_dataset:
         raise ValueError(f"--cred-dataset is required for {task}")
