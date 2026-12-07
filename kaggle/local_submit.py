@@ -235,6 +235,9 @@ def main():
         "kaggle/tasks/cross_exchange_6_2_admission_diag.py",
         "kaggle/tasks/bitget_pilot_convert.py",
         "kaggle/tasks/bitget_pilot_replay.py",
+        "kaggle/tasks/bitget_pilot_reverify_20261128.py",
+        "kaggle/tasks/bitget_batch_convert_v3.py",
+        "kaggle/tasks/bitget_7day_formal_replay.py",
     )
     if not is_cache_probe and not args.cred_dataset:
         raise ValueError(f"--cred-dataset is required for {task}")
@@ -250,6 +253,9 @@ def main():
         "kaggle/tasks/btc_short_horizon_random_pause_batch.py",
         "kaggle/tasks/bitget_pilot_convert.py",
         "kaggle/tasks/bitget_pilot_replay.py",
+        "kaggle/tasks/bitget_pilot_reverify_20261128.py",
+        "kaggle/tasks/bitget_batch_convert_v3.py",
+        "kaggle/tasks/bitget_7day_formal_replay.py",
     ) and not args.cache_cred_dataset:
         raise ValueError(f"--cache-cred-dataset is required for {task}")
     if args.nb_dir.exists() and any(args.nb_dir.iterdir()):
