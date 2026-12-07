@@ -1,0 +1,42 @@
+{
+  "task": "kaggle/tasks/bitget_batch_convert_v3.py",
+  "args": [
+    "--dates",
+    "2026-11-23,2026-11-24,2026-11-25",
+    "--batch-tag",
+    "b1_23_24_25",
+    "--binance-inventory-csv",
+    "reports/batch_convert_bybit_v2/merged_84_cache_inventory.csv",
+    "--batch-windows",
+    "8",
+    "--download-workers",
+    "8",
+    "--transfers",
+    "1",
+    "--checkers",
+    "2",
+    "--tpslimit",
+    "2",
+    "--bwlimit",
+    "10M"
+  ],
+  "extra_archive_paths": [
+    "reports/batch_convert_bybit_v2/merged_84_cache_inventory.csv"
+  ],
+  "files": [
+    "kaggle/tasks/bitget_pilot_convert.py",
+    "scripts/tokyo_l2_bitget_stream_convert_v3.py",
+    "scripts/bitget_isolation_v3.py",
+    "scripts/tokyo_l2_bt_stream_convert.py",
+    "scripts/tokyo_l2_bt_convert.py",
+    "scripts/tokyo_l2_bt_fetch.py",
+    "scripts/tokyo_l2_bt_cache.py",
+    "scripts/tokyo_l2_gdrive_cache.py",
+    "scripts/tokyo_l2_exchange_adapters.py",
+    "scripts/tokyo_l2_eligibility.py",
+    "scripts/tokyo_l2_experiment_config.py",
+    "reports/batch_convert_bybit_v2/merged_84_cache_inventory.csv"
+  ],
+  "timeout_minutes": 320,
+  "note": "Section 6.2 Phase 3 Batch 1 Conversion: Serial day-by-day Bitget BTC conversion (2026-11-23, 2026-11-24, 2026-11-25) via bitget_snapshot_diff_v3 (65da5500...), reusing existing Binance BTC caches (zero Binance raw download), throttled upload, clean-dir reuse verification, and immediate local temp cleanup."
+}

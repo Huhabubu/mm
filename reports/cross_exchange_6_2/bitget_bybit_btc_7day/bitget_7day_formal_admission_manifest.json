@@ -1,0 +1,56 @@
+{
+  "schema": "bitget_formal_cache_admission_manifest_v1",
+  "admission_state": "bitget_formal_approved",
+  "formal_batch_allowed": true,
+  "approved_utc": "2026-12-07T14:55:00Z",
+  "study_section": "Section 6.2 Cross-Exchange Empirical Test (Bitget vs Bybit BTCUSDT Perp, 2026-11-23..29 UTC)",
+  "global_eligibility_gate_unchanged": true,
+  "remote_20261128_cache_overwritten": false,
+  "authorized_entrypoints": [
+    "kaggle/tasks/bitget_7day_formal_replay.py",
+    "kaggle/tasks/bitget_pilot_reverify_20261128.py"
+  ],
+  "frozen_provenance": {
+    "original_frozen_converter_sha256": "c7b01b52599a84b134fd3f309d75562655bd7555b1f8b66d51241a926450c647",
+    "bitget_v3_converter_version": "bitget_snapshot_diff_v3",
+    "bitget_v3_converter_sha256": "65da5500eef0a7ba687d8dceeebbbaeee4c09329009633964188d9070f514229",
+    "collector_sha": "78f7a69ac070cdb1d823e93a871b0801c4a1e3b7"
+  },
+  "single_day_20261128_reverification_evidence": {
+    "gha_run_id": 47844117534,
+    "git_sha": "e05119241b1d2ef6c88ab044f073f1ece49a5888",
+    "unit_and_hbt_tests_passed": "15/15 (12 Part A + 3 Part B real hftbacktest 2.4.4)",
+    "section_2_1_full_vs_compressed_exact_match": true,
+    "section_2_1_end_to_end_prefix_invariance_verified": true,
+    "section_2_1_cutoffs_checked": 73,
+    "section_2_1_future_perturbation_cutoffs_checked": 73,
+    "section_2_1_numba_vs_python_exact_parity": true,
+    "section_2_1_phase2_vs_phase3_replay_exact_match": true,
+    "section_3_mirror_parity_verified_both_models": true,
+    "section_3_mtm_ledger_closed_both_models": true,
+    "section_3_boundary_filtering_alters_main_conclusion": false
+  },
+  "approved_caches": [
+    {
+      "date_utc": "2026-11-28",
+      "base_symbol": "BTC",
+      "exchange": "bitget_v3",
+      "cache_role": "maker_market",
+      "cache_key": "1561f1ae8e21513b6db3d27a",
+      "converter_version": "bitget_snapshot_diff_v3",
+      "converter_sha256": "65da5500eef0a7ba687d8dceeebbbaeee4c09329009633964188d9070f514229",
+      "signal_exchange": "binance_futures",
+      "signal_cache_key": "4749d03c2a44c8f686081271",
+      "remote_cache_manifest_status": "bitget_pilot_candidate_pending_approval",
+      "formal_admission_basis": "Approved for formal Section 6.2 cross-exchange study via dedicated manifest without modifying remote 2026-11-28 cache; passed Phase 2 conversion gate (Run 47787020496), Phase 2 replay (Run 47808814666), and Phase 3 Section 2.1/2.2/3 re-verification (Run 47844117534)."
+    }
+  ],
+  "pending_conversion_dates": [
+    "2026-11-23",
+    "2026-11-24",
+    "2026-11-25",
+    "2026-11-26",
+    "2026-11-27",
+    "2026-11-29"
+  ]
+}
