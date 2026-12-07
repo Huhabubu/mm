@@ -277,28 +277,49 @@ def _run_bybit_default_param_compat_check(
         )
         ref_map = beb._load_reference_map(bybit_ref_csv)
         parity = beb._verify_day_against_reference(date_utc, "BTC", res, ref_map)
-        # Also verify 500ms & 1000ms Clean Markout match archived reference CSV!
+        # Also verify 100/500/1000ms legacy (vs btc_core_model_days_28.csv) & audited clean (vs Q0 2026-11-28)!
+        q0_clean_ref = {
+            ("glft", "100"): -0.604349,
+            ("glft", "500"): -0.727343,
+            ("glft", "1000"): -0.758379,
+            ("risk_side_pause", "100"): -0.593395,
+            ("risk_side_pause", "500"): -0.715097,
+            ("risk_side_pause", "1000"): -0.741885,
+        }
         markout_diffs: dict[str, Any] = {}
+        markout_verified: dict[str, Any] = {}
         m8 = (res.get("empirical_v2") or {}).get("audited_eval_v2", {}).get("markout_8h_by_model") or {}
         for mname in ("glft", "risk_side_pause"):
             ref = ref_map.get((date_utc, "BTC", mname)) or {}
-            loc_h = (m8.get(mname) or {}).get("clocks", {}).get("local", {}).get("all_fills", {})
+            loc_h = ((m8.get(mname) or {}).get("clocks") or {}).get("local", {}).get("horizons") or {}
             for h_str, csv_col in (
                 ("100", "tm_all_100ms_mean"),
                 ("500", "tm_all_500ms_mean"),
                 ("1000", "tm_all_1000ms_mean"),
             ):
+                h_entry = loc_h.get(h_str) or {}
+                got_leg = (((h_entry.get("all_legacy") or {}).get("stats") or {}).get("mean_bps"))
+                got_cln = (((h_entry.get("all_clean") or {}).get("stats") or {}).get("mean_bps"))
                 if csv_col in ref and ref[csv_col] not in (None, ""):
-                    got_v = float(((loc_h.get(h_str) or {}).get("clean") or {}).get("mean_bps"))
-                    exp_v = float(ref[csv_col])
-                    if not math.isclose(got_v, exp_v, rel_tol=0.0, abs_tol=1e-6):
-                        markout_diffs[f"{mname}_{csv_col}"] = {"actual": got_v, "ref": exp_v}
+                    exp_leg = float(ref[csv_col])
+                    if got_leg is None or not math.isclose(float(got_leg), exp_leg, rel_tol=0.0, abs_tol=1e-6):
+                        markout_diffs[f"{mname}_{csv_col}_legacy"] = {"actual": got_leg, "ref": exp_leg}
+                exp_cln = q0_clean_ref.get((mname, h_str))
+                if exp_cln is not None:
+                    if got_cln is None or not math.isclose(float(got_cln), exp_cln, rel_tol=0.0, abs_tol=2e-6):
+                        markout_diffs[f"{mname}_{h_str}ms_clean"] = {"actual": got_cln, "ref": exp_cln}
+                markout_verified[f"{mname}_{h_str}ms"] = {
+                    "legacy_actual": got_leg,
+                    "clean_actual": got_cln,
+                    "q0_clean_ref": exp_cln,
+                }
         assert "eval_isolation_distinct" not in (res["empirical_v2"]["isolation_provenance"]), \
             "Default eval_isolation_records=None must not add extra keys to isolation_provenance"
         return {
             "bybit_date_utc": date_utc,
             "bybit_cache_key": byb_key,
             "trading_path_parity": parity,
+            "markout_verified": markout_verified,
             "markout_clean_diffs": markout_diffs,
             "all_exact_match": bool(parity["passed"] and len(markout_diffs) == 0),
         }
