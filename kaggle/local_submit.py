@@ -33,6 +33,9 @@ ALLOWED_TASKS = frozenset({
     "kaggle/tasks/cross_exchange_6_2_admission_diag.py",
     "kaggle/tasks/bitget_pilot_convert.py",
     "kaggle/tasks/bitget_pilot_replay.py",
+    "kaggle/tasks/bitget_pilot_reverify_20261128.py",
+    "kaggle/tasks/bitget_batch_convert_v3.py",
+    "kaggle/tasks/bitget_7day_formal_replay.py",
 })
 
 
