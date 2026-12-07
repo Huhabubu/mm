@@ -1,0 +1,51 @@
+{
+  "task": "kaggle/tasks/bybit_queue_sensitivity_batch.py",
+  "args": [
+    "--mode",
+    "batch",
+    "--batch-label",
+    "queue_6_4_batch_6days_q1_q2",
+    "--dates",
+    "2026-11-23",
+    "2026-11-24",
+    "2026-11-25",
+    "2026-11-26",
+    "2026-11-27",
+    "2026-11-29",
+    "--queue-preset",
+    "q1_q2"
+  ],
+  "extra_archive_paths": [
+    "kaggle/tasks/bybit_empirical_batch.py",
+    "reports/batch_convert_bybit_v2/merged_84_cache_inventory.csv",
+    "reports/data_audit_20261123_20261129/connection_gap_intervals.csv",
+    "reports/bybit_empirical_v2/btc_7day/btc_batch1_reference_47111165444.json"
+  ],
+  "files": [
+    "kaggle/tasks/bybit_empirical_batch.py",
+    "scripts/btc_short_horizon_and_random_pause.py",
+    "scripts/btc_direction_controls.py",
+    "scripts/bybit_empirical_analytics.py",
+    "scripts/tokyo_l2_research_stages.py",
+    "scripts/tokyo_l2_report_writer.py",
+    "scripts/tokyo_l2_eligibility.py",
+    "scripts/tokyo_l2_experiment_config.py",
+    "scripts/tokyo_l2_exchange_adapters.py",
+    "scripts/tokyo_l2_bt_cache.py",
+    "scripts/tokyo_l2_gdrive_cache.py",
+    "scripts/tokyo_l2_bt_fetch.py",
+    "scripts/tokyo_l2_bt_convert.py",
+    "scripts/tokyo_l2_bt_stream_convert.py",
+    "scripts/core_glft_engine.py",
+    "scripts/core_glft_rules.py",
+    "scripts/glft_calibration.py",
+    "scripts/execution_metrics.py",
+    "scripts/cross_exchange_signal.py",
+    "scripts/fill_quality.py",
+    "reports/batch_convert_bybit_v2/merged_84_cache_inventory.csv",
+    "reports/data_audit_20261123_20261129/connection_gap_intervals.csv",
+    "reports/bybit_empirical_v2/btc_7day/btc_batch1_reference_47111165444.json"
+  ],
+  "timeout_minutes": 240,
+  "note": "Section 6.4 Queue Sensitivity Batch: remaining 6 BTC dates (2026-11-23..27, 29) across Q1 and Q2 (12 scenario-days, 24 strategy-days)."
+}

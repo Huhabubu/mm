@@ -8,7 +8,7 @@
 - **冻结与前置更正核查**：
   1. 已在 [`FROZEN_CONFIG_ADDENDUM_ERRATUM.md`](../../holdout_20261130_audit/FROZEN_CONFIG_ADDENDUM_ERRATUM.md) 追加第 3 条勘误，更正冻结记录中的风险厌恶换算公式为实际代码口径 `gamma_code = risk_aversion_per_usdt × contract_value × legal_tick = 5.0`（BTC 参数前后完全一致），原始 [`FROZEN_CONFIG_STAGE5C_LOCK.json`](../../holdout_20261130_audit/FROZEN_CONFIG_STAGE5C_LOCK.json) 保持未改动。
   2. 15 个冻结核心脚本（引擎、信号数学定义、GLFT 动态估计、队列模型、转换器及 Scheme B 评价分析）SHA-256 校验值与锁定版本完全一致，未做任何参数重调或规则修改。
-  3. 严格采用 `cache-only` 模式复用已验收的 v2 解耦缓存（`converter_sha256 = 74e958be51cc...`，含 `2026-11-25` 既有跨日盘口种子与全部公共隔离区间）。
+  3. 严格采用 `cache-only` 模式复用已验收的 v2 解耦缓存（`converter_sha256 = c7b01b52599a84b134fd3f309d75562655bd7555b1f8b66d51241a926450c647`，含 `2026-11-25` 既有跨日盘口种子与全部公共隔离区间）。
 - **实验网格**：
   - **实验 A（跨所信号额外可见延迟）**：Bybit 订单入站/回报延迟固定为 `1 ms / 1 ms`，在 Binance 原始本地接收时间戳 `bbo_local_ns` 上叠加额外延迟 `d ∈ {0, 1, 3, 5, 10, 20, 50} ms`（不修改交易所事件戳，不平移预计算信号），在每个延迟档位完整重算因果基差、滚动波动率、信号激活序列、回测与 Shadow 5D 审计。
   - **实验 B（订单执行延迟）**：Binance 额外信号延迟固定为 `0 ms`，Bybit 订单入站与回报延迟同步设置为 `L ∈ {1, 2, 3, 5, 10, 20} ms`，每个档位重新运行 `glft` 与 `risk_side_pause`，保持既有 ACK gating、撤单生效与排队机制不变。

@@ -28,6 +28,16 @@
   $$\gamma_{\text{code}} = \text{risk\_aversion\_per\_usdt} \times \text{contract\_value} \times \text{legal\_tick}$$
 - 对于 Bybit `BTCUSDT` 永续合约（`risk_aversion_per_usdt = 50.0 / USDT`、`contract_value = 1.0`、`legal_tick = 0.1 USDT`），实际代码参数恒为 **`gamma_code = 5.0`**，在第五章七日主实验、第 6.3 节六币种检验、第 6.1 节 `2026-11-30` 独立历史留出检验及第 6.4 节延迟敏感性检验中**前后完全一致，从未变更**。
 
-## 4. 冻结维持确认
+## 4. 关于冻结记录中队列模型名称（`queue_model`）的更正与 `hftbacktest==2.4.4` 实现核实
 
-- 最终冻结验证策略维持 **`risk_side_pause`**（对照基准 `glft`），全部实验参数、Scheme B 评价口径及 15 份核心脚本 SHA-256 与 Commit `6b91fdbd` 保持完全一致；原始 `FROZEN_CONFIG_STAGE5C_LOCK.json` 保持原样未改动。
+- 在原始冻结清单 `FROZEN_CONFIG_STAGE5C_LOCK.json` 的 `frozen_parameters.queue_model` 中，文字误记为 `"PowerProbQueueModel2(exponent=2.0)"`。
+- **更正说明**：经核查全部历史正式代码（[`scripts/tokyo_l2_research_stages.py`](../../scripts/tokyo_l2_research_stages.py) 第 1399 行、[`kaggle/tasks/btc_direction_controls_batch.py`](../../kaggle/tasks/btc_direction_controls_batch.py) 第 176 行、[`kaggle/tasks/btc_short_horizon_random_pause_batch.py`](../../kaggle/tasks/btc_short_horizon_random_pause_batch.py) 第 326 行）及实际安装的 `hftbacktest==2.4.4` Rust/PyO3 源码（`py-hftbacktest/src/lib.rs`、`hftbacktest/src/backtest/models/queue.rs`），所有历史主实验、跨币种检验、独立留出检验与延迟敏感性检验实际调用的均为 **`BacktestAsset.power_prob_queue_model(2.0)`**，绑定至 `QueueModel::PowerProbQueueModel { n: 2.0 }`（即 `ProbQueueModel<PowerProbQueueFunc(n=2.0)>`），**而非** `PowerProbQueueModel2`（`PowerProbQueueFunc2`）。
+- 设订单前方队列量为 $F = \text{front\_q\_qty}$，后方队列量为 $B = \text{prev\_qty} - F$，盘口深度非成交净减少量为 $\Delta_{\text{cancel}} = (\text{prev\_qty} - \text{new\_qty}) - \text{cum\_trade\_qty}$；当 $\Delta_{\text{cancel}} \ge 0$ 时，`ProbQueueModel` 以 $p(F, B)$ 表示盘口减少量分配至订单**后方**的比例（无穷大时截断为 `1.0`），并按 $\text{est\_front} = F - (1 - p)\Delta_{\text{cancel}} + \min(B - p\Delta_{\text{cancel}}, 0)$、$F \leftarrow \min(\text{est\_front}, \text{new\_qty})$ 更新前方队列（当 $\Delta_{\text{cancel}} < 0$ 时仅执行 $F \leftarrow \min(F, \text{new\_qty})$）；成交仅在 `trade(qty)` 推进 $F \leftarrow F - \text{qty}$ 至 `-F` 超过半个最小变动量后触发（`NoPartialFillExchange`）：
+  - **Q1 — `risk_adverse_queue_model()`**（`RiskAdverseQueueModel`）：非成交撤单不按概率推进前方队列，仅在 `depth` 处执行 $F \leftarrow \min(F, \text{new\_qty})$（等价于 $p_{\text{Q1}} \equiv 1$，撤单全部分配至队尾直至后方清空），理论最保守；
+  - **Q0 — `power_prob_queue_model(2.0)`**（`ProbQueueModel<PowerProbQueueFunc(n=2.0)>`，**历史基准**）：$p_{\text{Q0}}(F, B) = B^2 / (B^2 + F^2)$；
+  - **Q2 — `power_prob_queue_model2(2.0)`**（`ProbQueueModel<PowerProbQueueFunc2(n=2.0)>`）：$p_{\text{Q2}}(F, B) = B^2 / (B + F)^2$。
+- 对任意有效内部队列状态 $F > 0, B > 0$，恒有 $p_{\text{Q2}}(F, B) < p_{\text{Q0}}(F, B) < p_{\text{Q1}} = 1$（例如在队列中点 $F=B$ 处分别为 $0.25 < 0.50 < 1.00$），因此**相同队列状态下撤单推进机制的理论保守程度按 Q1 → Q0 → Q2 依次降低**（该排序仅针对单步撤单推进机制，不预设动态回测中的成交量、绝对损益或策略相对优势排序）。
+
+## 5. 冻结维持确认
+
+- 最终冻结验证策略维持 **`risk_side_pause`**（对照基准 `glft`），全部实验参数与 Scheme B 评价口径与 Commit `6b91fdbd` 保持完全一致；原始 `FROZEN_CONFIG_STAGE5C_LOCK.json` 保持原样未改动。第 6.4 节队列敏感性检验经明确授权仅对 `scripts/tokyo_l2_research_stages.py` 做最小范围受控队列模型参数化（默认仍严格保持 `power_prob_queue_model(2.0)`），其余 14 份冻结核心脚本 SHA-256 维持逐位不变。

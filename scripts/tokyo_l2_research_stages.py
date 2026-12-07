@@ -1254,6 +1254,31 @@ def verify_stage5c_lock(lock_data: dict[str, Any], holdout_dates: list[str]) -> 
     return selected
 
 
+ALLOWED_QUEUE_MODELS: dict[str, dict[str, Any]] = {
+    "power_prob_queue_model(2.0)": {
+        "code": "Q0",
+        "api_call": "power_prob_queue_model(2.0)",
+        "rust_struct": "ProbQueueModel<PowerProbQueueFunc(n=2.0)>",
+        "exponent": 2.0,
+        "cancel_behind_prob_formula": "back^2 / (back^2 + front^2)",
+    },
+    "risk_adverse_queue_model()": {
+        "code": "Q1",
+        "api_call": "risk_adverse_queue_model()",
+        "rust_struct": "RiskAdverseQueueModel",
+        "exponent": None,
+        "cancel_behind_prob_formula": "1 (cancellations assumed at tail; front = min(front, new_qty))",
+    },
+    "power_prob_queue_model2(2.0)": {
+        "code": "Q2",
+        "api_call": "power_prob_queue_model2(2.0)",
+        "rust_struct": "ProbQueueModel<PowerProbQueueFunc2(n=2.0)>",
+        "exponent": 2.0,
+        "cancel_behind_prob_formula": "back^2 / (back + front)^2",
+    },
+}
+
+
 # --------------------------------------------------------- Core Unified Runner
 def run_models_on_arrays(
     *,
@@ -1284,6 +1309,8 @@ def run_models_on_arrays(
     maker_l1_ask: np.ndarray | None = None,
     maker_l1_bid_qty: np.ndarray | None = None,
     maker_l1_ask_qty: np.ndarray | None = None,
+    queue_model: str = "power_prob_queue_model(2.0)",
+    include_iso_boundary_fill_diagnostics: bool = False,
 ) -> dict[str, Any]:
     """Run all configured models & research stages (1, 2, 3, 4, 5A, 5B, 5C) on one converted day.
 
@@ -1389,14 +1416,30 @@ def run_models_on_arrays(
         taker_fee_rate=float(fees_cfg["engine_taker_fee_rate"]),
     )
 
+    if queue_model not in ALLOWED_QUEUE_MODELS:
+        raise ValueError(
+            f"Unsupported queue_model: {queue_model!r}; allowed={sorted(ALLOWED_QUEUE_MODELS)}"
+        )
+    queue_model_spec = dict(ALLOWED_QUEUE_MODELS[queue_model])
+
     def make_asset():
         margin = max(1000.0 * scenario["tick"], 0.02 * (roi_low + roi_high) / 2.0)
-        return (
+        asset = (
             BacktestAsset()
             .data([str(hbt_path)])
             .linear_asset(scenario["ctval"])
             .constant_order_latency(order_entry_ns, order_resp_ns)
-            .power_prob_queue_model(2.0)
+        )
+        if queue_model == "power_prob_queue_model(2.0)":
+            asset = asset.power_prob_queue_model(2.0)
+        elif queue_model == "risk_adverse_queue_model()":
+            asset = asset.risk_adverse_queue_model()
+        elif queue_model == "power_prob_queue_model2(2.0)":
+            asset = asset.power_prob_queue_model2(2.0)
+        else:
+            raise ValueError(f"Unsupported queue_model: {queue_model!r}")
+        return (
+            asset
             .no_partial_fill_exchange()
             .trading_value_fee_model(scenario["maker_fee_rate"], scenario["taker_fee_rate"])
             .tick_size(scenario["tick"])
@@ -1523,7 +1566,8 @@ def run_models_on_arrays(
         "trade_steps": trade_steps,
         "shared_first_eligible_entry_ns": int(shared_start),
         "scenario": scenario,
-        "queue_model": "power_prob_queue_model(2.0)",
+        "queue_model": queue_model,
+        "queue_model_spec": queue_model_spec,
         "exchange_model": "no_partial_fill_exchange",
         "primary_pnl_basis": "zero_fee_gross_marked_pnl_usdt",
         "supplementary_maker_rates_bps": list(fees_cfg["supplementary_maker_rates_bps"]),
@@ -1708,6 +1752,70 @@ def run_models_on_arrays(
                 "instant_cancel_assumed": False,
                 "state_reset_performed": False,
             }
+            if include_iso_boundary_fill_diagnostics:
+                iso_detail: list[dict[str, Any]] = []
+                iso_rec_list = list(isolation_records or [])
+                for f_idx in np.flatnonzero(iso_fill_mask):
+                    fi = int(f_idx)
+                    ex_ts = int(fills["exchange_timestamp_ns"][fi])
+                    lo_ts = int(fills["local_observed_ns"][fi])
+                    sd = int(fills["side"][fi])
+                    px = float(fills["exec_price"][fi])
+                    qt = float(fills["exec_qty"][fi])
+                    notional = px * qt * float(scenario["ctval"])
+                    direct_mtm_usdt = float(sd) * (end_mid - px) * qt * float(scenario["ctval"])
+                    matched_windows: list[dict[str, Any]] = []
+                    for w_idx, (s_iso, e_iso) in enumerate(active_iso_list):
+                        s_i, e_i = int(s_iso), int(e_iso)
+                        ex_in = bool(s_i <= ex_ts < e_i)
+                        lo_in = bool(s_i <= lo_ts < e_i)
+                        if not (ex_in or lo_in):
+                            continue
+                        if (not ex_in) and lo_in and ex_ts < s_i:
+                            cls_label = "matched_before_iso_report_arrived_inside_iso"
+                        elif ex_in and lo_in:
+                            cls_label = "matched_inside_iso_and_reported_inside_iso"
+                        elif ex_in and (not lo_in) and lo_ts >= e_i:
+                            cls_label = "matched_inside_iso_and_reported_after_iso"
+                        else:
+                            cls_label = "other_boundary_overlap"
+                        w_meta = iso_rec_list[w_idx] if w_idx < len(iso_rec_list) else {}
+                        matched_windows.append({
+                            "window_index": w_idx,
+                            "iso_start_ns": s_i,
+                            "iso_end_ns": e_i,
+                            "iso_duration_ms": round((e_i - s_i) / 1e6, 6),
+                            "exch_inside_iso": ex_in,
+                            "local_inside_iso": lo_in,
+                            "exch_offset_from_iso_start_ms": round((ex_ts - s_i) / 1e6, 6),
+                            "exch_offset_from_iso_end_ms": round((ex_ts - e_i) / 1e6, 6),
+                            "local_offset_from_iso_start_ms": round((lo_ts - s_i) / 1e6, 6),
+                            "local_offset_from_iso_end_ms": round((lo_ts - e_i) / 1e6, 6),
+                            "classification": cls_label,
+                            "window_metadata": w_meta,
+                        })
+                    iso_detail.append({
+                        "fill_index": fi,
+                        "exchange_timestamp_ns": ex_ts,
+                        "local_observed_ns": lo_ts,
+                        "observed_response_lag_ms": round((lo_ts - ex_ts) / 1e6, 6),
+                        "side_int": sd,
+                        "side_label": "BUY" if sd > 0 else ("SELL" if sd < 0 else "UNKNOWN"),
+                        "exec_price_usdt": px,
+                        "exec_qty_contracts": qt,
+                        "notional_usdt": round(notional, 6),
+                        "eod_mark_price_usdt": end_mid,
+                        "direct_eod_mtm_pnl_usdt": round(direct_mtm_usdt, 6),
+                        "direct_eod_mtm_pct_of_model_gross": (
+                            round(100.0 * direct_mtm_usdt / abs(gross), 6) if gross != 0.0 else None
+                        ),
+                        "matched_isolation_windows": matched_windows,
+                        "counterfactual_caveat": (
+                            "Realized-path direct EOD mark-to-market contribution only; "
+                            "MUST NOT be interpreted as counterfactual total PnL change from removing this fill."
+                        ),
+                    })
+                isolation_audit["iso_boundary_fills_detail"] = iso_detail
 
             origin_filter = {
                 k: int(v) for k, v in zip(
