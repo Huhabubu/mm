@@ -1,0 +1,34 @@
+{
+  "task": "kaggle/tasks/bitget_pilot_convert.py",
+  "args": [
+    "--date",
+    "2026-11-28",
+    "--batch-windows",
+    "8",
+    "--download-workers",
+    "8",
+    "--transfers",
+    "1",
+    "--checkers",
+    "2",
+    "--tpslimit",
+    "2",
+    "--bwlimit",
+    "10M"
+  ],
+  "files": [
+    "scripts/tokyo_l2_bitget_stream_convert_v3.py",
+    "scripts/bitget_isolation_v3.py",
+    "scripts/test_bitget_v3_converter_and_isolation.py",
+    "scripts/tokyo_l2_bt_stream_convert.py",
+    "scripts/tokyo_l2_bt_convert.py",
+    "scripts/tokyo_l2_bt_fetch.py",
+    "scripts/tokyo_l2_bt_cache.py",
+    "scripts/tokyo_l2_gdrive_cache.py",
+    "scripts/tokyo_l2_exchange_adapters.py",
+    "scripts/tokyo_l2_eligibility.py",
+    "scripts/tokyo_l2_experiment_config.py"
+  ],
+  "timeout_minutes": 90,
+  "note": "Section 6.2 Phase 2 Job 1: Run full Part A + Part B (real hftbacktest 2.4.4) unit/queue/parity test suite, verify existing Binance 2026-11-28 signal_bbo cache without re-downloading Binance raw data, convert ONLY 2026-11-28 Bitget BTC via independent bitget_snapshot_diff_v3 converter, upload throttled to gdrive_cache with eligibility_status=bitget_pilot_candidate_pending_approval, perform clean-dir reuse verification, and capture 2026-11-28 channel cadence statistics for §10.2 timeout calibration."
+}

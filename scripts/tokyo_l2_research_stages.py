@@ -1311,6 +1311,7 @@ def run_models_on_arrays(
     maker_l1_ask_qty: np.ndarray | None = None,
     queue_model: str = "power_prob_queue_model(2.0)",
     include_iso_boundary_fill_diagnostics: bool = False,
+    eval_isolation_records: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Run all configured models & research stages (1, 2, 3, 4, 5A, 5B, 5C) on one converted day.
 
@@ -2007,7 +2008,12 @@ def run_models_on_arrays(
         assert frozen_seq is not None and frozen_signal_summary is not None
         t_emp = time.time()
         annotated_iso_recs = annotate_isolation_records(isolation_records or [])
-        channel_ivs = bsrp.build_channel_interval_sets(annotated_iso_recs)
+        annotated_eval_iso_recs = (
+            annotate_isolation_records(eval_isolation_records)
+            if eval_isolation_records is not None
+            else annotated_iso_recs
+        )
+        channel_ivs = bsrp.build_channel_interval_sets(annotated_eval_iso_recs)
 
         print("EMPIRICAL_V2_SIGNAL_HEALTH_START", date_utc, cfg["base_symbol"], flush=True)
         signal_health = compute_native_bbo_signal_health(
@@ -2409,6 +2415,11 @@ def run_models_on_arrays(
                 "shared_four_model_intervals_entered_identical": all_models_same_iso_entered,
                 "by_model": iso_by_model,
                 "intervals": annotated_iso_recs,
+                **(
+                    {"eval_isolation_distinct": True, "eval_intervals": annotated_eval_iso_recs}
+                    if eval_isolation_records is not None
+                    else {}
+                ),
             },
             "curves_npz_path": curves_saved_path,
         }
