@@ -739,7 +739,7 @@ def run_bitget_pilot_replay(
                 bybit_cands=byb_cands,
                 meta_dir=meta_dir,
                 audit_gap_rows=audit_gap_rows,
-                bybit_ref_csv=Path(bybit_ref_csv_path),
+                bybit_ref_csv=_resolve_repo_file(bybit_ref_csv_path),
                 scratch=scratch,
             )
             print("BYBIT_COMPAT_CHECK_DONE", f"all_exact={bybit_compat['all_exact_match']}", flush=True)

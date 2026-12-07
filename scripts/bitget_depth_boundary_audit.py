@@ -208,7 +208,11 @@ def _compile_depth_boundary_auditor():
                                 rest_touch_50_events_bid += 1
                                 act_bid_flags |= 1
                             is_out = act_bid_tick < eb50
-                            lvl_qty = book_chk.bid_qty_at_tick(act_bid_tick)
+                            lvl_qty = (
+                                book_chk.bid_depth[act_bid_tick - book_chk.roi_lb_tick]
+                                if (act_bid_tick >= book_chk.roi_lb_tick and act_bid_tick < book_chk.roi_ub_tick)
+                                else 0.0
+                            )
                             if is_out:
                                 act_bid_flags |= 4
                                 if act_bid_outside_since < 0:
@@ -240,7 +244,11 @@ def _compile_depth_boundary_auditor():
                                 rest_touch_50_events_ask += 1
                                 act_ask_flags |= 1
                             is_out = act_ask_tick > ea50
-                            lvl_qty = book_chk.ask_qty_at_tick(act_ask_tick)
+                            lvl_qty = (
+                                book_chk.ask_depth[act_ask_tick - book_chk.roi_lb_tick]
+                                if (act_ask_tick >= book_chk.roi_lb_tick and act_ask_tick < book_chk.roi_ub_tick)
+                                else 0.0
+                            )
                             if is_out:
                                 act_ask_flags |= 4
                                 if act_ask_outside_since < 0:
@@ -442,7 +450,11 @@ def _compile_depth_boundary_auditor():
                     act_bid_oid = oid
                     act_bid_tick = int(want_bid)
                     act_bid_flags = 0
-                    act_bid_prev_qty_gt0 = book.bid_qty_at_tick(int(want_bid)) > 0.0
+                    act_bid_prev_qty_gt0 = (
+                        book.bid_depth[act_bid_tick - book.roi_lb_tick] > 0.0
+                        if (act_bid_tick >= book.roi_lb_tick and act_bid_tick < book.roi_ub_tick)
+                        else False
+                    )
                     act_bid_exited = False
                     act_bid_outside_since = -1
                     if eb50 < 0:
@@ -471,7 +483,11 @@ def _compile_depth_boundary_auditor():
                     act_ask_oid = oid
                     act_ask_tick = int(want_ask)
                     act_ask_flags = 0
-                    act_ask_prev_qty_gt0 = book.ask_qty_at_tick(int(want_ask)) > 0.0
+                    act_ask_prev_qty_gt0 = (
+                        book.ask_depth[act_ask_tick - book.roi_lb_tick] > 0.0
+                        if (act_ask_tick >= book.roi_lb_tick and act_ask_tick < book.roi_ub_tick)
+                        else False
+                    )
                     act_ask_exited = False
                     act_ask_outside_since = -1
                     if ea50 < 0:
