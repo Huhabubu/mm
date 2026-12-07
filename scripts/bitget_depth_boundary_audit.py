@@ -98,18 +98,21 @@ def _compile_depth_boundary_auditor():
         iso_idx = 0
         prev_in_isolation = False
 
-        fill_limit = 100_000
+        fill_limit = 500_000
         fill_ts_ns = np.empty(fill_limit, np.int64)
         fill_observed_ns = np.empty(fill_limit, np.int64)
         fill_sides = np.empty(fill_limit, np.int64)
         fill_exec_price = np.empty(fill_limit, np.float64)
         fill_exec_qty = np.empty(fill_limit, np.float64)
         fill_boundary_flag = np.zeros(fill_limit, np.int64)
+        fill_submit_ns = np.full(fill_limit, -1, np.int64)
+        fill_pause_cancel_req_ns = np.full(fill_limit, -1, np.int64)
+        fill_any_cancel_req_ns = np.full(fill_limit, -1, np.int64)
         # bitmask: 1=submitted_at_edge50, 2=submitted_outside_50, 4=rested_outside_50,
         #          8=level_exited_50_while_resting, 16=level_reentered_50_while_resting
         n_fills = 0
 
-        # Active single-order-per-side tracking for exact boundary lifecycle
+        # Active single-order-per-side tracking for exact boundary lifecycle & cancel-in-flight timing
         # Bitget strategy maintains at most 1 active BUY order and 1 active SELL order.
         act_bid_oid = -1
         act_bid_tick = -1
@@ -117,6 +120,9 @@ def _compile_depth_boundary_auditor():
         act_bid_prev_qty_gt0 = False
         act_bid_exited = False
         act_bid_outside_since = -1
+        act_bid_submit_ns = -1
+        act_bid_pause_cancel_ns = -1
+        act_bid_any_cancel_ns = -1
 
         act_ask_oid = -1
         act_ask_tick = -1
@@ -124,6 +130,9 @@ def _compile_depth_boundary_auditor():
         act_ask_prev_qty_gt0 = False
         act_ask_exited = False
         act_ask_outside_since = -1
+        act_ask_submit_ns = -1
+        act_ask_pause_cancel_ns = -1
+        act_ask_any_cancel_ns = -1
 
         # Counters
         submit_touch_50_bid = 0
@@ -151,7 +160,7 @@ def _compile_depth_boundary_auditor():
 
         # Distance margin samples (submit-time tick margin to 50th level: bid_tick - edge_bid_50, edge_ask_50 - ask_tick)
         # Positive = strictly inside 50 levels; 0 = on 50th level; Negative = outside 50 levels
-        max_margin_samples = 400_000
+        max_margin_samples = 2_000_000
         bid_margins = np.empty(max_margin_samples, np.int64)
         ask_margins = np.empty(max_margin_samples, np.int64)
         n_bid_margins = 0
@@ -335,23 +344,47 @@ def _compile_depth_boundary_auditor():
                 while it.has_next():
                     order = it.get()
                     if order.status == FILLED:
+                        if n_fills >= fill_limit:
+                            raise ValueError("fill_limit exceeded in bitget_depth_boundary_audit")
                         fill_ts_ns[n_fills] = order.exch_timestamp
                         fill_observed_ns[n_fills] = now
                         fill_sides[n_fills] = order.side
                         fill_exec_price[n_fills] = order.exec_price
                         fill_exec_qty[n_fills] = order.exec_qty
                         if order.side == BUY:
-                            fill_boundary_flag[n_fills] = act_bid_flags if order.order_id == act_bid_oid else 0
-                            buy_fills += 1
                             if order.order_id == act_bid_oid:
+                                fill_boundary_flag[n_fills] = act_bid_flags
+                                fill_submit_ns[n_fills] = act_bid_submit_ns
+                                fill_pause_cancel_req_ns[n_fills] = act_bid_pause_cancel_ns
+                                fill_any_cancel_req_ns[n_fills] = act_bid_any_cancel_ns
                                 act_bid_oid = -1
                                 act_bid_outside_since = -1
+                                act_bid_submit_ns = -1
+                                act_bid_pause_cancel_ns = -1
+                                act_bid_any_cancel_ns = -1
+                            else:
+                                fill_boundary_flag[n_fills] = 0
+                                fill_submit_ns[n_fills] = -1
+                                fill_pause_cancel_req_ns[n_fills] = -1
+                                fill_any_cancel_req_ns[n_fills] = -1
+                            buy_fills += 1
                         else:
-                            fill_boundary_flag[n_fills] = act_ask_flags if order.order_id == act_ask_oid else 0
-                            sell_fills += 1
                             if order.order_id == act_ask_oid:
+                                fill_boundary_flag[n_fills] = act_ask_flags
+                                fill_submit_ns[n_fills] = act_ask_submit_ns
+                                fill_pause_cancel_req_ns[n_fills] = act_ask_pause_cancel_ns
+                                fill_any_cancel_req_ns[n_fills] = act_ask_any_cancel_ns
                                 act_ask_oid = -1
                                 act_ask_outside_since = -1
+                                act_ask_submit_ns = -1
+                                act_ask_pause_cancel_ns = -1
+                                act_ask_any_cancel_ns = -1
+                            else:
+                                fill_boundary_flag[n_fills] = 0
+                                fill_submit_ns[n_fills] = -1
+                                fill_pause_cancel_req_ns[n_fills] = -1
+                                fill_any_cancel_req_ns[n_fills] = -1
+                            sell_fills += 1
                         n_fills += 1
                     else:
                         if order.side == BUY and order.order_id == act_bid_oid:
@@ -361,9 +394,15 @@ def _compile_depth_boundary_auditor():
                 if not bid_still_alive:
                     act_bid_oid = -1
                     act_bid_outside_since = -1
+                    act_bid_submit_ns = -1
+                    act_bid_pause_cancel_ns = -1
+                    act_bid_any_cancel_ns = -1
                 if not ask_still_alive:
                     act_ask_oid = -1
                     act_ask_outside_since = -1
+                    act_ask_submit_ns = -1
+                    act_ask_pause_cancel_ns = -1
+                    act_ask_any_cancel_ns = -1
 
                 if feed_status == 3:
                     latest_position = engine.position(0)
@@ -393,6 +432,10 @@ def _compile_depth_boundary_auditor():
                         if order.cancellable:
                             engine.cancel(0, order.order_id, False)
                             cancels += 1
+                            if order.side == BUY and order.order_id == act_bid_oid and act_bid_any_cancel_ns < 0:
+                                act_bid_any_cancel_ns = now
+                            elif order.side == SELL and order.order_id == act_ask_oid and act_ask_any_cancel_ns < 0:
+                                act_ask_any_cancel_ns = now
                     decisions += 1
                     continue
 
@@ -436,11 +479,21 @@ def _compile_depth_boundary_auditor():
                         if order.cancellable and (pause_buy or order.price_tick != want_bid):
                             engine.cancel(0, order.order_id, False)
                             cancels += 1
+                            if order.order_id == act_bid_oid:
+                                if act_bid_any_cancel_ns < 0:
+                                    act_bid_any_cancel_ns = now
+                                if pause_buy and act_bid_pause_cancel_ns < 0:
+                                    act_bid_pause_cancel_ns = now
                     elif order.side == SELL:
                         has_ask = True
                         if order.cancellable and (pause_sell or order.price_tick != want_ask):
                             engine.cancel(0, order.order_id, False)
                             cancels += 1
+                            if order.order_id == act_ask_oid:
+                                if act_ask_any_cancel_ns < 0:
+                                    act_ask_any_cancel_ns = now
+                                if pause_sell and act_ask_pause_cancel_ns < 0:
+                                    act_ask_pause_cancel_ns = now
 
                 if not pause_buy and not awaiting_market_sync and not has_bid and pos + order_qty <= position_cap + 1e-9:
                     oid = int(want_bid) * 2
@@ -450,6 +503,9 @@ def _compile_depth_boundary_auditor():
                     act_bid_oid = oid
                     act_bid_tick = int(want_bid)
                     act_bid_flags = 0
+                    act_bid_submit_ns = now
+                    act_bid_pause_cancel_ns = -1
+                    act_bid_any_cancel_ns = -1
                     act_bid_prev_qty_gt0 = (
                         book.bid_depth[act_bid_tick - book.roi_lb_tick] > 0.0
                         if (act_bid_tick >= book.roi_lb_tick and act_bid_tick < book.roi_ub_tick)
@@ -463,9 +519,10 @@ def _compile_depth_boundary_auditor():
                         m_b = int(want_bid) - int(eb50)
                         if m_b < min_bid_margin:
                             min_bid_margin = m_b
-                        if n_bid_margins < max_margin_samples:
-                            bid_margins[n_bid_margins] = m_b
-                            n_bid_margins += 1
+                        if n_bid_margins >= max_margin_samples:
+                            raise ValueError("max_margin_samples exceeded (bid) in bitget_depth_boundary_audit")
+                        bid_margins[n_bid_margins] = m_b
+                        n_bid_margins += 1
                         if m_b == 0:
                             submit_touch_50_bid += 1
                             act_bid_flags |= 1
@@ -483,6 +540,9 @@ def _compile_depth_boundary_auditor():
                     act_ask_oid = oid
                     act_ask_tick = int(want_ask)
                     act_ask_flags = 0
+                    act_ask_submit_ns = now
+                    act_ask_pause_cancel_ns = -1
+                    act_ask_any_cancel_ns = -1
                     act_ask_prev_qty_gt0 = (
                         book.ask_depth[act_ask_tick - book.roi_lb_tick] > 0.0
                         if (act_ask_tick >= book.roi_lb_tick and act_ask_tick < book.roi_ub_tick)
@@ -496,9 +556,10 @@ def _compile_depth_boundary_auditor():
                         m_a = int(ea50) - int(want_ask)
                         if m_a < min_ask_margin:
                             min_ask_margin = m_a
-                        if n_ask_margins < max_margin_samples:
-                            ask_margins[n_ask_margins] = m_a
-                            n_ask_margins += 1
+                        if n_ask_margins >= max_margin_samples:
+                            raise ValueError("max_margin_samples exceeded (ask) in bitget_depth_boundary_audit")
+                        ask_margins[n_ask_margins] = m_a
+                        n_ask_margins += 1
                         if m_a == 0:
                             submit_touch_50_ask += 1
                             act_ask_flags |= 1
@@ -515,15 +576,24 @@ def _compile_depth_boundary_auditor():
         while it.has_next():
             order = it.get()
             if order.status == FILLED:
+                if n_fills >= fill_limit:
+                    raise ValueError("fill_limit exceeded at stream end in bitget_depth_boundary_audit")
                 fill_ts_ns[n_fills] = order.exch_timestamp
+                fill_observed_ns[n_fills] = now
                 fill_sides[n_fills] = order.side
                 fill_exec_price[n_fills] = order.exec_price
                 fill_exec_qty[n_fills] = order.exec_qty
                 if order.side == BUY:
                     fill_boundary_flag[n_fills] = act_bid_flags if order.order_id == act_bid_oid else 0
+                    fill_submit_ns[n_fills] = act_bid_submit_ns if order.order_id == act_bid_oid else -1
+                    fill_pause_cancel_req_ns[n_fills] = act_bid_pause_cancel_ns if order.order_id == act_bid_oid else -1
+                    fill_any_cancel_req_ns[n_fills] = act_bid_any_cancel_ns if order.order_id == act_bid_oid else -1
                     buy_fills += 1
                 else:
                     fill_boundary_flag[n_fills] = act_ask_flags if order.order_id == act_ask_oid else 0
+                    fill_submit_ns[n_fills] = act_ask_submit_ns if order.order_id == act_ask_oid else -1
+                    fill_pause_cancel_req_ns[n_fills] = act_ask_pause_cancel_ns if order.order_id == act_ask_oid else -1
+                    fill_any_cancel_req_ns[n_fills] = act_ask_any_cancel_ns if order.order_id == act_ask_oid else -1
                     sell_fills += 1
                 n_fills += 1
 
@@ -549,10 +619,14 @@ def _compile_depth_boundary_auditor():
             final.position,
             final.trading_value,
             fill_ts_ns[:n_fills],
+            fill_observed_ns[:n_fills],
             fill_sides[:n_fills],
             fill_exec_price[:n_fills],
             fill_exec_qty[:n_fills],
             fill_boundary_flag[:n_fills],
+            fill_submit_ns[:n_fills],
+            fill_pause_cancel_req_ns[:n_fills],
+            fill_any_cancel_req_ns[:n_fills],
             bid_margins[:n_bid_margins],
             ask_margins[:n_ask_margins],
         )
@@ -561,6 +635,54 @@ def _compile_depth_boundary_auditor():
 
 
 _CACHED_AUDITOR = None
+
+
+def _summarize_markout_subset(
+    tm: np.ndarray,
+    w: np.ndarray,
+    clean: np.ndarray,
+    mask: np.ndarray,
+    p10_thr: float | None,
+) -> dict[str, Any]:
+    from fill_quality import stats as fq_stats
+
+    n_sub = int(mask.sum())
+    ok = mask & clean
+    n_ok = int(ok.sum())
+    if n_ok == 0:
+        return {
+            "fills": n_sub,
+            "valid_fills": 0,
+            "mean_bps": None,
+            "notional_weighted_mean_bps": None,
+            "es10_bps": None,
+            "p10_bps": None,
+            "negative_fraction": None,
+            "severe_toxic_count": 0,
+            "severe_toxic_rate": None,
+            "p10_threshold_used_bps": p10_thr,
+        }
+    x = tm[ok]
+    ww = w[ok]
+    st = fq_stats(x, ww)
+    if p10_thr is not None and math.isfinite(p10_thr):
+        sev_cnt = int(np.sum((x < 0.0) & (x <= p10_thr)))
+        sev_rate = float(sev_cnt / n_ok)
+    else:
+        sev_cnt = 0
+        sev_rate = None
+    return {
+        "fills": n_sub,
+        "valid_fills": n_ok,
+        "mean_bps": round(float(st["mean_bps"]), 6),
+        "notional_weighted_mean_bps": round(float(st["notional_weighted_mean_bps"]), 6),
+        "es10_bps": round(float(st["worst10_mean_bps"]), 6),
+        "p10_bps": round(float(st["p10_bps"]), 6),
+        "negative_fraction": round(float(st["negative_fraction"]), 6),
+        "severe_toxic_count": sev_cnt,
+        "severe_toxic_rate": round(sev_rate, 6) if sev_rate is not None else None,
+        "p10_threshold_used_bps": round(float(p10_thr), 6) if (p10_thr is not None and math.isfinite(p10_thr)) else None,
+    }
 
 
 def run_depth_boundary_audit_for_model(
@@ -583,10 +705,27 @@ def run_depth_boundary_audit_for_model(
     isolation_intervals: list[tuple[int, int]] | None,
     official_model_entry: dict[str, Any],
     visible_levels: int = 50,
+    maker_l1_mid: np.ndarray | None = None,
+    day_end_ns: int | None = None,
+    eval_channel_intervals: dict[str, list[tuple[int, int]]] | None = None,
+    glft_thresholds_8h: dict[str, Any] | None = None,
+    return_raw_fill_arrays: bool = False,
 ) -> dict[str, Any]:
-    """Run §10.3 finite 50-level depth boundary audit for one model & assert exact parity with frozen engine."""
+    """Run §10.3 & Phase 3 §3 finite 50-level depth boundary audit for one model.
+
+    Verifies exact integer parity on fill/order counts and floating-point agreement within
+    specified tolerances (`balance <= 1e-6`, `position <= 1e-9`, `turnover <= 1e-4`), then
+    quantifies all 7 required Section 3 metrics:
+      1. Orders submitted at/outside 50th level;
+      2. Resting outside 50 levels (duration, episodes, max duration);
+      3. Exit & re-entry counts while resting;
+      4. Boundary-flagged fills (count, notional, side, timestamps);
+      5. 500ms & 1000ms Clean Markout of boundary fills (both clocks);
+      6. Before/after filtering Markout, ES10, severe toxicity rate (fixed baseline p10 threshold);
+      7. Realized-trajectory direct EOD MTM attribution (explicitly NOT counterfactual PnL).
+    """
     global _CACHED_AUDITOR
-    from hftbacktest import ROIVectorMarketDepthBacktest
+    from hftbacktest import BUY, ROIVectorMarketDepthBacktest
 
     if _CACHED_AUDITOR is None:
         _CACHED_AUDITOR = _compile_depth_boundary_auditor()
@@ -605,10 +744,14 @@ def run_depth_boundary_audit_for_model(
             position,
             trading_value,
             f_ts,
+            f_obs,
             f_side,
             f_px,
             f_qty,
             f_bflag,
+            f_sub_ns,
+            f_pause_cxl_ns,
+            f_any_cxl_ns,
             b_margins,
             a_margins,
         ) = _CACHED_AUDITOR(
@@ -643,9 +786,9 @@ def run_depth_boundary_audit_for_model(
         "sell_fills_exact": int(c[3]) == int(off_tr["sell_fills"]),
         "submits_exact": int(c[0]) == int(off_tr["submissions"]),
         "cancels_exact": int(c[1]) == int(off_tr["cancel_requests"]),
-        "balance_exact": math.isclose(float(balance), float(off_tr["balance_usdt"]), rel_tol=0.0, abs_tol=1e-6),
-        "position_exact": math.isclose(float(position), float(off_tr["end_position_contracts"]), rel_tol=0.0, abs_tol=1e-9),
-        "turnover_exact": math.isclose(float(trading_value), float(off_tr["trading_value_usdt"]), rel_tol=0.0, abs_tol=1e-4),
+        "balance_within_tol_1e_6": math.isclose(float(balance), float(off_tr["balance_usdt"]), rel_tol=0.0, abs_tol=1e-6),
+        "position_within_tol_1e_9": math.isclose(float(position), float(off_tr["end_position_contracts"]), rel_tol=0.0, abs_tol=1e-9),
+        "turnover_within_tol_1e_4": math.isclose(float(trading_value), float(off_tr["trading_value_usdt"]), rel_tol=0.0, abs_tol=1e-4),
     }
     parity_ok = all(parity_checks.values())
 
@@ -657,6 +800,129 @@ def run_depth_boundary_audit_for_model(
     mask_rest_out = (f_bflag & 4) != 0
     mask_exited = (f_bflag & 8) != 0
     mask_reentered = (f_bflag & 16) != 0
+    mask_buy = f_side == int(BUY)
+
+    # Indicator 7: Realized-trajectory direct EOD MTM attribution (explicitly NOT counterfactual PnL)
+    eod_mark_px = float(off_tr["end_mid_usdt_per_btc"])
+    signed_dir = np.where(mask_buy, 1.0, -1.0)
+    fill_mtm_usdt = signed_dir * (eod_mark_px - f_px) * f_qty * ctval
+    mtm_all_usdt = float(np.sum(fill_mtm_usdt))
+    official_gross_usdt = float(off_tr["gross_marked_pnl_usdt"])
+    mtm_closure_diff = abs(mtm_all_usdt - official_gross_usdt)
+    mtm_any_usdt = float(np.sum(fill_mtm_usdt[mask_any]))
+    mtm_reentry_usdt = float(np.sum(fill_mtm_usdt[mask_reentered]))
+
+    realized_path_mtm = {
+        "eod_mark_price_usdt": round(eod_mark_px, 6),
+        "official_gross_marked_pnl_usdt": round(official_gross_usdt, 6),
+        "sum_all_fills_direct_mtm_usdt": round(mtm_all_usdt, 6),
+        "mtm_ledger_closure_abs_diff_usdt": float(mtm_closure_diff),
+        "mtm_ledger_closed": bool(mtm_closure_diff <= 1e-5),
+        "boundary_any_direct_mtm_usdt": round(mtm_any_usdt, 6),
+        "boundary_exit_reentry_direct_mtm_usdt": round(mtm_reentry_usdt, 6),
+        "non_boundary_any_realized_path_mtm_usdt": round(mtm_all_usdt - mtm_any_usdt, 6),
+        "non_exit_reentry_realized_path_mtm_usdt": round(mtm_all_usdt - mtm_reentry_usdt, 6),
+        "disclaimer": (
+            "Direct end-of-day mark-to-market contribution along the realized strategy trajectory "
+            "only; excluding boundary fills does NOT alter inventory evolution and MUST NOT be "
+            "interpreted as counterfactual PnL from re-running the strategy."
+        ),
+    }
+
+    # Indicators 5 & 6: Boundary-fill Markout & before/after filtering under fixed baseline glft p10 threshold
+    markout_filtering: dict[str, Any] | None = None
+    tm_500_loc: np.ndarray | None = None
+    tm_1000_loc: np.ndarray | None = None
+    if (
+        maker_l1_mid is not None
+        and day_end_ns is not None
+        and eval_channel_intervals is not None
+        and glft_thresholds_8h is not None
+    ):
+        import btc_short_horizon_and_random_pause as bsrp
+
+        fills_dict = {
+            "exchange_timestamp_ns": f_ts,
+            "local_observed_ns": f_obs,
+            "side": f_side,
+            "exec_price": f_px,
+            "exec_qty": f_qty,
+        }
+        ann2 = bsrp.annotate_fills_8_horizons(
+            fills=fills_dict,
+            maker_local_ts=book_locals,
+            maker_local_mid=maker_l1_mid,
+            maker_exch_ts=book_exchanges,
+            maker_exch_mid=maker_l1_mid,
+            day_end_ns=int(day_end_ns),
+            ctval=ctval,
+            channel_intervals=eval_channel_intervals,
+            horizons=(500, 1000),
+        )
+        w_not = ann2["notional_usdt"]
+        tm_500_loc = ann2["clocks"]["local"]["horizons"][500]["tm_bps"]
+        tm_1000_loc = ann2["clocks"]["local"]["horizons"][1000]["tm_bps"]
+        all_mask = np.ones(len(f_ts), dtype=bool)
+        excl_any_mask = ~mask_any
+        excl_re_mask = ~mask_reentered
+
+        markout_filtering = {"clocks": {}}
+        for clk_name in ("local", "exchange"):
+            clk_out: dict[str, Any] = {}
+            for h in (500, 1000):
+                hd = ann2["clocks"][clk_name]["horizons"][h]
+                tm = hd["tm_bps"]
+                cln = hd["clean_fresh"]
+                p10_thr = ((glft_thresholds_8h.get(clk_name) or {}).get(str(h)) or {}).get("clean_p10_bps")
+
+                s_all = _summarize_markout_subset(tm, w_not, cln, all_mask, p10_thr)
+                s_bany = _summarize_markout_subset(tm, w_not, cln, mask_any, p10_thr)
+                s_bre = _summarize_markout_subset(tm, w_not, cln, mask_reentered, p10_thr)
+                s_ex_any = _summarize_markout_subset(tm, w_not, cln, excl_any_mask, p10_thr)
+                s_ex_re = _summarize_markout_subset(tm, w_not, cln, excl_re_mask, p10_thr)
+
+                def _diff_stats(filt: dict[str, Any], base: dict[str, Any]) -> dict[str, float | None]:
+                    def _d(k: str) -> float | None:
+                        a, b = filt.get(k), base.get(k)
+                        return round(float(a) - float(b), 6) if (a is not None and b is not None) else None
+                    return {
+                        "delta_mean_bps": _d("mean_bps"),
+                        "delta_es10_bps": _d("es10_bps"),
+                        "delta_severe_toxic_rate": _d("severe_toxic_rate"),
+                    }
+
+                clk_out[str(h)] = {
+                    "all_clean": s_all,
+                    "boundary_any_fills": s_bany,
+                    "boundary_exit_reentry_fills": s_bre,
+                    "excl_any_boundary": s_ex_any,
+                    "excl_exit_reentry": s_ex_re,
+                    "delta_excl_any_minus_all": _diff_stats(s_ex_any, s_all),
+                    "delta_excl_exit_reentry_minus_all": _diff_stats(s_ex_re, s_all),
+                }
+            markout_filtering["clocks"][clk_name] = clk_out
+
+    # Compact per-fill details for boundary-flagged fills (Indicator 4)
+    boundary_fill_records: list[dict[str, Any]] = []
+    b_indices = np.flatnonzero(mask_any)
+    for idx_f in b_indices[:2000].tolist():
+        rec_f: dict[str, Any] = {
+            "fill_index": int(idx_f),
+            "exch_ts_ns": int(f_ts[idx_f]),
+            "local_observed_ns": int(f_obs[idx_f]),
+            "side": "BUY" if int(f_side[idx_f]) == int(BUY) else "SELL",
+            "exec_price": round(float(f_px[idx_f]), 4),
+            "exec_qty": round(float(f_qty[idx_f]), 6),
+            "notional_usdt": round(float(f_notional[idx_f]), 4),
+            "boundary_flag_mask": int(f_bflag[idx_f]),
+            "is_exit_reentry": bool((int(f_bflag[idx_f]) & 16) != 0),
+            "direct_mtm_usdt": round(float(fill_mtm_usdt[idx_f]), 6),
+        }
+        if tm_500_loc is not None and math.isfinite(float(tm_500_loc[idx_f])):
+            rec_f["tm_500ms_local_bps"] = round(float(tm_500_loc[idx_f]), 6)
+        if tm_1000_loc is not None and math.isfinite(float(tm_1000_loc[idx_f])):
+            rec_f["tm_1000ms_local_bps"] = round(float(tm_1000_loc[idx_f]), 6)
+        boundary_fill_records.append(rec_f)
 
     def _margin_q(arr: np.ndarray) -> dict[str, Any]:
         if len(arr) == 0:
@@ -669,11 +935,15 @@ def run_depth_boundary_audit_for_model(
             "p50": float(np.quantile(arr, 0.50)),
         }
 
-    return {
+    out: dict[str, Any] = {
         "model": model_name,
         "visible_levels": int(visible_levels),
         "mirror_parity_verified": parity_ok,
         "mirror_parity_checks": parity_checks,
+        "mirror_parity_note": (
+            "Exact integer equality on fills/buy_fills/sell_fills/submits/cancels; floating-point "
+            "agreement within tolerances (balance <= 1e-6 USDT, position <= 1e-9 BTC, turnover <= 1e-4 USDT)."
+        ),
         "mirror_vs_official": {
             "mirror_fills": int(c[2] + c[3]),
             "official_fills": int(off_tr["engine_fills"]),
@@ -706,6 +976,7 @@ def run_depth_boundary_audit_for_model(
             "resting_outside_total_ms": round(float(c[15] + c[16]) / 1e6, 3),
             "resting_outside_max_episode_ms_bid": round(float(c[17]) / 1e6, 3),
             "resting_outside_max_episode_ms_ask": round(float(c[18]) / 1e6, 3),
+            "resting_outside_max_episode_ms": round(float(max(int(c[17]), int(c[18]))) / 1e6, 3),
         },
         "level_exit_and_reentry_while_resting": {
             "level_exit_while_resting_bid": int(c[19]),
@@ -725,16 +996,25 @@ def run_depth_boundary_audit_for_model(
         "fills_affected_by_boundary": {
             "total_fills": int(len(f_ts)),
             "fills_any_boundary_flag_count": int(mask_any.sum()),
+            "fills_any_boundary_flag_buy_count": int((mask_any & mask_buy).sum()),
+            "fills_any_boundary_flag_sell_count": int((mask_any & (~mask_buy)).sum()),
             "fills_any_boundary_flag_notional_usdt": round(float(np.sum(f_notional[mask_any])), 4),
             "fills_touched_50th_count": int(mask_touch.sum()),
             "fills_submitted_outside_50_count": int(mask_sub_out.sum()),
             "fills_rested_outside_50_count": int(mask_rest_out.sum()),
             "fills_level_exited_while_resting_count": int(mask_exited.sum()),
             "fills_level_reentered_while_resting_count": int(mask_reentered.sum()),
+            "fills_level_reentered_buy_count": int((mask_reentered & mask_buy).sum()),
+            "fills_level_reentered_sell_count": int((mask_reentered & (~mask_buy)).sum()),
+            "fills_level_reentered_notional_usdt": round(float(np.sum(f_notional[mask_reentered])), 4),
             "fills_exited_or_outside_notional_usdt": round(
                 float(np.sum(f_notional[mask_sub_out | mask_rest_out | mask_exited | mask_reentered])), 4
             ),
+            "boundary_fill_records_truncated": len(b_indices) > 2000,
+            "boundary_fill_records": boundary_fill_records,
         },
+        "realized_path_direct_mtm_attribution": realized_path_mtm,
+        "markout_boundary_filtering": markout_filtering,
         "quote_margin_to_50th_level_ticks": {
             "bid_margin_ticks": _margin_q(b_margins),
             "ask_margin_ticks": _margin_q(a_margins),
@@ -742,3 +1022,163 @@ def run_depth_boundary_audit_for_model(
             "min_ask_margin_ticks": int(c[24]) if int(c[24]) < 1_000_000_000 else None,
         },
     }
+    if return_raw_fill_arrays:
+        out["_raw_fill_arrays"] = {
+            "exch_ts_ns": f_ts,
+            "local_observed_ns": f_obs,
+            "side": f_side,
+            "exec_price": f_px,
+            "exec_qty": f_qty,
+            "boundary_flag": f_bflag,
+            "submit_ns": f_sub_ns,
+            "pause_cancel_req_ns": f_pause_cxl_ns,
+            "any_cancel_req_ns": f_any_cxl_ns,
+        }
+    return out
+
+
+def summarize_boundary_pair_comparison(
+    glft_audit: dict[str, Any],
+    rsp_audit: dict[str, Any],
+) -> dict[str, Any]:
+    """Cross-model (`risk_side_pause - glft`) boundary MTM attribution & filtered fill-quality summary."""
+    g_mtm = glft_audit["realized_path_direct_mtm_attribution"]
+    r_mtm = rsp_audit["realized_path_direct_mtm_attribution"]
+    out: dict[str, Any] = {
+        "direct_mtm_diff_rsp_minus_glft": {
+            "boundary_any_usdt": round(r_mtm["boundary_any_direct_mtm_usdt"] - g_mtm["boundary_any_direct_mtm_usdt"], 6),
+            "boundary_exit_reentry_usdt": round(
+                r_mtm["boundary_exit_reentry_direct_mtm_usdt"] - g_mtm["boundary_exit_reentry_direct_mtm_usdt"], 6
+            ),
+            "glft_boundary_any_usdt": g_mtm["boundary_any_direct_mtm_usdt"],
+            "rsp_boundary_any_usdt": r_mtm["boundary_any_direct_mtm_usdt"],
+            "glft_exit_reentry_usdt": g_mtm["boundary_exit_reentry_direct_mtm_usdt"],
+            "rsp_exit_reentry_usdt": r_mtm["boundary_exit_reentry_direct_mtm_usdt"],
+        },
+        "filtered_delta_rsp_minus_glft_markout": {},
+    }
+    g_mf = glft_audit.get("markout_boundary_filtering")
+    r_mf = rsp_audit.get("markout_boundary_filtering")
+    if g_mf and r_mf:
+        for clk in ("local", "exchange"):
+            clk_d: dict[str, Any] = {}
+            for h in ("500", "1000"):
+                gh = g_mf["clocks"][clk][h]
+                rh = r_mf["clocks"][clk][h]
+                h_d: dict[str, Any] = {}
+                for subset in ("all_clean", "excl_any_boundary", "excl_exit_reentry"):
+                    gs, rs = gh[subset], rh[subset]
+                    def _d(k: str) -> float | None:
+                        a, b = rs.get(k), gs.get(k)
+                        return round(float(a) - float(b), 6) if (a is not None and b is not None) else None
+                    h_d[subset] = {
+                        "delta_mean_bps": _d("mean_bps"),
+                        "delta_es10_bps": _d("es10_bps"),
+                        "delta_severe_toxic_rate": _d("severe_toxic_rate"),
+                    }
+                clk_d[h] = h_d
+            out["filtered_delta_rsp_minus_glft_markout"][clk] = clk_d
+    return out
+
+
+def audit_remaining_threatened_fills_timing(
+    *,
+    rsp_raw_fills: dict[str, np.ndarray],
+    rsp_signal_class_id: np.ndarray,
+    order_entry_latency_ns: int = 1_000_000,
+    guard_ns: int = 1_000,
+) -> dict[str, Any]:
+    """Provide exact fill-by-fill timing evidence for every remaining `threatened` fill in `risk_side_pause` (§2.2).
+
+    Uses the exact official `fills_risk_side_pause_signal_class_id` array (`0 == threatened`,
+    evaluated at `deadline = exch_ts - order_entry_latency_ns - guard_ns`) so the audited fill
+    count matches `stratum_counts["threatened"]` identically.
+
+    Classifies each remaining `threatened` fill by exact nanosecond order/cancel/fill timing:
+      - `proven_pause_cancel_in_flight`: `pause_cancel_req_ns >= 0` and
+        `pause_cancel_req_ns <= exch_ts_ns < pause_cancel_req_ns + order_entry_latency_ns`
+      - `proven_other_cancel_in_flight`: `any_cancel_req_ns >= 0` and
+        `any_cancel_req_ns <= exch_ts_ns < any_cancel_req_ns + order_entry_latency_ns`
+      - `filled_before_pause_cancel_req`: `pause_cancel_req_ns > exch_ts_ns` (filled on exchange
+        before local pause cancel was issued)
+      - `filled_before_other_cancel_req`: `any_cancel_req_ns > exch_ts_ns`
+      - `no_cancel_recorded_prior_to_fill`: no cancel was sent for that resting order (e.g.,
+        order submitted during prior non-threatened state or boundary-tick timing mismatch)
+    """
+    from hftbacktest import BUY
+
+    f_ts = rsp_raw_fills["exch_ts_ns"]
+    f_obs = rsp_raw_fills["local_observed_ns"]
+    f_side = rsp_raw_fills["side"]
+    f_px = rsp_raw_fills["exec_price"]
+    f_qty = rsp_raw_fills["exec_qty"]
+    f_sub = rsp_raw_fills["submit_ns"]
+    f_pcxl = rsp_raw_fills["pause_cancel_req_ns"]
+    f_acxl = rsp_raw_fills["any_cancel_req_ns"]
+
+    s_cls = np.asarray(rsp_signal_class_id, dtype=np.int8)
+    if len(f_ts) != len(s_cls):
+        raise ValueError(f"Fill count mismatch: mirror={len(f_ts)} vs signal_class_id={len(s_cls)}")
+    if len(f_ts) == 0:
+        return {
+            "remaining_threatened_count": 0,
+            "order_entry_latency_ns": int(order_entry_latency_ns),
+            "classification_counts": {},
+            "all_proven_pause_cancel_in_flight": True,
+            "fills": [],
+        }
+
+    thr_indices = np.flatnonzero(s_cls == 0)  # STRATUM_TO_ID["threatened"] == 0
+    counts: dict[str, int] = {}
+    records: list[dict[str, Any]] = []
+    for k in thr_indices.tolist():
+        ex_t = int(f_ts[k])
+        ob_t = int(f_obs[k])
+        sub_t = int(f_sub[k])
+        pc_t = int(f_pcxl[k])
+        ac_t = int(f_acxl[k])
+        dl_t = ex_t - int(order_entry_latency_ns) - int(guard_ns)
+
+        if pc_t >= 0 and pc_t <= ex_t < pc_t + order_entry_latency_ns:
+            cls = "proven_pause_cancel_in_flight"
+        elif ac_t >= 0 and ac_t <= ex_t < ac_t + order_entry_latency_ns:
+            cls = "proven_other_cancel_in_flight"
+        elif pc_t >= 0 and ex_t < pc_t:
+            cls = "filled_before_pause_cancel_req"
+        elif ac_t >= 0 and ex_t < ac_t:
+            cls = "filled_before_other_cancel_req"
+        else:
+            cls = "no_cancel_recorded_prior_to_fill"
+        counts[cls] = counts.get(cls, 0) + 1
+        records.append({
+            "fill_index": int(k),
+            "side": "BUY" if int(f_side[k]) == int(BUY) else "SELL",
+            "exec_price": round(float(f_px[k]), 4),
+            "exec_qty": round(float(f_qty[k]), 6),
+            "submit_ns": sub_t,
+            "deadline_ns": dl_t,
+            "pause_cancel_req_ns": pc_t,
+            "any_cancel_req_ns": ac_t,
+            "fill_exch_ts_ns": ex_t,
+            "fill_local_obs_ns": ob_t,
+            "exch_minus_pause_cancel_ms": round((ex_t - pc_t) / 1e6, 4) if pc_t >= 0 else None,
+            "exch_minus_any_cancel_ms": round((ex_t - ac_t) / 1e6, 4) if ac_t >= 0 else None,
+            "exch_minus_submit_ms": round((ex_t - sub_t) / 1e6, 4) if sub_t >= 0 else None,
+            "classification": cls,
+        })
+
+    return {
+        "remaining_threatened_count": len(records),
+        "order_entry_latency_ns": int(order_entry_latency_ns),
+        "guard_ns": int(guard_ns),
+        "classification_counts": counts,
+        "all_proven_pause_cancel_in_flight": (
+            counts.get("proven_pause_cancel_in_flight", 0) == len(records)
+        ),
+        "all_proven_any_cancel_in_flight": (
+            counts.get("proven_pause_cancel_in_flight", 0) + counts.get("proven_other_cancel_in_flight", 0)
+            == len(records)
+        ),
+        "fills": records[:200],
+    }
+

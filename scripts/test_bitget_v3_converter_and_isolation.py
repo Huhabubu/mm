@@ -38,12 +38,19 @@ if str(SCRIPTS_DIR) not in sys.path:
 from bitget_isolation_v3 import (
     PILOT_CANDIDATE_STATUS,
     BitgetCausalExecutionIsolator,
+    build_causal_events_from_bitget_cache,
     build_class_b_eval_isolation_windows,
+    compare_binance_causal_vs_audit_gaps,
+    compare_full_vs_compressed_class_a,
     compute_union_coverage_stats,
+    extract_binance_causal_meta_events,
+    extract_books50_frames_from_hbt,
     merge_disjoint_intervals,
     replay_causal_event_stream,
+    replay_causal_isolator_from_full_cache,
     verify_bitget_cache_admission,
     verify_causal_prefix_invariance,
+    verify_end_to_end_causal_prefix_invariance,
 )
 from tokyo_l2_bitget_stream_convert_v3 import (
     CONVERTER_VERSION,
@@ -756,6 +763,339 @@ def test_13_hbt_queue_matching_and_boundary_semantics() -> dict[str, Any]:
     }
 
 
+def test_11b_bitget_formal_admission_manifest_gate() -> dict[str, Any]:
+    """Verify dedicated Bitget formal admission manifest authorizes 2026-11-28 without altering remote cache_manifest.json."""
+    v3_sha = bitget_v3_converter_sha256(SCRIPTS_DIR)
+    cand_manifest = {
+        "exchange": "bitget_v3",
+        "cache_role": "maker_market",
+        "base_symbol": "BTC",
+        "converter_version": CONVERTER_VERSION,
+        "converter_sha256": v3_sha,
+        "date_utc": "2026-11-28",
+        "cache_key": "1561f1ae8e21513b6db3d27a",
+        "eligibility_status": PILOT_CANDIDATE_STATUS,
+    }
+    formal_adm = {
+        "schema": "bitget_formal_cache_admission_manifest_v1",
+        "admission_state": "bitget_formal_approved",
+        "formal_batch_allowed": True,
+        "authorized_entrypoints": ["kaggle/tasks/bitget_7day_formal_replay.py"],
+        "approved_caches": [{
+            "exchange": "bitget_v3",
+            "base_symbol": "BTC",
+            "date_utc": "2026-11-28",
+            "cache_key": "1561f1ae8e21513b6db3d27a",
+            "converter_version": CONVERTER_VERSION,
+            "converter_sha256": v3_sha,
+        }],
+    }
+    # Without manifest, formal batch MUST still reject
+    ok_no_man, _ = verify_bitget_cache_admission(cand_manifest, allow_pilot_candidate=False)
+    assert ok_no_man is False
+    # Wrong entrypoint MUST reject
+    ok_bad_ep, _ = verify_bitget_cache_admission(
+        cand_manifest, allow_pilot_candidate=False, admission_manifest=formal_adm,
+        entrypoint_name="kaggle/tasks/bybit_empirical_batch.py",
+    )
+    assert ok_bad_ep is False
+    # Wrong cache key MUST reject
+    bad_key_man = dict(cand_manifest, cache_key="000000000000000000000000")
+    ok_bad_key, _ = verify_bitget_cache_admission(
+        bad_key_man, allow_pilot_candidate=False, admission_manifest=formal_adm,
+        entrypoint_name="kaggle/tasks/bitget_7day_formal_replay.py",
+    )
+    assert ok_bad_key is False
+    # Exact match MUST pass
+    ok_good, reason = verify_bitget_cache_admission(
+        cand_manifest, allow_pilot_candidate=False, admission_manifest=formal_adm,
+        entrypoint_name="kaggle/tasks/bitget_7day_formal_replay.py",
+    )
+    assert ok_good is True and reason == "bitget_formal_approved_via_dedicated_admission_manifest"
+    return {"formal_admission_manifest_gate_verified": True}
+
+
+def test_14_section2_1_end_to_end_causal_scenarios() -> dict[str, Any]:
+    """Section 2.1 synthetic suite covering ALL 6 required end-to-end causal scenarios:
+      1. Normal books50 frames with 100-500ms lag (neither trigger stale nor falsely clear stale / start recovery!);
+      2. Lag worsening again during recovery buffer (cancels countdown & extends window);
+      3. books1 re-entering stale state during recovery buffer (cancels countdown until books1 fresh <= 100ms);
+      4. Standalone books50 stall while books1 remains live (exact 1500ms timeout);
+      5. Binance signal channel outage (GAP_START) & recovery (GAP_END + 1000ms buffer) from binance_stream_report;
+      6. Truncate raw cache inputs at cutoff T + append adversarial future market data -> end-to-end invariance!
+    """
+    t0 = 1_795_824_000 * NS
+    t1 = t0 + 120 * NS
+
+    h50_w: list[int] = []
+    h50_ex: list[int] = []
+    e50_w: list[int] = []
+    l1_w: list[int] = []
+    l1_ex: list[int] = []
+    feed_events: list[dict[str, Any]] = []
+    meta_events: list[dict[str, Any]] = []
+
+    def add_b50(w: int, lag_ms: float, *, in_hbt: bool = True, in_telem: bool = False, valid: bool = True, is_reanchor: bool = False) -> None:
+        ex = int(w - round(lag_ms * MS))
+        if in_telem:
+            feed_events.append({
+                "channel": "books50", "wall_ns": w, "exch_ts_ns": ex,
+                "valid": valid, "is_reanchor": is_reanchor,
+            })
+        if in_hbt and valid:
+            h50_w.append(w)
+            h50_ex.append(ex)
+        if valid:
+            e50_w.append(w)
+
+    def add_b1(w: int, lag_ms: float, *, in_telem: bool = False, valid: bool = True) -> None:
+        ex = int(w - round(lag_ms * MS))
+        if in_telem or not valid:
+            feed_events.append({"channel": "books1", "wall_ns": w, "exch_ts_ns": ex, "valid": valid})
+        if valid:
+            l1_w.append(w)
+            l1_ex.append(ex)
+
+    # Normal baseline [0s, 10s) with normal books50 frames having 100-500ms lag (250ms & 450ms) -> MUST NOT trigger!
+    for sec_ms in range(0, 10_000, 100):
+        w = t0 + sec_ms * MS
+        lag = 250.0 if (sec_ms % 1000 == 0 and sec_ms > 0) else (450.0 if sec_ms == 5_500 else 10.0)
+        # Keep 100-500ms frames ONLY in HBT (NOT in causal_feed_events!) to prove true HBT timestamps are used
+        add_b50(w, lag, in_hbt=True, in_telem=False)
+        add_b1(w + 5 * MS, 10.0)
+
+    # Scenario 1 & 2: Stale burst at 10.0s (lag 1200ms) -> draining at 10.5s with lag 300ms (ONLY in HBT, NOT in telem!)
+    # + zero-diff edges-only frame at 10.6s -> NEITHER may start recovery!
+    # Then true fresh frame at 11.0s (lag 40ms <= 100ms) starts 1000ms recovery buffer [11.0s, 12.0s).
+    # Then at 11.4s (INSIDE recovery buffer!), lag worsens again to 1200ms -> CANCELS recovery countdown!
+    # Finally fresh at 12.2s (lag 30ms <= 100ms) -> closes cleanly at 12.2s + 1.0s = 13.2s!
+    add_b50(t0 + 10_000 * MS, 1200.0, in_hbt=True, in_telem=True)
+    add_b50(t0 + 10_500 * MS, 300.0, in_hbt=True, in_telem=False)   # 100-500ms lag: MUST NOT trigger recovery!
+    add_b50(t0 + 10_600 * MS, 250.0, in_hbt=False, in_telem=False)  # edges-only zero-diff: MUST NOT approximate lag=0!
+    add_b50(t0 + 11_000 * MS, 40.0, in_hbt=True, in_telem=True)     # starts recovery countdown (end=12.0s)
+    add_b50(t0 + 11_400 * MS, 1200.0, in_hbt=True, in_telem=True)   # worsens during recovery -> cancels countdown!
+    add_b50(t0 + 11_800 * MS, 350.0, in_hbt=True, in_telem=False)   # still draining 350ms -> MUST NOT recover!
+    add_b50(t0 + 12_200 * MS, 30.0, in_hbt=True, in_telem=True)     # fresh -> recovery buffer ends 13.2s
+    for sec_ms in range(10_000, 14_000, 100):
+        add_b1(t0 + sec_ms * MS + 5 * MS, 10.0)
+    for sec_ms in range(12_300, 20_000, 100):
+        add_b50(t0 + sec_ms * MS, 10.0)
+        if sec_ms >= 14_000:
+            add_b1(t0 + sec_ms * MS + 5 * MS, 10.0)
+
+    # Scenario 3: books1 re-entering stale state DURING recovery buffer!
+    # At 20.0s books50 stale (1200ms) -> at 20.5s books50 fresh (30ms) starts 1000ms recovery buffer (would end 21.5s).
+    # At 20.8s (INSIDE recovery buffer!) books1 goes stale (1300ms) -> CANCELS recovery buffer!
+    # At 21.6s books1 returns fresh (20ms <= 100ms) -> restarts 1000ms recovery buffer -> closes at 22.6s!
+    add_b50(t0 + 20_000 * MS, 1200.0, in_hbt=True, in_telem=True)
+    add_b50(t0 + 20_500 * MS, 30.0, in_hbt=True, in_telem=True)
+    for sec_ms in range(20_600, 25_000, 100):
+        add_b50(t0 + sec_ms * MS, 15.0)
+    add_b1(t0 + 20_005 * MS, 15.0)
+    add_b1(t0 + 20_800 * MS, 1300.0)  # books1 stale DURING recovery -> cancels recovery buffer!
+    add_b1(t0 + 21_200 * MS, 400.0)   # books1 still 400ms > 100ms -> stays blocked!
+    add_b1(t0 + 21_600 * MS, 20.0)    # books1 fresh <= 100ms -> starts 1000ms buffer -> closes at 22.6s!
+    for sec_ms in range(21_700, 35_000, 100):
+        add_b1(t0 + sec_ms * MS + 5 * MS, 10.0)
+    for sec_ms in range(25_000, 35_000, 100):
+        add_b50(t0 + sec_ms * MS, 10.0)
+
+    # Scenario 4: Standalone books50 stall (35.0s..38.0s) while books1 stays live every 100ms!
+    # Last books50 before stall = 34.9s -> timeout fires at exact 34.9s + 1.5s = 36.4s!
+    # Resumes at 38.0s with lag 20ms -> recovery buffer ends 38.0s + 1.0s = 39.0s!
+    for sec_ms in range(35_000, 45_000, 100):
+        add_b1(t0 + sec_ms * MS + 5 * MS, 10.0)
+    for sec_ms in range(38_000, 45_000, 100):
+        add_b50(t0 + sec_ms * MS, 20.0, in_telem=(sec_ms == 38_000))
+
+    # Scenario 5: Binance signal outage [50.0s, 52.0s] from binance_stream_report["gaps"] -> closes 53.0s
+    for sec_ms in range(45_000, 120_000, 100):
+        add_b50(t0 + sec_ms * MS, 10.0)
+        add_b1(t0 + sec_ms * MS + 5 * MS, 10.0)
+
+    sr = {"causal_feed_telemetry": {"meta_events": meta_events, "feed_events": feed_events}}
+    bin_sr = {
+        "gaps": {
+            "binance_futures|2026-11-28": [{
+                "start_wall_ns": t0 + 50_000 * MS,
+                "end_wall_ns": t0 + 52_000 * MS,
+                "reason": "watchdog_connection_wedged",
+            }]
+        }
+    }
+    audit_rows = [{
+        "date_utc": "2026-11-28",
+        "exchange": "binance_futures",
+        "symbol": "ALL",
+        "channel": "ALL",
+        "category": "dual_conn_gap",
+        "start_wall_ns": str(t0 + 50_000 * MS),
+        "end_wall_ns": str(t0 + 52_000 * MS),
+        "reason": "watchdog_connection_wedged",
+    }]
+    bn_obs = compare_binance_causal_vs_audit_gaps(bin_sr, audit_rows, "2026-11-28")
+    assert bn_obs["exact_ns_match"] is True and bn_obs["binance_report_gap_count"] == 1
+
+    full_tuples, full_recs, full_iso, full_stats = replay_causal_isolator_from_full_cache(
+        stream_report=sr,
+        hbt_books50_local_ns=h50_w,
+        hbt_books50_exch_ns=h50_ex,
+        edges_local_ts_ns=e50_w,
+        l1_local_ts_ns=l1_w,
+        l1_exch_ts_ns=l1_ex,
+        day_start_ns=t0,
+        day_end_ns=t1,
+        binance_stream_report=bin_sr,
+        date_utc="2026-11-28",
+    )
+    assert len(full_tuples) == 4, f"expected 4 Class A windows, got {len(full_tuples)}: {full_recs}"
+    # Window 0: [10.0s, 13.2s) (NOT ended early at 11.5s or 12.0s!)
+    assert full_tuples[0] == (t0 + 10_000 * MS, t0 + 13_200 * MS), f"win0={full_recs[0]}"
+    assert full_recs[0]["recovery_observed_ns"] == t0 + 12_200 * MS
+    # Window 1: [20.0s, 22.6s) (cancelled at 20.8s by books1 stale, restarted at 21.6s!)
+    assert full_tuples[1] == (t0 + 20_000 * MS, t0 + 22_600 * MS), f"win1={full_recs[1]}"
+    assert full_recs[1]["recovery_observed_ns"] == t0 + 21_600 * MS
+    assert "books1_stale_during_recovery" in full_recs[1]["trigger_reasons"]
+    # Window 2: [36.4s, 39.0s) (standalone books50 stall while books1 live!)
+    assert full_tuples[2] == (t0 + 36_400 * MS, t0 + 39_000 * MS), f"win2={full_recs[2]}"
+    assert full_recs[2]["books50_silent_timeout_triggered"] is True
+    assert full_recs[2]["joint_silence_diag"] == "books50_only_silent_while_books1_live"
+    # Window 3: [50.0s, 53.0s) (Binance signal gap + 1000ms buffer)
+    assert full_tuples[3] == (t0 + 50_000 * MS, t0 + 53_000 * MS), f"win3={full_recs[3]}"
+    assert full_recs[3]["recovery_observed_ns"] == t0 + 52_000 * MS
+
+    # Verify counters proving each subtle edge case was actually exercised!
+    assert full_stats["diagnostic_books50_lag_100_to_500ms_count"] >= 10
+    assert full_stats["diagnostic_books50_unknown_exch_in_open_window"] == 1  # the 10.6s edges-only frame did NOT falsely recover!
+    assert full_stats["diagnostic_books1_stale_cancelled_recovery"] == 1
+    assert full_stats["diagnostic_recovery_cancellations"] == 2
+
+    # Also verify that the OLD compressed path (with exch_ts = wall_ns zero-lag approx) WOULD have failed Scenario 1
+    # if 10.5s wasn't in telemetry — proving why the full-cache zero-lookahead path is strictly superior!
+    comp_events = build_causal_events_from_bitget_cache(
+        stream_report=sr,
+        edges_local_ts_ns=e50_w,
+        l1_local_ts_ns=l1_w,
+        l1_exch_ts_ns=l1_ex,
+        binance_audit_gap_rows=audit_rows,
+        date_utc="2026-11-28",
+    )
+    _, comp_recs, comp_iso = replay_causal_event_stream(comp_events, day_start_ns=t0, day_end_ns=t1)
+    cmp = compare_full_vs_compressed_class_a(
+        full_records=full_recs,
+        compressed_records=comp_recs,
+        full_stats=full_stats,
+        compressed_isolator=comp_iso,
+        binance_observability=bn_obs,
+    )
+    # In this adversarial synthetic test, compressed path falsely approximated 10.5s (300ms lag) as 0ms lag!
+    assert cmp["exact_window_boundaries_match"] is False, "Expected legacy compressed path to diverge on unlogged 300ms draining frame"
+
+    # Scenario 6: End-to-end prefix invariance (raw cache truncation + adversarial future market data appended!)
+    cutoffs = sorted(set(
+        [t0 + k * 5_000 * MS for k in range(1, 24)]
+        + [
+            t0 + 9_999 * MS, t0 + 10_000 * MS, t0 + 10_500 * MS, t0 + 10_600 * MS,
+            t0 + 11_000 * MS, t0 + 11_399 * MS, t0 + 11_400 * MS, t0 + 11_800 * MS,
+            t0 + 12_200 * MS, t0 + 13_199 * MS, t0 + 13_200 * MS,
+            t0 + 20_000 * MS, t0 + 20_500 * MS, t0 + 20_799 * MS, t0 + 20_800 * MS,
+            t0 + 21_200 * MS, t0 + 21_600 * MS, t0 + 22_599 * MS, t0 + 22_600 * MS,
+            t0 + 36_399 * MS, t0 + 36_400 * MS, t0 + 38_000 * MS, t0 + 39_000 * MS,
+            t0 + 49_999 * MS, t0 + 50_000 * MS, t0 + 52_000 * MS, t0 + 53_000 * MS,
+        ]
+    ))
+    e2e_pi = verify_end_to_end_causal_prefix_invariance(
+        stream_report=sr,
+        hbt_books50_local_ns=h50_w,
+        hbt_books50_exch_ns=h50_ex,
+        edges_local_ts_ns=e50_w,
+        l1_local_ts_ns=l1_w,
+        l1_exch_ts_ns=l1_ex,
+        cutoffs_ns=cutoffs,
+        day_start_ns=t0,
+        day_end_ns=t1,
+        binance_stream_report=bin_sr,
+        date_utc="2026-11-28",
+        test_future_append_perturbation=True,
+    )
+    assert e2e_pi["end_to_end_prefix_invariance_verified"] is True
+    assert e2e_pi["future_perturbation_cutoffs_checked"] == len(cutoffs)
+    return {
+        "scenarios_verified": 6,
+        "class_a_windows": len(full_tuples),
+        "end_to_end_cutoffs_checked": e2e_pi["cutoffs_checked"],
+        "future_perturbation_cutoffs_checked": e2e_pi["future_perturbation_cutoffs_checked"],
+        "legacy_bug_detected_on_300ms_frame": (not cmp["exact_window_boundaries_match"]),
+        "numba_parity_verified": e2e_pi["numba_vs_python_exact_parity_verified"],
+    }
+
+
+def test_15_hbt_extract_books50_and_numba_isolator_parity() -> dict[str, Any]:
+    """Part B (real hftbacktest==2.4.4): verify `extract_books50_frames_from_hbt` and Python-vs-Numba isolator parity."""
+    import numpy as np
+    from hftbacktest import (
+        BUY_EVENT,
+        DEPTH_CLEAR_EVENT,
+        DEPTH_EVENT,
+        DEPTH_SNAPSHOT_EVENT,
+        SELL_EVENT,
+        TRADE_EVENT,
+        event_dtype,
+    )
+    from qa_convert import _order_and_validate_hbt_events
+
+    t0 = 1_795_824_000 * NS
+    t1 = t0 + 30 * NS
+    # Construct raw HBT rows with: initial snapshot, diff frames (including 300ms lag), a trade with exch_ts reversal,
+    # and a local-only DEPTH_CLEAR_EVENT (which must be ignored by extract_books50_frames_from_hbt!).
+    raw_rows = [
+        (DEPTH_CLEAR_EVENT, t0 + 10 * MS, t0 + 20 * MS, 0.0, 0.0, 0, 0, 0.0),
+        (DEPTH_SNAPSHOT_EVENT | BUY_EVENT, t0 + 10 * MS, t0 + 20 * MS, 60000.0, 5.0, 0, 0, 0.0),
+        (DEPTH_SNAPSHOT_EVENT | SELL_EVENT, t0 + 10 * MS, t0 + 20 * MS, 60000.1, 5.0, 0, 0, 0.0),
+        (DEPTH_EVENT | BUY_EVENT, t0 + 700 * MS, t0 + 1_000 * MS, 60000.0, 4.0, 0, 0, 0.0),   # 300ms lag
+        (DEPTH_EVENT | SELL_EVENT, t0 + 700 * MS, t0 + 1_000 * MS, 60000.1, 6.0, 0, 0, 0.0),  # same frame
+        (TRADE_EVENT | SELL_EVENT, t0 + 600 * MS, t0 + 1_050 * MS, 60000.0, 0.1, 0, 0, 0.0),  # exch_ts reversal!
+        (DEPTH_EVENT | BUY_EVENT, t0 + 1_000 * MS, t0 + 2_200 * MS, 60000.0, 3.0, 0, 0, 0.0), # 1200ms stale!
+        (DEPTH_EVENT | BUY_EVENT, t0 + 2_950 * MS, t0 + 3_000 * MS, 60000.0, 2.0, 0, 0, 0.0), # 50ms fresh!
+    ]
+    arr = np.array(raw_rows, dtype=event_dtype)
+    ordered, _ = _order_and_validate_hbt_events(
+        arr, exchange="bitget_v3", symbol="BTC", date_utc="2026-11-28", stream_kind="test_extract",
+        local_book_clears=[(t0 + 1_500 * MS, 5)],
+    )
+    lts, ets = extract_books50_frames_from_hbt(ordered)
+    expected_pairs = [
+        (t0 + 20 * MS, t0 + 10 * MS),
+        (t0 + 1_000 * MS, t0 + 700 * MS),
+        (t0 + 2_200 * MS, t0 + 1_000 * MS),
+        (t0 + 3_000 * MS, t0 + 2_950 * MS),
+    ]
+    got_pairs = list(zip(lts.tolist(), ets.tolist()))
+    assert got_pairs == expected_pairs, f"extracted={got_pairs} != expected={expected_pairs}"
+
+    # Verify Python vs Numba parity + end-to-end prefix invariance with Numba enabled!
+    sr = {"causal_feed_telemetry": {"meta_events": [], "feed_events": []}}
+    e2e = verify_end_to_end_causal_prefix_invariance(
+        stream_report=sr,
+        hbt_books50_local_ns=lts,
+        hbt_books50_exch_ns=ets,
+        edges_local_ts_ns=lts,
+        l1_local_ts_ns=np.array([t0 + 20 * MS, t0 + 1_000 * MS, t0 + 3_000 * MS], dtype=np.int64),
+        l1_exch_ts_ns=np.array([t0 + 10 * MS, t0 + 990 * MS, t0 + 2_990 * MS], dtype=np.int64),
+        cutoffs_ns=[t0 + 500 * MS, t0 + 1_000 * MS, t0 + 2_199 * MS, t0 + 2_200 * MS, t0 + 3_000 * MS, t0 + 4_000 * MS, t0 + 4_500 * MS],
+        day_start_ns=t0,
+        day_end_ns=t1,
+        use_numba_if_available=True,
+    )
+    assert e2e["end_to_end_prefix_invariance_verified"] is True
+    assert e2e["numba_vs_python_exact_parity_verified"] is True
+    return {
+        "extracted_frames_exact": len(got_pairs),
+        "numba_vs_python_exact_parity": True,
+        "end_to_end_cutoffs_checked": e2e["cutoffs_checked"],
+    }
+
+
 def run_all_tests(*, require_hbt: bool = False) -> dict[str, Any]:
     results: dict[str, Any] = {"part_a": {}, "part_b": {}, "hbt_available": _has_hft_env()}
     part_a_tests = [
@@ -769,6 +1109,8 @@ def run_all_tests(*, require_hbt: bool = False) -> dict[str, Any]:
         ("test_08_and_09_causal_prefix_invariance_and_silent_timeout", test_08_and_09_causal_prefix_invariance_and_silent_timeout),
         ("test_10_union_coverage_and_class_b_backdating", test_10_union_coverage_and_class_b_backdating),
         ("test_11_dual_version_cache_keys_and_pilot_admission_gate", test_11_dual_version_cache_keys_and_pilot_admission_gate),
+        ("test_11b_bitget_formal_admission_manifest_gate", test_11b_bitget_formal_admission_manifest_gate),
+        ("test_14_section2_1_end_to_end_causal_scenarios", test_14_section2_1_end_to_end_causal_scenarios),
     ]
     for name, fn in part_a_tests:
         results["part_a"][name] = {"passed": True, "detail": fn()}
@@ -777,6 +1119,7 @@ def run_all_tests(*, require_hbt: bool = False) -> dict[str, Any]:
         part_b_tests = [
             ("test_12_hbt_streaming_converter_and_book_parity", test_12_hbt_streaming_converter_and_book_parity),
             ("test_13_hbt_queue_matching_and_boundary_semantics", test_13_hbt_queue_matching_and_boundary_semantics),
+            ("test_15_hbt_extract_books50_and_numba_isolator_parity", test_15_hbt_extract_books50_and_numba_isolator_parity),
         ]
         for name, fn in part_b_tests:
             results["part_b"][name] = {"passed": True, "detail": fn()}

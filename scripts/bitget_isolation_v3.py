@@ -237,6 +237,11 @@ class BitgetCausalExecutionIsolator:
         self._closed: list[dict[str, Any]] = []
         self.diagnostic_books1_only_silences: int = 0
         self.diagnostic_public_trade_ignored: int = 0
+        self.diagnostic_books50_unknown_exch_in_open_window: int = 0
+        self.diagnostic_books50_lag_100_to_500ms_count: int = 0
+        self.diagnostic_books50_lag_gt_fresh_during_recovery: int = 0
+        self.diagnostic_books1_stale_cancelled_recovery: int = 0
+        self.diagnostic_recovery_cancellations: int = 0
 
     def _has_active_condition(self) -> bool:
         return (
@@ -426,18 +431,36 @@ class BitgetCausalExecutionIsolator:
         *,
         valid: bool = True,
         is_reanchor: bool = False,
+        exch_ts_known: bool = True,
     ) -> None:
-        """Process a `books50` frame strictly at local receipt timestamp `wall_ns`."""
+        """Process a `books50` frame strictly at local receipt timestamp `wall_ns`.
+
+        When `exch_ts_known=False` (used strictly for zero-diff identical `books50` frames from
+        `follower_l2_edges` absent from both `follower_l2_hbt` and `causal_feed_events`, which
+        converter invariants guarantee are valid non-reanchor frames with `lag < 500ms` outside
+        excursions), updates silence liveness ONLY and NEVER approximates `exch_ts = wall_ns`
+        to clear staleness/outage or start recovery.
+        """
         self.advance_to(wall_ns)
         self.seen_first_books50 = True
         self.last_books50_local_ns = int(wall_ns)
         self.bitget_books50_silent = False
+
+        if not exch_ts_known:
+            if self._open is not None and not self._open.only_binance_signal:
+                self.diagnostic_books50_unknown_exch_in_open_window += 1
+            return
+
         lag_ns = int(wall_ns) - int(exch_ts_ns)
         lag_ms = lag_ns / 1e6
+        if self.fresh_lag_ns < lag_ns < 500 * MS:
+            self.diagnostic_books50_lag_100_to_500ms_count += 1
 
         if not valid:
             self.bitget_book_anchor_valid = False
             w = self._ensure_open(wall_ns)
+            if w.recovery_buffer_end_ns is not None:
+                self.diagnostic_recovery_cancellations += 1
             w.add_trigger(
                 "books50_invalid_snapshot",
                 "bitget_v3:books50",
@@ -456,6 +479,8 @@ class BitgetCausalExecutionIsolator:
         if lag_ns >= self.stale_lag_ns:
             self.bitget_books50_stale = True
             w = self._ensure_open(wall_ns)
+            if w.recovery_buffer_end_ns is not None:
+                self.diagnostic_recovery_cancellations += 1
             w.add_trigger(
                 f"books50_stale_lag_ge_{self.stale_lag_ns // MS}ms",
                 "bitget_v3:books50",
@@ -467,6 +492,9 @@ class BitgetCausalExecutionIsolator:
             return
 
         # Frame is valid and below stale threshold
+        if self._open is not None and self._open.recovery_buffer_end_ns is not None and lag_ns > self.fresh_lag_ns:
+            self.diagnostic_books50_lag_gt_fresh_during_recovery += 1
+
         if self.bitget_books50_stale:
             if lag_ns <= self.fresh_lag_ns:
                 self.bitget_books50_stale = False
@@ -488,7 +516,8 @@ class BitgetCausalExecutionIsolator:
 
         NEVER triggers execution isolation from `books1`-only silence or `books1`-only lag.
         Tracks `last_books1_local_ns` for joint silence diagnostics and `bitget_books1_stale`
-        for recovery confirmation during an already-open Bitget incident.
+        for recovery confirmation during an already-open Bitget incident (including cancelling
+        a pending recovery buffer if `books1` re-enters stale state during recovery).
         """
         self.advance_to(wall_ns)
         if self.last_books1_local_ns is not None:
@@ -499,6 +528,21 @@ class BitgetCausalExecutionIsolator:
         if (not valid) or lag_ns >= self.stale_lag_ns:
             self.bitget_books1_stale = True
             self.last_books1_stale_ns = int(wall_ns)
+            if (
+                self._open is not None
+                and not self._open.only_binance_signal
+                and self._open.recovery_buffer_end_ns is not None
+            ):
+                self.diagnostic_books1_stale_cancelled_recovery += 1
+                self.diagnostic_recovery_cancellations += 1
+                self._open.add_trigger(
+                    "books1_stale_during_recovery",
+                    "bitget_v3:books1",
+                    "causal:bitget_v3:books1:stale_during_recovery",
+                    planned=False,
+                    is_binance_only=False,
+                    lag_ms=(lag_ns / 1e6),
+                )
         elif lag_ns <= self.fresh_lag_ns:
             if self.bitget_books1_stale:
                 self.bitget_books1_stale = False
@@ -1018,6 +1062,31 @@ def verify_bitget_cache_admission(
         return True, f"approved_formal_eligibility:{elig}"
 
     if elig == PILOT_CANDIDATE_STATUS:
+        # Support explicit Bitget formal admission manifest (without overwriting remote cache_manifest.json)
+        if (
+            admission_manifest is not None
+            and str(admission_manifest.get("schema") or "") == "bitget_formal_cache_admission_manifest_v1"
+            and str(admission_manifest.get("admission_state") or "") == "bitget_formal_approved"
+            and bool(admission_manifest.get("formal_batch_allowed")) is True
+        ):
+            auth_eps = set(admission_manifest.get("authorized_entrypoints") or ())
+            if not entrypoint_name or entrypoint_name not in auth_eps:
+                return False, f"entrypoint_not_authorized_for_bitget_formal:{entrypoint_name!r}"
+            want_date = str(cache_manifest.get("date_utc") or "")
+            want_key = str(cache_manifest.get("cache_key") or "")
+            want_sym = str(cache_manifest.get("base_symbol") or "BTC")
+            for entry in admission_manifest.get("approved_caches") or ():
+                if (
+                    str(entry.get("date_utc") or "") == want_date
+                    and str(entry.get("cache_key") or "") == want_key
+                    and str(entry.get("base_symbol") or "BTC") == want_sym
+                    and str(entry.get("exchange") or "bitget_v3") == "bitget_v3"
+                    and str(entry.get("converter_version") or "") == str(cache_manifest.get("converter_version") or "")
+                    and str(entry.get("converter_sha256") or "") == str(cache_manifest.get("converter_sha256") or "")
+                ):
+                    return True, "bitget_formal_approved_via_dedicated_admission_manifest"
+            return False, f"cache_not_listed_in_bitget_formal_admission_manifest:{want_date}:{want_key}"
+
         if not allow_pilot_candidate:
             return False, "unapproved_bitget_pilot_candidate_rejected_by_formal_batch"
         if admission_manifest is None:
@@ -1036,3 +1105,1495 @@ def verify_bitget_cache_admission(
         return True, "bitget_pilot_candidate_explicitly_authorized"
 
     return False, f"unrecognized_or_ineligible_status:{elig!r}"
+
+
+# ==============================================================================
+# Section 2.1 Zero-Lookahead Full-Cache Causal Reference Path & End-to-End Proofs
+# ==============================================================================
+
+def extract_books50_frames_from_hbt(hbt_data: Any) -> tuple[Any, Any]:
+    """Extract true `(local_ts, exch_ts)` of EVERY non-identical `books50` frame from `follower_l2_hbt`.
+
+    Zero lookahead, vectorized O(N):
+      - Selects strictly `LOCAL_EVENT` rows whose semantic event type (`ev & 0x0FFFFFFF`) is
+        `DEPTH_EVENT` or `DEPTH_SNAPSHOT_EVENT` (automatically excluding `TRADE_EVENT` and
+        local-only `DEPTH_CLEAR_EVENT` rows which carry `exch_ts == 0`).
+      - Asserts every selected row carries a genuine positive `exch_ts`.
+      - Deduplicates adjacent identical `(local_ts, exch_ts)` rows emitted for the multiple price
+        levels of the same `books50` snapshot frame.
+    """
+    import numpy as np
+    from hftbacktest import BUY_EVENT, DEPTH_EVENT, DEPTH_SNAPSHOT_EVENT, LOCAL_EVENT, SELL_EVENT
+
+    mask_sem = np.uint64(0x0FFFFFFF)
+    assert (int(DEPTH_EVENT) & 0x0FFFFFFF) == int(DEPTH_EVENT)
+    assert (int(DEPTH_SNAPSHOT_EVENT) & 0x0FFFFFFF) == int(DEPTH_SNAPSHOT_EVENT)
+    assert (int(BUY_EVENT) & 0x0FFFFFFF) == 0 and (int(SELL_EVENT) & 0x0FFFFFFF) == 0
+
+    if len(hbt_data) == 0:
+        return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64)
+    ev = hbt_data["ev"]
+    is_local = (ev & np.uint64(LOCAL_EVENT)) != 0
+    base_ev = ev & mask_sem
+    is_depth = is_local & ((base_ev == np.uint64(DEPTH_EVENT)) | (base_ev == np.uint64(DEPTH_SNAPSHOT_EVENT)))
+    lts = np.asarray(hbt_data["local_ts"][is_depth], dtype=np.int64)
+    ets = np.asarray(hbt_data["exch_ts"][is_depth], dtype=np.int64)
+    if len(lts) == 0:
+        return lts, ets
+    if int(np.min(ets)) <= 0:
+        raise ValueError("Extracted HBT depth LOCAL_EVENT row has non-positive exch_ts")
+    # Rows are already sorted by local_ts (verified by validate_event_order); deduplicate per frame.
+    if len(lts) == 1:
+        return np.ascontiguousarray(lts, dtype=np.int64), np.ascontiguousarray(ets, dtype=np.int64)
+    keep = np.empty(len(lts), dtype=bool)
+    keep[0] = True
+    keep[1:] = (lts[1:] != lts[:-1]) | (ets[1:] != ets[:-1])
+    return np.ascontiguousarray(lts[keep], dtype=np.int64), np.ascontiguousarray(ets[keep], dtype=np.int64)
+
+
+def extract_binance_causal_meta_events(
+    binance_stream_report: dict[str, Any] | None,
+    *,
+    date_utc: str | None = None,
+) -> list[dict[str, Any]]:
+    """Extract strictly observable Binance `GAP_START` / `GAP_END` / `LOCAL_LOSS` META events
+    directly from `binance_futures` `signal_bbo` `stream_report.json` (no ex-post audit CSV).
+    """
+    events: list[dict[str, Any]] = []
+    if not binance_stream_report:
+        return events
+    gaps_map = binance_stream_report.get("gaps") or {}
+    for gk, glist in gaps_map.items():
+        if not str(gk).startswith("binance_futures|"):
+            continue
+        g_date = str(gk).split("|", 1)[1]
+        if date_utc and g_date != date_utc:
+            continue
+        for g in glist or ():
+            reason = str(g.get("reason") or "binance_gap")
+            s_ns = g.get("start_wall_ns")
+            e_ns = g.get("end_wall_ns")
+            if s_ns is not None:
+                events.append({
+                    "kind": "binance_meta",
+                    "wall_ns": int(s_ns),
+                    "event": "GAP_START",
+                    "channel": "ALL",
+                    "planned": False,
+                    "reason": reason,
+                    "_prio": 1,
+                })
+            if e_ns is not None:
+                events.append({
+                    "kind": "binance_meta",
+                    "wall_ns": int(e_ns),
+                    "event": "GAP_END",
+                    "channel": "ALL",
+                    "planned": False,
+                    "reason": reason,
+                    "_prio": 4,
+                })
+    ll_map = binance_stream_report.get("local_loss") or {}
+    for lk, llist in ll_map.items():
+        if not str(lk).startswith("binance_futures|"):
+            continue
+        l_date = str(lk).split("|", 1)[1]
+        if date_utc and l_date != date_utc:
+            continue
+        for ll in llist or ():
+            w = ll.get("wall_ns")
+            if w is not None:
+                events.append({
+                    "kind": "binance_meta",
+                    "wall_ns": int(w),
+                    "event": "LOCAL_LOSS",
+                    "channel": "ALL",
+                    "planned": False,
+                    "reason": str(ll.get("reason") or "local_loss"),
+                    "_prio": 1,
+                })
+    events.sort(key=lambda e: (int(e["wall_ns"]), int(e.get("_prio", 5))))
+    return events
+
+
+def compare_binance_causal_vs_audit_gaps(
+    binance_stream_report: dict[str, Any] | None,
+    audit_gap_rows: list[dict[str, Any]] | None,
+    date_utc: str,
+) -> dict[str, Any]:
+    """Audit observability of Binance Class A outage intervals: `binance_bbo_report.json` real
+    META `GAP_START`/`GAP_END` vs ex-post `connection_gap_intervals.csv` (`dual_conn_gap`/`local_loss`).
+    """
+    rep_gaps: list[tuple[int | None, int | None, str]] = []
+    if binance_stream_report:
+        for gk, glist in (binance_stream_report.get("gaps") or {}).items():
+            if gk == f"binance_futures|{date_utc}":
+                for g in glist or ():
+                    rep_gaps.append((
+                        int(g["start_wall_ns"]) if g.get("start_wall_ns") is not None else None,
+                        int(g["end_wall_ns"]) if g.get("end_wall_ns") is not None else None,
+                        str(g.get("reason") or ""),
+                    ))
+    rep_gaps.sort(key=lambda x: (x[0] or -1, x[1] or -1))
+
+    audit_gaps_by_ch: dict[str, list[tuple[int, int, str]]] = {}
+    for row in audit_gap_rows or ():
+        if str(row.get("date_utc") or "") != date_utc:
+            continue
+        if str(row.get("exchange") or "") != "binance_futures":
+            continue
+        sym = str(row.get("symbol") or "ALL").upper()
+        if sym not in ("ALL", "BTC", "BTCUSDT"):
+            continue
+        ch = str(row.get("channel") or "")
+        if ch not in ("bookTicker", "ALL"):
+            continue
+        cat = str(row.get("category") or "")
+        if cat not in ("dual_conn_gap", "local_loss"):
+            continue
+        s_raw = row.get("start_wall_ns")
+        if not s_raw:
+            continue
+        s_ns = int(float(str(s_raw)))
+        e_raw = row.get("end_wall_ns")
+        e_ns = int(float(str(e_raw))) if e_raw not in (None, "") else s_ns
+        audit_gaps_by_ch.setdefault(ch, []).append((s_ns, e_ns, cat))
+
+    # Deduplicate (start_ns, end_ns) across ALL and bookTicker rows in audit CSV
+    audit_unique_spans = sorted({
+        (s, e)
+        for lst in audit_gaps_by_ch.values()
+        for (s, e, _) in lst
+    })
+    rep_spans = sorted({(s, e) for (s, e, _) in rep_gaps if s is not None and e is not None})
+    # Note: audit CSV may have float64-stringified timestamps (16-17 digits -> <=256ns rounding)
+    exact_match = (rep_spans == audit_unique_spans)
+    max_start_diff_ns = 0
+    max_end_diff_ns = 0
+    if len(rep_spans) == len(audit_unique_spans):
+        for (rs, re_), (as_, ae) in zip(rep_spans, audit_unique_spans):
+            max_start_diff_ns = max(max_start_diff_ns, abs(rs - as_))
+            max_end_diff_ns = max(max_end_diff_ns, abs(re_ - ae))
+    return {
+        "date_utc": date_utc,
+        "binance_report_gap_count": len(rep_spans),
+        "audit_csv_unique_gap_count": len(audit_unique_spans),
+        "binance_report_spans_ns": rep_spans,
+        "audit_csv_unique_spans_ns": audit_unique_spans,
+        "exact_ns_match": exact_match,
+        "count_match": len(rep_spans) == len(audit_unique_spans),
+        "max_start_diff_ns": max_start_diff_ns if len(rep_spans) == len(audit_unique_spans) else None,
+        "max_end_diff_ns": max_end_diff_ns if len(rep_spans) == len(audit_unique_spans) else None,
+        "observable_at_real_meta_wall_ns": True,
+    }
+
+
+def _compile_numba_full_cache_isolator():
+    """Exact Numba-accelerated mirror of `BitgetCausalExecutionIsolator` over full cache arrays.
+
+    Strictly zero-lookahead 6-way monotonic streaming merge. Used to run 70+ end-to-end
+    raw-cache-truncation + adversarial-future-perturbation prefix-invariance proofs in seconds,
+    after asserting 100% exact interval & counter parity with the pure-Python reference path.
+    """
+    import numpy as np
+    from numba import njit
+
+    @njit
+    def _run_kernel(
+        day_start_ns,
+        day_end_ns,
+        cutoff_ns,
+        books50_silent_timeout_ns,
+        stale_lag_ns,
+        fresh_lag_ns,
+        unplanned_recovery_ns,
+        planned_recovery_ns,
+        # Source 1: Bitget META (wall, ev_code: 1=outage_planned, 2=outage_unplanned, 3=depth_recovered, 4=noop)
+        bg_meta_w, bg_meta_code,
+        # Source 2: Binance META (wall, ev_code: 1=outage_unplanned, 2=outage_planned, 3=recovered)
+        bn_meta_w, bn_meta_code,
+        # Source 3: Telemetry books50 (wall, exch, valid, is_reanchor)
+        t50_w, t50_ex, t50_valid, t50_reanchor,
+        # Source 4: HBT depth books50 (wall, exch)
+        h50_w, h50_ex,
+        # Source 5: Edges books50 (wall)
+        e50_w,
+        # Source 6: Telemetry books1 (wall, exch, valid)
+        t1_w, t1_ex, t1_valid,
+        # Source 7: Full L1 books1 (wall, exch)
+        l1_w, l1_ex,
+    ):
+        INF = np.int64(9_000_000_000_000_000_000)
+        eff_end = cutoff_ns if (cutoff_ns >= 0 and cutoff_ns < day_end_ns) else day_end_ns
+
+        # State
+        now_ns = day_start_ns
+        bitget_meta_outage = False
+        bitget_book_anchor_valid = False
+        bitget_books50_stale = False
+        bitget_books50_silent = False
+        bitget_books1_stale = False
+        last_books1_stale_ns = np.int64(-1)
+        binance_meta_outage = False
+
+        has_last_b50 = False
+        last_b50_local_ns = np.int64(0)
+        has_last_b1 = False
+        last_b1_local_ns = np.int64(0)
+        seen_first_b50 = False
+
+        # Open window state
+        is_open = False
+        open_start_ns = np.int64(0)
+        open_only_planned = True
+        open_only_binance = True
+        has_rec_buf = False
+        rec_buf_end_ns = np.int64(0)
+        rec_obs_ns = np.int64(-1)
+
+        max_win = 10_000
+        out_start = np.empty(max_win, np.int64)
+        out_end = np.empty(max_win, np.int64)
+        out_rec_obs = np.empty(max_win, np.int64)
+        n_out = 0
+
+        diag_b1_only_sil = np.int64(0)
+        diag_b50_unk_open = np.int64(0)
+        diag_b1_cancel_rec = np.int64(0)
+
+        i_bgm = 0
+        n_bgm = len(bg_meta_w)
+        i_bnm = 0
+        n_bnm = len(bn_meta_w)
+        i_t50 = 0
+        n_t50 = len(t50_w)
+        i_h50 = 0
+        n_h50 = len(h50_w)
+        i_e50 = 0
+        n_e50 = len(e50_w)
+        i_t1 = 0
+        n_t1 = len(t1_w)
+        i_l1 = 0
+        n_l1 = len(l1_w)
+
+        # Skip events < day_start_ns
+        while i_bgm < n_bgm and bg_meta_w[i_bgm] < day_start_ns:
+            i_bgm += 1
+        while i_bnm < n_bnm and bn_meta_w[i_bnm] < day_start_ns:
+            i_bnm += 1
+        while i_t50 < n_t50 and t50_w[i_t50] < day_start_ns:
+            i_t50 += 1
+        while i_h50 < n_h50 and h50_w[i_h50] < day_start_ns:
+            i_h50 += 1
+        while i_e50 < n_e50 and e50_w[i_e50] < day_start_ns:
+            i_e50 += 1
+        while i_t1 < n_t1 and t1_w[i_t1] < day_start_ns:
+            i_t1 += 1
+        while i_l1 < n_l1 and l1_w[i_l1] < day_start_ns:
+            i_l1 += 1
+
+        last_b50_consumed_w = np.int64(-1)
+        last_b1_consumed_w = np.int64(-1)
+
+        while True:
+            # Find minimum (wall_ns, prio) across all 7 sorted streams
+            w_min = INF
+            p_min = 99
+            src = -1
+
+            if i_bgm < n_bgm:
+                w = bg_meta_w[i_bgm]
+                if w <= eff_end and (w < w_min or (w == w_min and 1 < p_min)):
+                    w_min = w
+                    p_min = 1
+                    src = 0
+            if i_bnm < n_bnm:
+                w = bn_meta_w[i_bnm]
+                pr = 4 if bn_meta_code[i_bnm] == 3 else 1
+                if w <= eff_end and (w < w_min or (w == w_min and pr < p_min)):
+                    w_min = w
+                    p_min = pr
+                    src = 1
+            if i_t50 < n_t50:
+                w = t50_w[i_t50]
+                if w <= eff_end and (w < w_min or (w == w_min and 2 < p_min)):
+                    w_min = w
+                    p_min = 2
+                    src = 2
+            if i_h50 < n_h50:
+                w = h50_w[i_h50]
+                if w <= eff_end and (w < w_min or (w == w_min and 2 < p_min)):
+                    w_min = w
+                    p_min = 2
+                    src = 3
+            if i_e50 < n_e50:
+                w = e50_w[i_e50]
+                if w <= eff_end and (w < w_min or (w == w_min and 2 < p_min)):
+                    w_min = w
+                    p_min = 2
+                    src = 4
+            if i_t1 < n_t1:
+                w = t1_w[i_t1]
+                if w <= eff_end and (w < w_min or (w == w_min and 3 < p_min)):
+                    w_min = w
+                    p_min = 3
+                    src = 5
+            if i_l1 < n_l1:
+                w = l1_w[i_l1]
+                if w <= eff_end and (w < w_min or (w == w_min and 3 < p_min)):
+                    w_min = w
+                    p_min = 3
+                    src = 6
+
+            if src < 0:
+                break
+
+            # Deduplicate lower-priority books50 / books1 sources at identical wall_ns
+            if src == 3 and w_min == last_b50_consumed_w:
+                i_h50 += 1
+                continue
+            if src == 4 and w_min == last_b50_consumed_w:
+                i_e50 += 1
+                continue
+            if src == 6 and w_min == last_b1_consumed_w:
+                i_l1 += 1
+                continue
+
+            # Advance causal clock to w_min, firing due deadlines in exact order
+            target = w_min if w_min < day_end_ns else day_end_ns
+            while True:
+                has_to = False
+                next_to = INF
+                if seen_first_b50 and has_last_b50 and not bitget_books50_silent:
+                    cand = last_b50_local_ns + books50_silent_timeout_ns
+                    if cand <= target:
+                        has_to = True
+                        next_to = cand
+                has_rec = False
+                next_rec = INF
+                if is_open and has_rec_buf and rec_buf_end_ns <= target:
+                    has_rec = True
+                    next_rec = rec_buf_end_ns
+                if (not has_to) and (not has_rec):
+                    break
+                if has_to and ((not has_rec) or next_to <= next_rec):
+                    if next_to > now_ns:
+                        now_ns = next_to
+                    bitget_books50_silent = True
+                    t_cl = now_ns
+                    if t_cl < day_start_ns:
+                        t_cl = day_start_ns
+                    if t_cl > day_end_ns:
+                        t_cl = day_end_ns
+                    if not is_open:
+                        is_open = True
+                        open_start_ns = t_cl
+                        open_only_planned = True
+                        open_only_binance = True
+                    open_only_planned = False
+                    open_only_binance = False
+                    has_rec_buf = False
+                    rec_obs_ns = np.int64(-1)
+                else:
+                    if next_rec > now_ns:
+                        now_ns = next_rec
+                    e_cl = now_ns
+                    if e_cl < open_start_ns:
+                        e_cl = open_start_ns
+                    if e_cl > day_end_ns:
+                        e_cl = day_end_ns
+                    if e_cl > open_start_ns:
+                        if n_out >= max_win:
+                            raise ValueError("max_win exceeded in causal isolator kernel")
+                        out_start[n_out] = open_start_ns
+                        out_end[n_out] = e_cl
+                        out_rec_obs[n_out] = rec_obs_ns
+                        n_out += 1
+                    is_open = False
+                    has_rec_buf = False
+                    rec_obs_ns = np.int64(-1)
+            if target > now_ns:
+                now_ns = target
+
+            # Process selected event
+            if src == 0:
+                code = bg_meta_code[i_bgm]
+                i_bgm += 1
+                if code == 1 or code == 2:
+                    bitget_meta_outage = True
+                    bitget_book_anchor_valid = False
+                    t_cl = w_min
+                    if t_cl < day_start_ns:
+                        t_cl = day_start_ns
+                    if t_cl > day_end_ns:
+                        t_cl = day_end_ns
+                    if not is_open:
+                        is_open = True
+                        open_start_ns = t_cl
+                        open_only_planned = True
+                        open_only_binance = True
+                    if code == 2:
+                        open_only_planned = False
+                    open_only_binance = False
+                    has_rec_buf = False
+                    rec_obs_ns = np.int64(-1)
+                elif code == 3:
+                    bitget_meta_outage = False
+                    if bitget_book_anchor_valid and (not bitget_books50_stale) and (not bitget_books50_silent):
+                        active = (
+                            bitget_meta_outage
+                            or (seen_first_b50 and not bitget_book_anchor_valid)
+                            or bitget_books50_stale
+                            or bitget_books50_silent
+                            or binance_meta_outage
+                        )
+                        if is_open and (not active):
+                            if not ((not open_only_binance) and bitget_books1_stale and last_books1_stale_ns >= open_start_ns):
+                                if not has_rec_buf:
+                                    buf_ns = planned_recovery_ns if open_only_planned else unplanned_recovery_ns
+                                    rec_obs_ns = w_min
+                                    r_end = w_min + buf_ns
+                                    if r_end > day_end_ns:
+                                        r_end = day_end_ns
+                                    rec_buf_end_ns = r_end
+                                    has_rec_buf = True
+                                    if rec_buf_end_ns <= w_min:
+                                        if w_min > open_start_ns:
+                                            out_start[n_out] = open_start_ns
+                                            out_end[n_out] = w_min
+                                            out_rec_obs[n_out] = rec_obs_ns
+                                            n_out += 1
+                                        is_open = False
+                                        has_rec_buf = False
+                                        rec_obs_ns = np.int64(-1)
+
+            elif src == 1:
+                code = bn_meta_code[i_bnm]
+                i_bnm += 1
+                if code == 1 or code == 2:
+                    binance_meta_outage = True
+                    t_cl = w_min
+                    if t_cl < day_start_ns:
+                        t_cl = day_start_ns
+                    if t_cl > day_end_ns:
+                        t_cl = day_end_ns
+                    if not is_open:
+                        is_open = True
+                        open_start_ns = t_cl
+                        open_only_planned = True
+                        open_only_binance = True
+                    if code == 1:
+                        open_only_planned = False
+                    has_rec_buf = False
+                    rec_obs_ns = np.int64(-1)
+                elif code == 3:
+                    binance_meta_outage = False
+                    active = (
+                        bitget_meta_outage
+                        or (seen_first_b50 and not bitget_book_anchor_valid)
+                        or bitget_books50_stale
+                        or bitget_books50_silent
+                        or binance_meta_outage
+                    )
+                    if is_open and (not active):
+                        if not ((not open_only_binance) and bitget_books1_stale and last_books1_stale_ns >= open_start_ns):
+                            if not has_rec_buf:
+                                buf_ns = planned_recovery_ns if open_only_planned else unplanned_recovery_ns
+                                rec_obs_ns = w_min
+                                r_end = w_min + buf_ns
+                                if r_end > day_end_ns:
+                                    r_end = day_end_ns
+                                rec_buf_end_ns = r_end
+                                has_rec_buf = True
+                                if rec_buf_end_ns <= w_min:
+                                    if w_min > open_start_ns:
+                                        out_start[n_out] = open_start_ns
+                                        out_end[n_out] = w_min
+                                        out_rec_obs[n_out] = rec_obs_ns
+                                        n_out += 1
+                                    is_open = False
+                                    has_rec_buf = False
+                                    rec_obs_ns = np.int64(-1)
+
+            elif src == 2 or src == 3 or src == 4:
+                last_b50_consumed_w = w_min
+                if src == 2:
+                    ex_ns = t50_ex[i_t50]
+                    is_val = t50_valid[i_t50] != 0
+                    ex_known = True
+                    i_t50 += 1
+                elif src == 3:
+                    ex_ns = h50_ex[i_h50]
+                    is_val = True
+                    ex_known = True
+                    i_h50 += 1
+                else:
+                    ex_ns = w_min
+                    is_val = True
+                    ex_known = False
+                    i_e50 += 1
+
+                seen_first_b50 = True
+                has_last_b50 = True
+                last_b50_local_ns = w_min
+                bitget_books50_silent = False
+                if not ex_known:
+                    if is_open and (not open_only_binance):
+                        diag_b50_unk_open += 1
+                else:
+                    lag_ns = w_min - ex_ns
+                    if not is_val:
+                        bitget_book_anchor_valid = False
+                        t_cl = w_min
+                        if t_cl < day_start_ns:
+                            t_cl = day_start_ns
+                        if t_cl > day_end_ns:
+                            t_cl = day_end_ns
+                        if not is_open:
+                            is_open = True
+                            open_start_ns = t_cl
+                            open_only_planned = True
+                            open_only_binance = True
+                        open_only_planned = False
+                        open_only_binance = False
+                        has_rec_buf = False
+                        rec_obs_ns = np.int64(-1)
+                    else:
+                        bitget_book_anchor_valid = True
+                        if bitget_meta_outage:
+                            bitget_meta_outage = False
+                        if lag_ns >= stale_lag_ns:
+                            bitget_books50_stale = True
+                            t_cl = w_min
+                            if t_cl < day_start_ns:
+                                t_cl = day_start_ns
+                            if t_cl > day_end_ns:
+                                t_cl = day_end_ns
+                            if not is_open:
+                                is_open = True
+                                open_start_ns = t_cl
+                                open_only_planned = True
+                                open_only_binance = True
+                            open_only_planned = False
+                            open_only_binance = False
+                            has_rec_buf = False
+                            rec_obs_ns = np.int64(-1)
+                        else:
+                            try_rec = False
+                            if bitget_books50_stale:
+                                if lag_ns <= fresh_lag_ns:
+                                    bitget_books50_stale = False
+                                    try_rec = True
+                            elif is_open and (not open_only_binance):
+                                if lag_ns <= fresh_lag_ns:
+                                    try_rec = True
+                            if try_rec and is_open:
+                                active = (
+                                    bitget_meta_outage
+                                    or (seen_first_b50 and not bitget_book_anchor_valid)
+                                    or bitget_books50_stale
+                                    or bitget_books50_silent
+                                    or binance_meta_outage
+                                )
+                                if not active:
+                                    if not ((not open_only_binance) and bitget_books1_stale and last_books1_stale_ns >= open_start_ns):
+                                        if not has_rec_buf:
+                                            buf_ns = planned_recovery_ns if open_only_planned else unplanned_recovery_ns
+                                            rec_obs_ns = w_min
+                                            r_end = w_min + buf_ns
+                                            if r_end > day_end_ns:
+                                                r_end = day_end_ns
+                                            rec_buf_end_ns = r_end
+                                            has_rec_buf = True
+                                            if rec_buf_end_ns <= w_min:
+                                                if w_min > open_start_ns:
+                                                    out_start[n_out] = open_start_ns
+                                                    out_end[n_out] = w_min
+                                                    out_rec_obs[n_out] = rec_obs_ns
+                                                    n_out += 1
+                                                is_open = False
+                                                has_rec_buf = False
+                                                rec_obs_ns = np.int64(-1)
+
+            else:
+                last_b1_consumed_w = w_min
+                if src == 5:
+                    ex_ns = t1_ex[i_t1]
+                    is_val = t1_valid[i_t1] != 0
+                    i_t1 += 1
+                else:
+                    ex_ns = l1_ex[i_l1]
+                    is_val = True
+                    i_l1 += 1
+
+                if has_last_b1 and (w_min - last_b1_local_ns >= books50_silent_timeout_ns):
+                    diag_b1_only_sil += 1
+                has_last_b1 = True
+                last_b1_local_ns = w_min
+                lag_ns = w_min - ex_ns
+                if (not is_val) or lag_ns >= stale_lag_ns:
+                    bitget_books1_stale = True
+                    last_books1_stale_ns = w_min
+                    if is_open and (not open_only_binance) and has_rec_buf:
+                        diag_b1_cancel_rec += 1
+                        open_only_planned = False
+                        has_rec_buf = False
+                        rec_obs_ns = np.int64(-1)
+                elif lag_ns <= fresh_lag_ns:
+                    if bitget_books1_stale:
+                        bitget_books1_stale = False
+                        active = (
+                            bitget_meta_outage
+                            or (seen_first_b50 and not bitget_book_anchor_valid)
+                            or bitget_books50_stale
+                            or bitget_books50_silent
+                            or binance_meta_outage
+                        )
+                        if is_open and (not active):
+                            if not ((not open_only_binance) and bitget_books1_stale and last_books1_stale_ns >= open_start_ns):
+                                if not has_rec_buf:
+                                    buf_ns = planned_recovery_ns if open_only_planned else unplanned_recovery_ns
+                                    rec_obs_ns = w_min
+                                    r_end = w_min + buf_ns
+                                    if r_end > day_end_ns:
+                                        r_end = day_end_ns
+                                    rec_buf_end_ns = r_end
+                                    has_rec_buf = True
+                                    if rec_buf_end_ns <= w_min:
+                                        if w_min > open_start_ns:
+                                            out_start[n_out] = open_start_ns
+                                            out_end[n_out] = w_min
+                                            out_rec_obs[n_out] = rec_obs_ns
+                                            n_out += 1
+                                        is_open = False
+                                        has_rec_buf = False
+                                        rec_obs_ns = np.int64(-1)
+
+        # Advance to eff_end
+        target = eff_end
+        while True:
+            has_to = False
+            next_to = INF
+            if seen_first_b50 and has_last_b50 and not bitget_books50_silent:
+                cand = last_b50_local_ns + books50_silent_timeout_ns
+                if cand <= target:
+                    has_to = True
+                    next_to = cand
+            has_rec = False
+            next_rec = INF
+            if is_open and has_rec_buf and rec_buf_end_ns <= target:
+                has_rec = True
+                next_rec = rec_buf_end_ns
+            if (not has_to) and (not has_rec):
+                break
+            if has_to and ((not has_rec) or next_to <= next_rec):
+                if next_to > now_ns:
+                    now_ns = next_to
+                bitget_books50_silent = True
+                t_cl = now_ns
+                if t_cl < day_start_ns:
+                    t_cl = day_start_ns
+                if t_cl > day_end_ns:
+                    t_cl = day_end_ns
+                if not is_open:
+                    is_open = True
+                    open_start_ns = t_cl
+                    open_only_planned = True
+                    open_only_binance = True
+                open_only_planned = False
+                open_only_binance = False
+                has_rec_buf = False
+                rec_obs_ns = np.int64(-1)
+            else:
+                if next_rec > now_ns:
+                    now_ns = next_rec
+                e_cl = now_ns
+                if e_cl < open_start_ns:
+                    e_cl = open_start_ns
+                if e_cl > day_end_ns:
+                    e_cl = day_end_ns
+                if e_cl > open_start_ns:
+                    out_start[n_out] = open_start_ns
+                    out_end[n_out] = e_cl
+                    out_rec_obs[n_out] = rec_obs_ns
+                    n_out += 1
+                is_open = False
+                has_rec_buf = False
+                rec_obs_ns = np.int64(-1)
+        if target > now_ns:
+            now_ns = target
+
+        if is_open and open_start_ns < eff_end:
+            e_cl = eff_end
+            if has_rec_buf and rec_buf_end_ns < e_cl:
+                e_cl = rec_buf_end_ns
+            if e_cl > open_start_ns:
+                out_start[n_out] = open_start_ns
+                out_end[n_out] = e_cl
+                out_rec_obs[n_out] = rec_obs_ns
+                n_out += 1
+
+        return (
+            out_start[:n_out],
+            out_end[:n_out],
+            out_rec_obs[:n_out],
+            is_open,
+            diag_b1_only_sil,
+            diag_b50_unk_open,
+            diag_b1_cancel_rec,
+        )
+
+    return _run_kernel
+
+
+_CACHED_NUMBA_ISOLATOR = None
+
+
+def _prepare_full_cache_stream_arrays(
+    *,
+    stream_report: dict[str, Any],
+    hbt_books50_local_ns: Any,
+    hbt_books50_exch_ns: Any,
+    edges_local_ts_ns: Any,
+    l1_local_ts_ns: Any,
+    l1_exch_ts_ns: Any,
+    binance_stream_report: dict[str, Any] | None = None,
+    date_utc: str | None = None,
+    extra_meta_events: list[dict[str, Any]] | None = None,
+    extra_binance_events: list[dict[str, Any]] | None = None,
+    cutoff_ns: int | None = None,
+) -> dict[str, Any]:
+    """Prepare strictly sorted per-source streams (optionally truncated at `cutoff_ns`)."""
+    telem = stream_report.get("causal_feed_telemetry") or {}
+
+    bg_meta = [
+        {
+            "wall_ns": int(m["wall_ns"]),
+            "event": str(m["event"]),
+            "planned": bool(m.get("planned", False)),
+            "reason": str(m.get("reason", "")),
+        }
+        for m in (telem.get("meta_events") or ())
+        if cutoff_ns is None or int(m["wall_ns"]) <= int(cutoff_ns)
+    ]
+    if extra_meta_events:
+        for m in extra_meta_events:
+            if cutoff_ns is None or int(m["wall_ns"]) <= int(cutoff_ns):
+                bg_meta.append({
+                    "wall_ns": int(m["wall_ns"]),
+                    "event": str(m["event"]),
+                    "planned": bool(m.get("planned", False)),
+                    "reason": str(m.get("reason", "")),
+                })
+    bg_meta.sort(key=lambda x: x["wall_ns"])
+
+    bn_meta = extract_binance_causal_meta_events(binance_stream_report, date_utc=date_utc)
+    if extra_binance_events:
+        bn_meta = list(bn_meta) + list(extra_binance_events)
+    if cutoff_ns is not None:
+        bn_meta = [m for m in bn_meta if int(m["wall_ns"]) <= int(cutoff_ns)]
+    bn_meta.sort(key=lambda x: (int(x["wall_ns"]), int(x.get("_prio", 1))))
+
+    t50: list[tuple[int, int, bool, bool]] = []
+    t1: list[tuple[int, int, bool]] = []
+    for fe in telem.get("feed_events") or ():
+        w = int(fe["wall_ns"])
+        if cutoff_ns is not None and w > int(cutoff_ns):
+            continue
+        ch = str(fe.get("channel") or "")
+        if ch == "books50":
+            t50.append((w, int(fe["exch_ts_ns"]), bool(fe.get("valid", True)), bool(fe.get("is_reanchor", False))))
+        elif ch == "books1":
+            t1.append((w, int(fe["exch_ts_ns"]), bool(fe.get("valid", True))))
+    t50.sort(key=lambda x: x[0])
+    t1.sort(key=lambda x: x[0])
+
+    # Slice arrays without copying unless needed
+    def _trunc_pair(a_w: Any, a_ex: Any):
+        n = len(a_w)
+        if cutoff_ns is None or n == 0:
+            return a_w, a_ex
+        if hasattr(a_w, "dtype"):
+            import numpy as np
+            end = int(np.searchsorted(a_w, int(cutoff_ns), side="right"))
+            return a_w[:end], a_ex[:end]
+        out_w, out_ex = [], []
+        c = int(cutoff_ns)
+        for w, ex in zip(a_w, a_ex):
+            if int(w) <= c:
+                out_w.append(int(w))
+                out_ex.append(int(ex))
+        return out_w, out_ex
+
+    def _trunc_single(a_w: Any):
+        n = len(a_w)
+        if cutoff_ns is None or n == 0:
+            return a_w
+        if hasattr(a_w, "dtype"):
+            import numpy as np
+            end = int(np.searchsorted(a_w, int(cutoff_ns), side="right"))
+            return a_w[:end]
+        c = int(cutoff_ns)
+        return [int(w) for w in a_w if int(w) <= c]
+
+    h50_w, h50_ex = _trunc_pair(hbt_books50_local_ns, hbt_books50_exch_ns)
+    e50_w = _trunc_single(edges_local_ts_ns)
+    l1_w, l1_ex = _trunc_pair(l1_local_ts_ns, l1_exch_ts_ns)
+
+    return {
+        "bg_meta": bg_meta,
+        "bn_meta": bn_meta,
+        "t50": t50,
+        "t1": t1,
+        "h50_w": h50_w,
+        "h50_ex": h50_ex,
+        "e50_w": e50_w,
+        "l1_w": l1_w,
+        "l1_ex": l1_ex,
+    }
+
+
+def replay_causal_isolator_from_full_cache(
+    *,
+    stream_report: dict[str, Any],
+    hbt_books50_local_ns: Any,
+    hbt_books50_exch_ns: Any,
+    edges_local_ts_ns: Any,
+    l1_local_ts_ns: Any,
+    l1_exch_ts_ns: Any,
+    day_start_ns: int,
+    day_end_ns: int,
+    binance_stream_report: dict[str, Any] | None = None,
+    date_utc: str | None = None,
+    books50_silent_timeout_ns: int = DEFAULT_BOOKS50_SILENT_TIMEOUT_NS,
+    stale_lag_ns: int = DEFAULT_STALE_LAG_NS,
+    fresh_lag_ns: int = DEFAULT_FRESH_LAG_NS,
+    unplanned_recovery_ns: int = DEFAULT_UNPLANNED_RECOVERY_NS,
+    planned_recovery_ns: int = DEFAULT_PLANNED_RECOVERY_NS,
+    order_entry_latency_ns: int = 1_000_000,
+    cutoff_ns: int | None = None,
+    extra_meta_events: list[dict[str, Any]] | None = None,
+    extra_binance_events: list[dict[str, Any]] | None = None,
+) -> tuple[list[tuple[int, int]], list[dict[str, Any]], BitgetCausalExecutionIsolator, dict[str, Any]]:
+    """Zero-lookahead full-cache Class A reference path (Section 2.1).
+
+    Directly merges ALL frames from:
+      - `stream_report["causal_feed_telemetry"]["meta_events"]`
+      - `binance_stream_report["gaps"]` / `local_loss` (real observable `GAP_START`/`GAP_END`)
+      - `stream_report["causal_feed_telemetry"]["feed_events"]` (`books50` & `books1`)
+      - `follower_l2_hbt` depth frames (true `(local_ts, exch_ts)` of every non-identical `books50` frame)
+      - `follower_l2_edges` (ONLY for zero-diff identical frames absent from HBT & telemetry,
+        passed with `exch_ts_known=False` so zero-lag approximation is NEVER used!)
+      - FULL `follower_l1_bbo` (ALL `books1` frames, ZERO 200ms downsampling, ZERO `i+1` lookahead!)
+    """
+    prep = _prepare_full_cache_stream_arrays(
+        stream_report=stream_report,
+        hbt_books50_local_ns=hbt_books50_local_ns,
+        hbt_books50_exch_ns=hbt_books50_exch_ns,
+        edges_local_ts_ns=edges_local_ts_ns,
+        l1_local_ts_ns=l1_local_ts_ns,
+        l1_exch_ts_ns=l1_exch_ts_ns,
+        binance_stream_report=binance_stream_report,
+        date_utc=date_utc,
+        extra_meta_events=extra_meta_events,
+        extra_binance_events=extra_binance_events,
+        cutoff_ns=cutoff_ns,
+    )
+    iso = BitgetCausalExecutionIsolator(
+        day_start_ns=day_start_ns,
+        day_end_ns=day_end_ns,
+        books50_silent_timeout_ns=books50_silent_timeout_ns,
+        stale_lag_ns=stale_lag_ns,
+        fresh_lag_ns=fresh_lag_ns,
+        unplanned_recovery_ns=unplanned_recovery_ns,
+        planned_recovery_ns=planned_recovery_ns,
+        order_entry_latency_ns=order_entry_latency_ns,
+    )
+
+    bg_meta = prep["bg_meta"]
+    bn_meta = prep["bn_meta"]
+    t50 = prep["t50"]
+    t1 = prep["t1"]
+    h50_w, h50_ex = prep["h50_w"], prep["h50_ex"]
+    e50_w = prep["e50_w"]
+    l1_w, l1_ex = prep["l1_w"], prep["l1_ex"]
+
+    # Convert numpy arrays to Python lists once for fast pure-Python indexing (avoiding per-element numpy scalar boxing)
+    if hasattr(h50_w, "tolist"):
+        h50_w = h50_w.tolist()
+        h50_ex = h50_ex.tolist()
+    if hasattr(e50_w, "tolist"):
+        e50_w = e50_w.tolist()
+    if hasattr(l1_w, "tolist"):
+        l1_w = l1_w.tolist()
+        l1_ex = l1_ex.tolist()
+
+    eff_end = min(int(day_end_ns), int(cutoff_ns)) if cutoff_ns is not None else int(day_end_ns)
+    INF = 9_000_000_000_000_000_000
+
+    i_bgm, n_bgm = 0, len(bg_meta)
+    i_bnm, n_bnm = 0, len(bn_meta)
+    i_t50, n_t50 = 0, len(t50)
+    i_h50, n_h50 = 0, len(h50_w)
+    i_e50, n_e50 = 0, len(e50_w)
+    i_t1, n_t1 = 0, len(t1)
+    i_l1, n_l1 = 0, len(l1_w)
+
+    while i_bgm < n_bgm and bg_meta[i_bgm]["wall_ns"] < day_start_ns:
+        i_bgm += 1
+    while i_bnm < n_bnm and int(bn_meta[i_bnm]["wall_ns"]) < day_start_ns:
+        i_bnm += 1
+    while i_t50 < n_t50 and t50[i_t50][0] < day_start_ns:
+        i_t50 += 1
+    while i_h50 < n_h50 and h50_w[i_h50] < day_start_ns:
+        i_h50 += 1
+    while i_e50 < n_e50 and e50_w[i_e50] < day_start_ns:
+        i_e50 += 1
+    while i_t1 < n_t1 and t1[i_t1][0] < day_start_ns:
+        i_t1 += 1
+    while i_l1 < n_l1 and l1_w[i_l1] < day_start_ns:
+        i_l1 += 1
+
+    last_b50_w = -1
+    last_b1_w = -1
+    counts = {
+        "bitget_meta_events": 0,
+        "binance_meta_events": 0,
+        "telemetry_books50_frames": 0,
+        "hbt_books50_frames": 0,
+        "edges_zero_diff_fallback_frames": 0,
+        "telemetry_books1_frames": 0,
+        "l1_books1_frames": 0,
+    }
+
+    while True:
+        w_min = INF
+        p_min = 99
+        src = -1
+
+        if i_bgm < n_bgm:
+            w = bg_meta[i_bgm]["wall_ns"]
+            if w <= eff_end and (w < w_min or (w == w_min and 1 < p_min)):
+                w_min, p_min, src = w, 1, 0
+        if i_bnm < n_bnm:
+            w = int(bn_meta[i_bnm]["wall_ns"])
+            pr = int(bn_meta[i_bnm].get("_prio", 1))
+            if w <= eff_end and (w < w_min or (w == w_min and pr < p_min)):
+                w_min, p_min, src = w, pr, 1
+        if i_t50 < n_t50:
+            w = t50[i_t50][0]
+            if w <= eff_end and (w < w_min or (w == w_min and 2 < p_min)):
+                w_min, p_min, src = w, 2, 2
+        if i_h50 < n_h50:
+            w = h50_w[i_h50]
+            if w <= eff_end and (w < w_min or (w == w_min and 2 < p_min)):
+                w_min, p_min, src = w, 2, 3
+        if i_e50 < n_e50:
+            w = e50_w[i_e50]
+            if w <= eff_end and (w < w_min or (w == w_min and 2 < p_min)):
+                w_min, p_min, src = w, 2, 4
+        if i_t1 < n_t1:
+            w = t1[i_t1][0]
+            if w <= eff_end and (w < w_min or (w == w_min and 3 < p_min)):
+                w_min, p_min, src = w, 3, 5
+        if i_l1 < n_l1:
+            w = l1_w[i_l1]
+            if w <= eff_end and (w < w_min or (w == w_min and 3 < p_min)):
+                w_min, p_min, src = w, 3, 6
+
+        if src < 0:
+            break
+
+        if src == 3 and w_min == last_b50_w:
+            i_h50 += 1
+            continue
+        if src == 4 and w_min == last_b50_w:
+            i_e50 += 1
+            continue
+        if src == 6 and w_min == last_b1_w:
+            i_l1 += 1
+            continue
+
+        if src == 0:
+            m = bg_meta[i_bgm]
+            i_bgm += 1
+            counts["bitget_meta_events"] += 1
+            iso.on_bitget_meta(w_min, m["event"], planned=m["planned"], reason=m["reason"])
+        elif src == 1:
+            m = bn_meta[i_bnm]
+            i_bnm += 1
+            counts["binance_meta_events"] += 1
+            iso.on_binance_meta(
+                w_min, str(m["event"]),
+                channel=str(m.get("channel", "ALL")),
+                planned=bool(m.get("planned", False)),
+                reason=str(m.get("reason", "")),
+            )
+        elif src == 2:
+            _, ex_ns, val, is_re = t50[i_t50]
+            i_t50 += 1
+            last_b50_w = w_min
+            counts["telemetry_books50_frames"] += 1
+            iso.on_books50_frame(w_min, ex_ns, valid=val, is_reanchor=is_re, exch_ts_known=True)
+        elif src == 3:
+            ex_ns = h50_ex[i_h50]
+            i_h50 += 1
+            last_b50_w = w_min
+            counts["hbt_books50_frames"] += 1
+            iso.on_books50_frame(w_min, ex_ns, valid=True, is_reanchor=False, exch_ts_known=True)
+        elif src == 4:
+            i_e50 += 1
+            last_b50_w = w_min
+            counts["edges_zero_diff_fallback_frames"] += 1
+            iso.on_books50_frame(w_min, w_min, valid=True, is_reanchor=False, exch_ts_known=False)
+        elif src == 5:
+            _, ex_ns, val = t1[i_t1]
+            i_t1 += 1
+            last_b1_w = w_min
+            counts["telemetry_books1_frames"] += 1
+            iso.on_books1_frame(w_min, ex_ns, valid=val)
+        else:
+            ex_ns = l1_ex[i_l1]
+            i_l1 += 1
+            last_b1_w = w_min
+            counts["l1_books1_frames"] += 1
+            iso.on_books1_frame(w_min, ex_ns, valid=True)
+
+    if cutoff_ns is not None:
+        iso.advance_to(int(cutoff_ns))
+        tuples, recs = iso.snapshot_intervals(int(cutoff_ns))
+    else:
+        tuples, recs = iso.finalize()
+
+    stats = {
+        **counts,
+        "diagnostic_books1_only_silences": iso.diagnostic_books1_only_silences,
+        "diagnostic_books50_unknown_exch_in_open_window": iso.diagnostic_books50_unknown_exch_in_open_window,
+        "diagnostic_books50_lag_100_to_500ms_count": iso.diagnostic_books50_lag_100_to_500ms_count,
+        "diagnostic_books50_lag_gt_fresh_during_recovery": iso.diagnostic_books50_lag_gt_fresh_during_recovery,
+        "diagnostic_books1_stale_cancelled_recovery": iso.diagnostic_books1_stale_cancelled_recovery,
+        "diagnostic_recovery_cancellations": iso.diagnostic_recovery_cancellations,
+    }
+    return tuples, recs, iso, stats
+
+
+def _run_numba_full_cache_isolator_on_prep(
+    prep: dict[str, Any],
+    *,
+    day_start_ns: int,
+    day_end_ns: int,
+    cutoff_ns: int | None,
+    books50_silent_timeout_ns: int,
+    stale_lag_ns: int,
+    fresh_lag_ns: int,
+    unplanned_recovery_ns: int,
+    planned_recovery_ns: int,
+) -> tuple[list[tuple[int, int]], list[int], bool, dict[str, int]]:
+    global _CACHED_NUMBA_ISOLATOR
+    import numpy as np
+
+    if _CACHED_NUMBA_ISOLATOR is None:
+        _CACHED_NUMBA_ISOLATOR = _compile_numba_full_cache_isolator()
+
+    def _bg_code(m: dict[str, Any]) -> int:
+        ev = str(m["event"])
+        pl = bool(m.get("planned", False))
+        if ev in ("GAP_START", "LOCAL_LOSS", "DEPTH_UNAVAILABLE") or (ev == "SWITCH" and not pl):
+            return 1 if (pl and ev == "DEPTH_UNAVAILABLE") else 2
+        if ev == "DEPTH_RECOVERED":
+            return 3
+        return 4
+
+    def _bn_code(m: dict[str, Any]) -> int:
+        ch = str(m.get("channel") or "ALL")
+        if ch not in ("bookTicker", "book_ticker", "@bookTicker", "bbo", "ALL"):
+            return 0
+        ev = str(m["event"])
+        pl = bool(m.get("planned", False))
+        if ev in ("GAP_START", "LOCAL_LOSS") or (ev == "SWITCH" and not pl):
+            return 2 if pl else 1
+        if ev in ("GAP_END", "RECOVERED"):
+            return 3
+        return 0
+
+    bg_meta = prep["bg_meta"]
+    bn_meta = [m for m in prep["bn_meta"] if _bn_code(m) != 0]
+    t50 = prep["t50"]
+    t1 = prep["t1"]
+
+    bg_meta_w = np.asarray([m["wall_ns"] for m in bg_meta], dtype=np.int64)
+    bg_meta_c = np.asarray([_bg_code(m) for m in bg_meta], dtype=np.int8)
+    bn_meta_w = np.asarray([int(m["wall_ns"]) for m in bn_meta], dtype=np.int64)
+    bn_meta_c = np.asarray([_bn_code(m) for m in bn_meta], dtype=np.int8)
+    t50_w = np.asarray([x[0] for x in t50], dtype=np.int64)
+    t50_ex = np.asarray([x[1] for x in t50], dtype=np.int64)
+    t50_val = np.asarray([1 if x[2] else 0 for x in t50], dtype=np.int8)
+    t50_re = np.asarray([1 if x[3] else 0 for x in t50], dtype=np.int8)
+    h50_w = np.asarray(prep["h50_w"], dtype=np.int64)
+    h50_ex = np.asarray(prep["h50_ex"], dtype=np.int64)
+    e50_w = np.asarray(prep["e50_w"], dtype=np.int64)
+    t1_w = np.asarray([x[0] for x in t1], dtype=np.int64)
+    t1_ex = np.asarray([x[1] for x in t1], dtype=np.int64)
+    t1_val = np.asarray([1 if x[2] else 0 for x in t1], dtype=np.int8)
+    l1_w = np.asarray(prep["l1_w"], dtype=np.int64)
+    l1_ex = np.asarray(prep["l1_ex"], dtype=np.int64)
+
+    os_, oe_, orec_, is_op, d_b1s, d_unk, d_b1c = _CACHED_NUMBA_ISOLATOR(
+        np.int64(day_start_ns),
+        np.int64(day_end_ns),
+        np.int64(-1 if cutoff_ns is None else int(cutoff_ns)),
+        np.int64(books50_silent_timeout_ns),
+        np.int64(stale_lag_ns),
+        np.int64(fresh_lag_ns),
+        np.int64(unplanned_recovery_ns),
+        np.int64(planned_recovery_ns),
+        bg_meta_w, bg_meta_c,
+        bn_meta_w, bn_meta_c,
+        t50_w, t50_ex, t50_val, t50_re,
+        h50_w, h50_ex,
+        e50_w,
+        t1_w, t1_ex, t1_val,
+        l1_w, l1_ex,
+    )
+    tuples = [(int(s), int(e)) for s, e in zip(os_.tolist(), oe_.tolist())]
+    rec_obs = [int(x) for x in orec_.tolist()]
+    return tuples, rec_obs, bool(is_op), {
+        "diagnostic_books1_only_silences": int(d_b1s),
+        "diagnostic_books50_unknown_exch_in_open_window": int(d_unk),
+        "diagnostic_books1_stale_cancelled_recovery": int(d_b1c),
+    }
+
+
+def verify_end_to_end_causal_prefix_invariance(
+    *,
+    stream_report: dict[str, Any],
+    hbt_books50_local_ns: Any,
+    hbt_books50_exch_ns: Any,
+    edges_local_ts_ns: Any,
+    l1_local_ts_ns: Any,
+    l1_exch_ts_ns: Any,
+    cutoffs_ns: list[int],
+    day_start_ns: int,
+    day_end_ns: int,
+    binance_stream_report: dict[str, Any] | None = None,
+    date_utc: str | None = None,
+    books50_silent_timeout_ns: int = DEFAULT_BOOKS50_SILENT_TIMEOUT_NS,
+    stale_lag_ns: int = DEFAULT_STALE_LAG_NS,
+    fresh_lag_ns: int = DEFAULT_FRESH_LAG_NS,
+    unplanned_recovery_ns: int = DEFAULT_UNPLANNED_RECOVERY_NS,
+    planned_recovery_ns: int = DEFAULT_PLANNED_RECOVERY_NS,
+    test_future_append_perturbation: bool = True,
+    use_numba_if_available: bool = True,
+) -> dict[str, Any]:
+    """End-to-end causal prefix-invariance proof covering BOTH event construction AND state machine.
+
+    For EVERY cutoff `T`:
+      1. Physically truncates ALL raw cache inputs (`hbt`, `edges`, `l1`, `meta_events`,
+         `feed_events`, `binance_stream_report`) strictly at `<= T`, runs full construction +
+         state machine from scratch, and asserts exact match to `full_tuples` clamped to `<= T`.
+      2. When `test_future_append_perturbation=True`, ALSO appends adversarial synthetic future
+         events after `T` (e.g. `T + 1ms` fake `GAP_START`, fake stale `books50` with 5s lag,
+         fake fresh `books50` with 0ms lag, fake invalid `books1`), runs full construction +
+         state machine over the perturbed full cache, and asserts intervals `<= T` are STILL
+         100% invariant!
+    """
+    full_tuples, full_recs, full_iso, full_stats = replay_causal_isolator_from_full_cache(
+        stream_report=stream_report,
+        hbt_books50_local_ns=hbt_books50_local_ns,
+        hbt_books50_exch_ns=hbt_books50_exch_ns,
+        edges_local_ts_ns=edges_local_ts_ns,
+        l1_local_ts_ns=l1_local_ts_ns,
+        l1_exch_ts_ns=l1_exch_ts_ns,
+        day_start_ns=day_start_ns,
+        day_end_ns=day_end_ns,
+        binance_stream_report=binance_stream_report,
+        date_utc=date_utc,
+        books50_silent_timeout_ns=books50_silent_timeout_ns,
+        stale_lag_ns=stale_lag_ns,
+        fresh_lag_ns=fresh_lag_ns,
+        unplanned_recovery_ns=unplanned_recovery_ns,
+        planned_recovery_ns=planned_recovery_ns,
+    )
+
+    has_numba = False
+    if use_numba_if_available:
+        try:
+            import numpy as np  # noqa: F401
+            import numba  # noqa: F401
+            has_numba = True
+        except ImportError:
+            has_numba = False
+
+    numba_parity_verified = False
+    if has_numba:
+        prep_full = _prepare_full_cache_stream_arrays(
+            stream_report=stream_report,
+            hbt_books50_local_ns=hbt_books50_local_ns,
+            hbt_books50_exch_ns=hbt_books50_exch_ns,
+            edges_local_ts_ns=edges_local_ts_ns,
+            l1_local_ts_ns=l1_local_ts_ns,
+            l1_exch_ts_ns=l1_exch_ts_ns,
+            binance_stream_report=binance_stream_report,
+            date_utc=date_utc,
+            cutoff_ns=None,
+        )
+        nb_full, nb_recs, _, nb_diag = _run_numba_full_cache_isolator_on_prep(
+            prep_full,
+            day_start_ns=day_start_ns,
+            day_end_ns=day_end_ns,
+            cutoff_ns=None,
+            books50_silent_timeout_ns=books50_silent_timeout_ns,
+            stale_lag_ns=stale_lag_ns,
+            fresh_lag_ns=fresh_lag_ns,
+            unplanned_recovery_ns=unplanned_recovery_ns,
+            planned_recovery_ns=planned_recovery_ns,
+        )
+        py_recs = [(-1 if r["recovery_observed_ns"] is None else int(r["recovery_observed_ns"])) for r in full_recs]
+        if nb_full != full_tuples or nb_recs != py_recs:
+            raise AssertionError(
+                f"Numba vs Python full-cache isolator mismatch: nb={nb_full} vs py={full_tuples}; "
+                f"nb_rec={nb_recs} vs py_rec={py_recs}"
+            )
+        if nb_diag["diagnostic_books1_only_silences"] != full_iso.diagnostic_books1_only_silences:
+            raise AssertionError(f"Numba vs Python books1_only_silences mismatch: {nb_diag}")
+        if nb_diag["diagnostic_books50_unknown_exch_in_open_window"] != full_iso.diagnostic_books50_unknown_exch_in_open_window:
+            raise AssertionError(f"Numba vs Python unknown_exch mismatch: {nb_diag}")
+        if nb_diag["diagnostic_books1_stale_cancelled_recovery"] != full_iso.diagnostic_books1_stale_cancelled_recovery:
+            raise AssertionError(f"Numba vs Python books1_cancel mismatch: {nb_diag}")
+        numba_parity_verified = True
+
+    checked = 0
+    future_perturbed_checked = 0
+    for cut in cutoffs_ns:
+        c = int(cut)
+        expected = merge_disjoint_intervals(full_tuples, clamp_start_ns=day_start_ns, clamp_end_ns=c)
+        if has_numba:
+            import numpy as np
+            prep_c = _prepare_full_cache_stream_arrays(
+                stream_report=stream_report,
+                hbt_books50_local_ns=hbt_books50_local_ns,
+                hbt_books50_exch_ns=hbt_books50_exch_ns,
+                edges_local_ts_ns=edges_local_ts_ns,
+                l1_local_ts_ns=l1_local_ts_ns,
+                l1_exch_ts_ns=l1_exch_ts_ns,
+                binance_stream_report=binance_stream_report,
+                date_utc=date_utc,
+                cutoff_ns=c,
+            )
+            pref_tuples, _, _, _ = _run_numba_full_cache_isolator_on_prep(
+                prep_c,
+                day_start_ns=day_start_ns,
+                day_end_ns=day_end_ns,
+                cutoff_ns=c,
+                books50_silent_timeout_ns=books50_silent_timeout_ns,
+                stale_lag_ns=stale_lag_ns,
+                fresh_lag_ns=fresh_lag_ns,
+                unplanned_recovery_ns=unplanned_recovery_ns,
+                planned_recovery_ns=planned_recovery_ns,
+            )
+            if pref_tuples != expected:
+                raise AssertionError(
+                    f"END-TO-END PREFIX INVARIANCE VIOLATED (truncated) at cutoff={c}: "
+                    f"prefix={pref_tuples} != expected={expected}"
+                )
+            if test_future_append_perturbation and c + 20 * MS < day_end_ns:
+                # Append adversarial future events AFTER cutoff c and verify history <= c is untouched!
+                f1 = c + 1 * MS
+                f2 = c + 5 * MS
+                f3 = c + 10 * MS
+                prep_pert = dict(prep_c)
+                prep_pert["bg_meta"] = list(prep_c["bg_meta"]) + [
+                    {"wall_ns": f1, "event": "GAP_START", "planned": False, "reason": "adv_future_gap"},
+                ]
+                prep_pert["t50"] = list(prep_c["t50"]) + [
+                    (f2, f2 - 5_000 * MS, True, False),
+                    (f3, f3, True, True),
+                ]
+                prep_pert["h50_w"] = np.concatenate([np.asarray(prep_c["h50_w"], dtype=np.int64), np.array([f2, f3], dtype=np.int64)])
+                prep_pert["h50_ex"] = np.concatenate([np.asarray(prep_c["h50_ex"], dtype=np.int64), np.array([f2 - 5_000 * MS, f3], dtype=np.int64)])
+                prep_pert["e50_w"] = np.concatenate([np.asarray(prep_c["e50_w"], dtype=np.int64), np.array([f2, f3], dtype=np.int64)])
+                prep_pert["l1_w"] = np.concatenate([np.asarray(prep_c["l1_w"], dtype=np.int64), np.array([f1, f3], dtype=np.int64)])
+                prep_pert["l1_ex"] = np.concatenate([np.asarray(prep_c["l1_ex"], dtype=np.int64), np.array([f1 - 4_000 * MS, f3], dtype=np.int64)])
+                pert_full, _, _, _ = _run_numba_full_cache_isolator_on_prep(
+                    prep_pert,
+                    day_start_ns=day_start_ns,
+                    day_end_ns=day_end_ns,
+                    cutoff_ns=None,
+                    books50_silent_timeout_ns=books50_silent_timeout_ns,
+                    stale_lag_ns=stale_lag_ns,
+                    fresh_lag_ns=fresh_lag_ns,
+                    unplanned_recovery_ns=unplanned_recovery_ns,
+                    planned_recovery_ns=planned_recovery_ns,
+                )
+                pert_clamped = merge_disjoint_intervals(pert_full, clamp_start_ns=day_start_ns, clamp_end_ns=c)
+                if pert_clamped != expected:
+                    raise AssertionError(
+                        f"END-TO-END FUTURE-PERTURBATION INVARIANCE VIOLATED at cutoff={c}: "
+                        f"perturbed_clamped={pert_clamped} != expected={expected}"
+                    )
+                future_perturbed_checked += 1
+        else:
+            pref_tuples, _, _, _ = replay_causal_isolator_from_full_cache(
+                stream_report=stream_report,
+                hbt_books50_local_ns=hbt_books50_local_ns,
+                hbt_books50_exch_ns=hbt_books50_exch_ns,
+                edges_local_ts_ns=edges_local_ts_ns,
+                l1_local_ts_ns=l1_local_ts_ns,
+                l1_exch_ts_ns=l1_exch_ts_ns,
+                day_start_ns=day_start_ns,
+                day_end_ns=day_end_ns,
+                binance_stream_report=binance_stream_report,
+                date_utc=date_utc,
+                books50_silent_timeout_ns=books50_silent_timeout_ns,
+                stale_lag_ns=stale_lag_ns,
+                fresh_lag_ns=fresh_lag_ns,
+                unplanned_recovery_ns=unplanned_recovery_ns,
+                planned_recovery_ns=planned_recovery_ns,
+                cutoff_ns=c,
+            )
+            if pref_tuples != expected:
+                raise AssertionError(
+                    f"END-TO-END PREFIX INVARIANCE VIOLATED (pure-py) at cutoff={c}: "
+                    f"prefix={pref_tuples} != expected={expected}"
+                )
+            if test_future_append_perturbation and c + 20 * MS < day_end_ns:
+                f1, f2, f3 = c + 1 * MS, c + 5 * MS, c + 10 * MS
+                prep_c = _prepare_full_cache_stream_arrays(
+                    stream_report=stream_report,
+                    hbt_books50_local_ns=hbt_books50_local_ns,
+                    hbt_books50_exch_ns=hbt_books50_exch_ns,
+                    edges_local_ts_ns=edges_local_ts_ns,
+                    l1_local_ts_ns=l1_local_ts_ns,
+                    l1_exch_ts_ns=l1_exch_ts_ns,
+                    binance_stream_report=binance_stream_report,
+                    date_utc=date_utc,
+                    cutoff_ns=c,
+                )
+                pert_sr = {
+                    "causal_feed_telemetry": {
+                        "meta_events": list(prep_c["bg_meta"]) + [
+                            {"wall_ns": f1, "event": "GAP_START", "planned": False, "reason": "adv_future_gap"},
+                        ],
+                        "feed_events": [
+                            {"channel": "books50", "wall_ns": w, "exch_ts_ns": ex, "valid": v, "is_reanchor": r}
+                            for (w, ex, v, r) in prep_c["t50"]
+                        ] + [
+                            {"channel": "books1", "wall_ns": w, "exch_ts_ns": ex, "valid": v}
+                            for (w, ex, v) in prep_c["t1"]
+                        ] + [
+                            {"channel": "books50", "wall_ns": f2, "exch_ts_ns": f2 - 5_000 * MS, "valid": True, "is_reanchor": False},
+                            {"channel": "books50", "wall_ns": f3, "exch_ts_ns": f3, "valid": True, "is_reanchor": True},
+                        ],
+                    }
+                }
+                pert_full, _, _, _ = replay_causal_isolator_from_full_cache(
+                    stream_report=pert_sr,
+                    hbt_books50_local_ns=list(prep_c["h50_w"]) + [f2, f3],
+                    hbt_books50_exch_ns=list(prep_c["h50_ex"]) + [f2 - 5_000 * MS, f3],
+                    edges_local_ts_ns=list(prep_c["e50_w"]) + [f2, f3],
+                    l1_local_ts_ns=list(prep_c["l1_w"]) + [f1, f3],
+                    l1_exch_ts_ns=list(prep_c["l1_ex"]) + [f1 - 4_000 * MS, f3],
+                    day_start_ns=day_start_ns,
+                    day_end_ns=day_end_ns,
+                    binance_stream_report=binance_stream_report,
+                    date_utc=date_utc,
+                    books50_silent_timeout_ns=books50_silent_timeout_ns,
+                    stale_lag_ns=stale_lag_ns,
+                    fresh_lag_ns=fresh_lag_ns,
+                    unplanned_recovery_ns=unplanned_recovery_ns,
+                    planned_recovery_ns=planned_recovery_ns,
+                    cutoff_ns=None,
+                )
+                pert_clamped = merge_disjoint_intervals(pert_full, clamp_start_ns=day_start_ns, clamp_end_ns=c)
+                if pert_clamped != expected:
+                    raise AssertionError(
+                        f"END-TO-END FUTURE-PERTURBATION INVARIANCE VIOLATED (pure-py) at cutoff={c}: "
+                        f"perturbed_clamped={pert_clamped} != expected={expected}"
+                    )
+                future_perturbed_checked += 1
+        checked += 1
+
+    return {
+        "end_to_end_prefix_invariance_verified": True,
+        "cutoffs_checked": checked,
+        "future_perturbation_cutoffs_checked": future_perturbed_checked,
+        "numba_vs_python_exact_parity_verified": numba_parity_verified,
+        "full_class_a_windows": len(full_tuples),
+        "full_stream_stats": full_stats,
+    }
+
+
+def compare_full_vs_compressed_class_a(
+    *,
+    full_records: list[dict[str, Any]],
+    compressed_records: list[dict[str, Any]],
+    full_stats: dict[str, Any],
+    compressed_isolator: BitgetCausalExecutionIsolator,
+    binance_observability: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compare full zero-lookahead Class A reference path vs legacy compressed path across all 5 Section 2.1 checks."""
+    full_tuples = [(int(r["start_ns"]), int(r["end_ns"])) for r in full_records]
+    comp_tuples = [(int(r["start_ns"]), int(r["end_ns"])) for r in compressed_records]
+    exact_window_match = (full_tuples == comp_tuples)
+
+    full_rec_obs = [r.get("recovery_observed_ns") for r in full_records]
+    comp_rec_obs = [r.get("recovery_observed_ns") for r in compressed_records]
+    exact_recovery_obs_match = (full_rec_obs == comp_rec_obs)
+
+    full_timeouts = [
+        (int(r["start_ns"]), r.get("joint_silence_diag"))
+        for r in full_records if r.get("books50_silent_timeout_triggered")
+    ]
+    comp_timeouts = [
+        (int(r["start_ns"]), r.get("joint_silence_diag"))
+        for r in compressed_records if r.get("books50_silent_timeout_triggered")
+    ]
+    exact_timeout_match = (full_timeouts == comp_timeouts)
+
+    full_reasons = [list(r.get("trigger_reasons") or []) for r in full_records]
+    comp_reasons = [list(r.get("trigger_reasons") or []) for r in compressed_records]
+    exact_reasons_match = (full_reasons == comp_reasons)
+
+    per_window_diffs: list[dict[str, Any]] = []
+    n_max = max(len(full_records), len(compressed_records))
+    for i in range(n_max):
+        fr = full_records[i] if i < len(full_records) else None
+        cr = compressed_records[i] if i < len(compressed_records) else None
+        per_window_diffs.append({
+            "index": i,
+            "full_start_ns": fr["start_ns"] if fr else None,
+            "compressed_start_ns": cr["start_ns"] if cr else None,
+            "delta_start_ns": (int(fr["start_ns"]) - int(cr["start_ns"])) if (fr and cr) else None,
+            "full_end_ns": fr["end_ns"] if fr else None,
+            "compressed_end_ns": cr["end_ns"] if cr else None,
+            "delta_end_ns": (int(fr["end_ns"]) - int(cr["end_ns"])) if (fr and cr) else None,
+            "full_recovery_observed_ns": fr.get("recovery_observed_ns") if fr else None,
+            "compressed_recovery_observed_ns": cr.get("recovery_observed_ns") if cr else None,
+            "full_recovery_condition": fr.get("recovery_condition") if fr else None,
+            "compressed_recovery_condition": cr.get("recovery_condition") if cr else None,
+            "reasons_match": (list(fr.get("trigger_reasons") or []) == list(cr.get("trigger_reasons") or [])) if (fr and cr) else False,
+        })
+
+    return {
+        "exact_window_boundaries_match": exact_window_match,
+        "exact_recovery_observed_match": exact_recovery_obs_match,
+        "exact_silent_timeout_match": exact_timeout_match,
+        "exact_trigger_reasons_match": exact_reasons_match,
+        "all_exact_match": bool(
+            exact_window_match
+            and exact_recovery_obs_match
+            and exact_timeout_match
+            and exact_reasons_match
+        ),
+        "full_window_count": len(full_records),
+        "compressed_window_count": len(compressed_records),
+        "full_stream_stats": full_stats,
+        "compressed_diagnostics": {
+            "diagnostic_books1_only_silences": compressed_isolator.diagnostic_books1_only_silences,
+            "diagnostic_recovery_cancellations": compressed_isolator.diagnostic_recovery_cancellations,
+            "diagnostic_books1_stale_cancelled_recovery": compressed_isolator.diagnostic_books1_stale_cancelled_recovery,
+        },
+        "binance_observability": binance_observability,
+        "per_window_comparison": per_window_diffs,
+    }
+

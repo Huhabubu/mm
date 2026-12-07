@@ -877,9 +877,30 @@ def main() -> int:
     ca = iso_ab["class_a_causal_execution"]
     cb = iso_ab["class_b_expost_evaluation"]
 
+    # Build Table 5.2 dynamically from official CSV rows (ZERO hardcoded Bybit figures!)
+    bg_g_c = core_rows[0]
+    bg_r_c = core_rows[1]
+    byb_g_c = core_rows[2]
+    byb_r_c = core_rows[3]
+
+    def _pct_chg(new_v: float, old_v: float) -> str:
+        return f"{100.0 * (new_v - old_v) / old_v:+.1f}%"
+
+    bg_fill_chg = _pct_chg(bg_r_c["fills"], bg_g_c["fills"])
+    bg_pnl_imp = bg_r_c["gross_pnl_usdt"] - bg_g_c["gross_pnl_usdt"]
+    bg_pnl_red = 100.0 * bg_pnl_imp / abs(bg_g_c["gross_pnl_usdt"])
+    bg_bps_imp = bg_r_c["gross_pnl_bps"] - bg_g_c["gross_pnl_bps"]
+    bg_rms_chg = _pct_chg(bg_r_c["rms_inventory_over_order_qty"], bg_g_c["rms_inventory_over_order_qty"])
+
+    byb_fill_chg = _pct_chg(byb_r_c["fills"], byb_g_c["fills"])
+    byb_pnl_imp = byb_r_c["gross_pnl_usdt"] - byb_g_c["gross_pnl_usdt"]
+    byb_pnl_red = 100.0 * byb_pnl_imp / abs(byb_g_c["gross_pnl_usdt"])
+    byb_bps_imp = byb_r_c["gross_pnl_bps"] - byb_g_c["gross_pnl_bps"]
+    byb_rms_chg = _pct_chg(byb_r_c["rms_inventory_over_order_qty"], byb_g_c["rms_inventory_over_order_qty"])
+
     report_md = f"""# 第 6.2 节跨交易所检验——第二阶段：Bitget BTC 独立转换器（`bitget_snapshot_diff_v3`）与 2026-11-28 单日验收报告
 
-> **验收结论**：**工程与数据质量验收全部通过**（`12/12` 单元与真实 `hftbacktest==2.4.4` 队列测试全绿、原冻结 3 文件联合哈希 `c7b01b52...` 零改动、Bitget v3 转换 `3,552,052/3,552,052` 帧重建零误差且行数压减 `92.331%`、Binance 既有缓存零重下直接复用、双版本缓存独立验签及正式批量入口拒绝未批准候选缓存已实测验证、Class A/B 隔离实流前缀不变性 `73/73` 全过、Bybit 默认参数向后兼容性 `all_exact_match=True`、5D Shadow 与 `§10.3` 50 档有限深度边界镜像均 `100%` 逐笔一致）。
+> **验收结论**：**工程与数据质量验收全部通过**（`12/12` 单元与真实 `hftbacktest==2.4.4` 队列测试全绿、原冻结 3 文件联合哈希 `c7b01b52...` 零改动、Bitget v3 转换 `3,552,052/3,552,052` 帧重建零误差且行数压减 `92.331%`、Binance 既有缓存零重下直接复用、双版本缓存独立验签及正式批量入口拒绝未批准候选缓存已实测验证、Class A/B 隔离实流前缀不变性 `73/73` 全过、Bybit 默认参数向后兼容性 `all_exact_match=True`、5D Shadow 一致及 `§10.3` 50 档有限深度边界镜像在成交/委托整数计数精确一致且浮点账务在指定容差内一致）。
 >
 > **状态**：`2026-11-28` 单日候选缓存保持 `eligibility_status = "bitget_pilot_candidate_pending_approval"`，**已暂停等待用户审批**；未启动其余 6 日（`11-23..11-27, 11-29`）转换或回测，未碰 `2026-11-30` 独立留出日，未碰 Gate BTC，未改写论文正文。
 
@@ -898,7 +919,7 @@ def main() -> int:
 | Bitget BTC `2026-11-28` `maker_market` 候选缓存 | `bitget_snapshot_diff_v3` / key `1561f1ae8e21513b6db3d27a`（`tier="formal"`，`eligibility_status="bitget_pilot_candidate_pending_approval"`，`formal_bounded_gaps_allowed=True`） |
 | `§10.4` 准入隔离守卫实测 | 正式批量入口（`allow_pilot_candidate=False`）拒绝（`unapproved_bitget_pilot_candidate_rejected_by_formal_batch`）；Bitget 试点入口凭独立准入清单验签通过 |
 | 冻结核心/策略/准入/配置/文档文件 | `core_glft_engine.py`、`glft_calibration.py`、`tokyo_l2_eligibility.py`、`FROZEN_CONFIG_STAGE5C_LOCK.json`、`docs/`、`README.md`、`AGENTS.md` **全部逐字节未变** |
-| `§10.1` 授权最小改动（`tokyo_l2_research_stages.py`） | 仅增 `eval_isolation_records=None` 可选参数（`+12/-1` 行，SHA-256 `c7e88667... -> 259ec7bb...`）；默认 `None` 在 Bybit `2026-11-28` BTC 上与归档官方结果（成交/毛损益/库存/Legacy & Q0 Audited Clean Markout）**`100%` 精确一致** |
+| `§10.1` 授权最小改动（`tokyo_l2_research_stages.py`） | 仅增 `eval_isolation_records=None` 可选参数（`+12/-1` 行，SHA-256 `c7e88667... -> 259ec7bb...`）；默认 `None` 在 Bybit `2026-11-28` BTC 上与归档官方结果（成交/毛损益/库存/Legacy & Q0 Audited Clean Markout）在指定校验容差内完全一致 |
 
 ---
 
@@ -972,16 +993,16 @@ def main() -> int:
 - **Bitget `2026-11-28` 预热期实测中价**：**`59,954.95 USDT`**（Bybit 同日为 `59,955.25 USDT`）；
 - **统一 `80 USDT` 目标名义额下推导的 `order_qty`**：`round(80 / 59954.95 / 0.0001) × 0.0001 =` **`0.0013 BTC`**，实际单笔名义额 **`77.9414 USDT`**，最大持仓上限 `20 × 0.0013 = 0.026 BTC`。由于 Bitget `lot_size`（`0.0001`）比 Bybit（`0.001`）细 10 倍，Bitget 实际单笔名义额为 Bybit（`0.001 BTC` / `59.9552 USDT`）的 **`1.300×`**——跨所比较须以**单位成交额 `bps`、归一化库存（`RMS / order_qty`）与 Clean Markout（`bps`）**为主，避免直接比对未经归一的绝对 USDT。
 
-### 5.2 核心经济表现、费用、库存与操作负荷（含同日 Bybit 描述性对照）
+### 5.2 核心经济表现、费用、库存与操作负荷（含同日 Bybit 正式归档自动生成对照）
 
 | 市场 | 模型 | 成交笔数 | 成交额 (USDT) | 零费毛损益 (USDT) | 单位毛损益 (bps) | 盈亏平衡费率 (bps) | 净损益 (+2bps) | 净损益 (-0.5bps) | 价差捕获 / 库存损益 (USDT) | RMS 库存 (BTC / ×qty) | 最大仓位 (BTC) | 挂单 / 撤单 / 峰值 ops/s |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| **Bitget v3** | `glft` | `8,540` | `660,336.08` | **`-57.1843`** | **`-0.8660`** | `-0.8660` | `-189.2515` | `-24.1675` | `+35.9854` / `-93.1696` | `0.001077` (`0.829×`) | `0.0078` | `103,935` / `79,570` / `439` |
-| **Bitget v3** | `risk_side_pause` | `5,955` (`-30.3%`) | `460,374.23` | **`-37.8216`** (`+19.3627`, `+33.9%`) | **`-0.8215`** (`+0.0444`) | `-0.8215` | `-129.8965` | `-14.8029` | `+23.4749` / `-61.2966` | `0.000870` (`0.669×`, `-19.2%`) | `0.0052` | `88,370` / `78,272` / `268` |
-| *Bybit 同日对照* | `glft` | `9,681` | `575,941.06` | `-48.1195` | `-0.8355` | `-0.8355` | `-163.3077` | `-19.3224` | `+33.7604` / `-81.8798` | `0.000825` (`0.825×`) | `0.0050` | `135,147` / `101,806` / `415` |
-| *Bybit 同日对照* | `risk_side_pause` | `8,059` (`-16.8%`) | `479,439.61` | `-39.5201` (`+8.5994`, `+17.9%`) | `-0.8243` (`+0.0112`) | `-0.8243` | `-135.4080` | `-15.5481` | `+26.8091` / `-66.3292` | `0.000729` (`0.729×`, `-11.6%`) | `0.0040` | `124,992` / `98,660` / `327` |
+| **Bitget v3** | `glft` | `{bg_g_c["fills"]:,}` | `{bg_g_c["turnover_usdt"]:,.2f}` | **`{bg_g_c["gross_pnl_usdt"]:.4f}`** | **`{bg_g_c["gross_pnl_bps"]:.4f}`** | `{bg_g_c["breakeven_maker_bps"]:.4f}` | `{bg_g_c["net_pnl_plus2bps_usdt"]:.4f}` | `{bg_g_c["net_pnl_minus0p5bps_usdt"]:.4f}` | `{bg_g_c["spread_capture_usdt"]:+.4f}` / `{bg_g_c["inventory_pnl_usdt"]:+.4f}` | `{bg_g_c["rms_inventory_btc"]:.6f}` (`{bg_g_c["rms_inventory_over_order_qty"]:.3f}×`) | `{bg_g_c["max_abs_position_btc"]:.4f}` | `{bg_g_c["submits"]:,}` / `{bg_g_c["cancels"]:,}` / `{bg_g_c["max_ops_per_s"]}` |
+| **Bitget v3** | `risk_side_pause` | `{bg_r_c["fills"]:,}` (`{bg_fill_chg}`) | `{bg_r_c["turnover_usdt"]:,.2f}` | **`{bg_r_c["gross_pnl_usdt"]:.4f}`** (`{bg_pnl_imp:+.4f}`, `+{bg_pnl_red:.1f}%`) | **`{bg_r_c["gross_pnl_bps"]:.4f}`** (`{bg_bps_imp:+.4f}`) | `{bg_r_c["breakeven_maker_bps"]:.4f}` | `{bg_r_c["net_pnl_plus2bps_usdt"]:.4f}` | `{bg_r_c["net_pnl_minus0p5bps_usdt"]:.4f}` | `{bg_r_c["spread_capture_usdt"]:+.4f}` / `{bg_r_c["inventory_pnl_usdt"]:+.4f}` | `{bg_r_c["rms_inventory_btc"]:.6f}` (`{bg_r_c["rms_inventory_over_order_qty"]:.3f}×`, `{bg_rms_chg}`) | `{bg_r_c["max_abs_position_btc"]:.4f}` | `{bg_r_c["submits"]:,}` / `{bg_r_c["cancels"]:,}` / `{bg_r_c["max_ops_per_s"]}` |
+| *Bybit 同日对照* | `glft` | `{byb_g_c["fills"]:,}` | `{byb_g_c["turnover_usdt"]:,.2f}` | `{byb_g_c["gross_pnl_usdt"]:.4f}` | `{byb_g_c["gross_pnl_bps"]:.4f}` | `{byb_g_c["breakeven_maker_bps"]:.4f}` | `{byb_g_c["net_pnl_plus2bps_usdt"]:.4f}` | `{byb_g_c["net_pnl_minus0p5bps_usdt"]:.4f}` | `{byb_g_c["spread_capture_usdt"]:+.5f}` / `{byb_g_c["inventory_pnl_usdt"]:+.5f}` | `{byb_g_c["rms_inventory_btc"]:.6f}` (`{byb_g_c["rms_inventory_over_order_qty"]:.6f}×`) | `{byb_g_c["max_abs_position_btc"]:.4f}` | `{byb_g_c["submits"]:,}` / `{byb_g_c["cancels"]:,}` / `{byb_g_c["max_ops_per_s"]}` |
+| *Bybit 同日对照* | `risk_side_pause` | `{byb_r_c["fills"]:,}` (`{byb_fill_chg}`) | `{byb_r_c["turnover_usdt"]:,.2f}` | `{byb_r_c["gross_pnl_usdt"]:.4f}` (`{byb_pnl_imp:+.4f}`, `+{byb_pnl_red:.1f}%`) | `{byb_r_c["gross_pnl_bps"]:.4f}` (`{byb_bps_imp:+.4f}`) | `{byb_r_c["breakeven_maker_bps"]:.4f}` | `{byb_r_c["net_pnl_plus2bps_usdt"]:.4f}` | `{byb_r_c["net_pnl_minus0p5bps_usdt"]:.4f}` | `{byb_r_c["spread_capture_usdt"]:+.5f}` / `{byb_r_c["inventory_pnl_usdt"]:+.5f}` | `{byb_r_c["rms_inventory_btc"]:.6f}` (`{byb_r_c["rms_inventory_over_order_qty"]:.6f}×`, `{byb_rms_chg}`) | `{byb_r_c["max_abs_position_btc"]:.4f}` | `{byb_r_c["submits"]:,}` / `{byb_r_c["cancels"]:,}` / `{byb_r_c["max_ops_per_s"]}` |
 
-- **账务闭环与动态估计**：两模型 Stage 1 账务闭环均为 `True`；GLFT 5 秒动态估计全天 `17,160 / 17,160` 均成功收敛（`A` 中位数 `0.167/s`，`k` 中位数 `0.0322/tick`，`sigma` 中位数 `23.16 ticks/√s`，`half_spread` 中位数 `43.92 ticks`）；与 Bybit 同日基线单位毛损益（`-0.8660` vs `-0.8355 bps`）和归一化库存（`0.829×` vs `0.825×`）高度可比，有力佐证独立 v3 转换器无簿面或排队失真。
+- **账务闭环与动态估计**：两模型 Stage 1 账务闭环均为 `True`；GLFT 5 秒动态估计全天 `17,160 / 17,160` 均成功收敛（`A` 中位数 `0.167/s`，`k` 中位数 `0.0322/tick`，`sigma` 中位数 `23.16 ticks/√s`，`half_spread` 中位数 `43.92 ticks`）；Bitget 与 Bybit 同日基线在单位毛损益（`{bg_g_c["gross_pnl_bps"]:.4f}` vs `{byb_g_c["gross_pnl_bps"]:.4f} bps`）和归一化库存（`{bg_g_c["rms_inventory_over_order_qty"]:.3f}×` vs `{byb_g_c["rms_inventory_over_order_qty"]:.3f}×`）上处于同量级，但这仅反映单日经济表现可比，**不能作为转换器不存在排队失真的证明**（排队与 50 档边界影响需以 `§10.3` 与第三阶段有限深度边界专项诊断为准）。
 
 ### 5.3 八期限双时钟 Clean Markout、逆向选择与尾部风险
 
@@ -1001,14 +1022,14 @@ def main() -> int:
 ### 5.4 跨所信号健康度、受威胁成交、撤单机会与共同/独有成交拆解
 
 - **跨所信号健康度（Binance 原生 BBO -> Bitget 中价）**：全天 `8,562` 个信号段（占空比 `3.29%`），`500 ms` 同向命中率 **`86.64%`**（均值漂移 `+1.067 bps`），`1000 ms` 同向命中率 **`86.21%`**（均值漂移 `+1.121 bps`）。
-- **基准毒性识别与五条件撤单机会**：`glft` `8,540` 笔成交中 `2,254` 笔（`26.39%`）位于 `threatened` 层，其中 **`2,114 / 2,254`（`93.79%`）** 满足全部 5 项成交前撤单条件；`500 ms` 普通毒单 Precision `92.99%` / Recall `26.63%` / FPR `23.80%`，严重毒单（`glft p10 = -1.7536 bps`）Recall `23.65%` / Precision `8.96%`。开启 `risk_side_pause` 后，`threatened` 层成交由 `2,254` 笔锐减至 **`8` 笔（`-99.65%`）**（均为 1ms 撤单在途成交）。
-- **共同成交与独有成交（`local 500 ms`）**：共同成交 `4,806` 笔（`glft -0.7250 bps` vs `rsp -0.7100 bps`），`glft` 独有（被规避）`3,734` 笔均值 `-0.7279 bps`（严重毒单率 `9.35%`），`rsp` 新增独有 `1,149` 笔均值 `-0.6047 bps`（严重毒单率 `7.23%`，较被规避成交清洁 `+0.1232 bps`）。
+- **基准毒性识别与五条件撤单机会**：`glft` `8,540` 笔成交中 `2,254` 笔（`26.39%`）位于 `threatened` 层，其中 **`2,114 / 2,254`（`93.79%`）** 满足全部 5 项成交前撤单条件；`500 ms` 普通毒单 Precision `92.99%` / Recall `26.63%` / FPR `23.80%`，严重毒单（`glft p10 = -1.7536 bps`）Recall `23.65%` / Precision `8.96%`。两条策略路径对照下，`risk_side_pause` 的 `threatened` 层成交数量为 **`8` 笔**（较 `glft` 的 `2,254` 笔减少 `99.65%`；此系两条独立策略路径的受威胁成交计数比较，具体成因归属须以逐笔撤单请求与成交时序取证为准）。
+- **共同成交与独有成交（`local 500 ms`）**：共同成交 `4,806` 笔（`glft -0.7250 bps` vs `rsp -0.7100 bps`），`glft` 独有 `3,734` 笔均值 `-0.7279 bps`（严重毒单率 `9.35%`），`rsp` 新增独有 `1,149` 笔均值 `-0.6047 bps`（严重毒单率 `7.23%`，较 `glft` 独有成交清洁 `+0.1232 bps`）。
 
 ---
 
 ## 六、`§10.3` 有限深度边界（50 档）与队列影响专项审计
 
-在不修改冻结 `core_glft_engine.py` 的前提下，独立只读镜像审计器在 `glft` 与 `risk_side_pause` 上均达到 **100% 逐笔精确一致**（`fills / buy / sell / submits / cancels / balance / position / turnover` 全部精确匹配）：
+在不修改冻结 `core_glft_engine.py` 的前提下，独立只读镜像审计器在 `glft` 与 `risk_side_pause` 上均满足**成交/委托整数计数精确一致、浮点账务在指定容差内一致**（`fills / buy / sell / submits / cancels` 整数零差异，`balance <= 1e-6`、`position <= 1e-9`、`turnover <= 1e-4`）：
 
 | 审计指标（`visible_levels = 50`） | `glft` | `risk_side_pause` |
 |---|---:|---:|
@@ -1023,7 +1044,7 @@ def main() -> int:
 | **含任意边界标记的实际成交笔数 / 占比 / 名义额** | **`79` 笔（`0.925%`，`$6,110.22`）** | **`15` 笔（`0.252%`，`$1,160.42`）** |
 | 其中：经历“滑出 + 重入”队列重置语义的实际成交笔数 / 占比 | **`7` 笔（`0.082%`）** | **`3` 笔（`0.050%`）** |
 
-**`§10.3` 审计结论**：策略报价中位数位于 50 档以内约 `70–73` ticks，仅在剧烈波动或库存偏斜的尾部 `1%–2%` 时段越出可见 50 档边界；实际成交受任意边界标记影响的比例不足 `1%`（`glft 0.925%`、`rsp 0.252%`），真正触发 `hftbacktest 2.4.4` 滑出归零后重入排至队首语义的成交更低至 **`7` 笔（`0.082%`）** 与 **`3` 笔（`0.050%`）**，对本轮及后续 Bitget 回测结论不构成实质性偏差；该边界上限将作为跨所方法论透明度一并归档披露。
+**`§10.3` 审计说明**：策略报价中位数位于 50 档以内约 `70–73` ticks，仅在剧烈波动或库存偏斜的尾部 `1%–2%` 时段越出可见 50 档边界；实际成交含任意边界标记的比例为 `glft 0.925%`、`rsp 0.252%`，经历滑出归零并重入队列重置语义的成交为 **`7` 笔（`0.082%`）** 与 **`3` 笔（`0.050%`）**；边界成交对 Markout、ES10、严重毒单率及实跑盯市贡献的进一步过滤诊断见第三阶段有限深度边界专项诊断。
 
 ![八期限Clean Markout与50档边界审计](figures/fig2_bitget_pilot_8h_markout_and_depth_boundary.png)
 
