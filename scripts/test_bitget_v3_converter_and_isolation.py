@@ -643,7 +643,13 @@ def test_13_hbt_queue_matching_and_boundary_semantics() -> dict[str, Any]:
 
     def _run_queue_probe(raw_rows: list[tuple], submit_at_ns: int, submit_px: float,
                          cancel_at_ns: int | None = None, end_at_ns: int = 0) -> dict[str, Any]:
-        arr = np.array(raw_rows, dtype=event_dtype)
+        # Trailing sentinel after end_at_ns ensures elapse(end_at_ns) returns 0 (not EndOfData=1)
+        # while allowing all in-flight exchange order responses (1ms latency) to settle cleanly.
+        sentinel_ts = end_at_ns + 50 * MS
+        rows_with_sentinel = list(raw_rows) + [
+            (DEPTH_EVENT | SELL_EVENT, sentinel_ts, sentinel_ts, 60000.1, 10.0, 0, 0, 0.0)
+        ]
+        arr = np.array(rows_with_sentinel, dtype=event_dtype)
         ordered, _ = _order_and_validate_hbt_events(
             arr, exchange="bitget_v3", symbol="BTC", date_utc="2026-11-28", stream_kind="test",
         )
@@ -658,7 +664,8 @@ def test_13_hbt_queue_matching_and_boundary_semantics() -> dict[str, Any]:
                 if cancel_at_ns is not None:
                     assert eng.elapse(cancel_at_ns - eng.current_timestamp) == 0
                     eng.cancel(0, 1001, False)
-                assert eng.elapse(end_at_ns - eng.current_timestamp) == 0
+                rc_end = eng.elapse(end_at_ns - eng.current_timestamp)
+                assert rc_end == 0, f"unexpected elapse rc={rc_end} at end_at_ns={end_at_ns}"
                 st = eng.state_values(0)
                 filled = int(st.num_trades)
                 fill_exch_ts = None
@@ -699,8 +706,8 @@ def test_13_hbt_queue_matching_and_boundary_semantics() -> dict[str, Any]:
 
     # Sub-test C (§10.3): Empirical confirmation of 50-level boundary exit (qty=0) -> re-entry (qty=10.0)
     # Order rests at 59995.0 with 10.0 BTC ahead; level exits visible 50 levels (qty=0.0 at t0+30ms)
-    # then re-enters (qty=10.0 at t0+60ms); a tiny 0.001 BTC trade at t0+100ms fills it because qty=0
-    # clamped front_q_qty -> 0.0 in hftbacktest 2.4.4 ProbQueueModel::depth!
+    # then re-enters (qty=10.0 at t0+60ms); a tiny 0.01 BTC trade (<< 10.0 BTC) at t0+100ms fills it
+    # because qty=0 clamped front_q_qty -> 0.0 in hftbacktest 2.4.4 ProbQueueModel::depth!
     rows_boundary = [
         (DEPTH_CLEAR_EVENT, t0, t0, 0.0, 0.0, 0, 0, 0.0),
         (DEPTH_SNAPSHOT_EVENT | BUY_EVENT, t0, t0, 60000.0, 10.0, 0, 0, 0.0),
@@ -708,7 +715,7 @@ def test_13_hbt_queue_matching_and_boundary_semantics() -> dict[str, Any]:
         (DEPTH_SNAPSHOT_EVENT | SELL_EVENT, t0, t0, 60000.1, 10.0, 0, 0, 0.0),
         (DEPTH_EVENT | BUY_EVENT, t0 + 30 * MS, t0 + 30 * MS, 59995.0, 0.0, 0, 0, 0.0),
         (DEPTH_EVENT | BUY_EVENT, t0 + 60 * MS, t0 + 60 * MS, 59995.0, 10.0, 0, 0, 0.0),
-        (TRADE_EVENT | SELL_EVENT, t0 + 100 * MS, t0 + 100 * MS, 59995.0, 0.001, 0, 0, 0.0),
+        (TRADE_EVENT | SELL_EVENT, t0 + 100 * MS, t0 + 100 * MS, 59995.0, 0.01, 0, 0, 0.0),
     ]
     res_boundary = _run_queue_probe(rows_boundary, submit_at_ns=t0 + 10 * MS, submit_px=59995.0, end_at_ns=t0 + 150 * MS)
     assert res_boundary["filled"] == 1, "Expected hftbacktest 2.4.4 front_q_qty clamp to 0 on qty=0 boundary exit"
