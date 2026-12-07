@@ -272,6 +272,31 @@
 - 全部产物归档于 `reports/bybit_empirical_v2/queue_sensitivity_6_4/`（含 `QUEUE_SENSITIVITY_6_4_REPORT.md`、5 份 CSV、`queue_6_4_provenance_and_config.json`、独立记账的 `iso_boundary_forensic_20261126_ord20.json` 及 2 张配图 `figures/fig6_4q_a..b*.png`，由 [scripts/aggregate_queue_sensitivity_6_4.py](scripts/aggregate_queue_sensitivity_6_4.py) 可重复生成，未提交 `.npz`）。
 - **当前状态**：**已完成第6.4节队列模型敏感性检验与隔离边界专项诊断并暂停**，等待用户验收与下一步指令。
 
+## 2026-12-07 第6.2节跨交易所检验——第一阶段：已有审计复用与回测准入专项诊断（Gate / Bitget BTC，2026-11-23 至 2026-11-29）完成（已暂停等待验收）
 
+> **阶段边界与红线声明**：本阶段以基线 `731a8a5b` 为起点，仅针对 Binance BTC 信号指导 Gate (`gate_futures`)、Bitget (`bitget_v3`) BTC 做市的 **14 个候选目标市场日**（`2026-11-23..29`）执行已有审计复用、只读单遍诊断、GLFT 成交强度污染实验、BBO/L2 偏离零截断取证与转换器源码审计。严格遵守红线：**零正式缓存转换、零策略盈亏回测、零论文正文修改、零 `2026-11-30` 留出日访问、未放宽既有 `tokyo_l2_eligibility.py` 正式门禁**；冻结转换器三文件联合 `converter_sha256 == c7b01b52599a84b134fd3f309d75562655bd7555b1f8b66d51241a926450c647` 与 `core_glft_engine.py`、`glft_calibration.py`、`tokyo_l2_eligibility.py`、`FROZEN_CONFIG_STAGE5C_LOCK.json` 及所有受保护说明文档逐位未动。
 
+### 1. 已有成果复用与单遍只读扫描账目
+- **零重算复用**：直接复用统一七日审计产物（`audit/reports/unified_7day_final/` 及 GHA Runs `46791790641` / `46792289206`）、`reports/batch_convert_bybit_v2/merged_84_cache_inventory.csv`（Binance BTC 7/7 日原生 BBO v2 缓存 `reuse_verified=True`）及 `reports/data_audit_20261123_20261129/`；零原档下载即核闭 Bitget BTC 全 7 日 `isRPI` 四态为 `9,298,307 / 9,298,307`（`100.000000%`）`explicit_false`（`0` 笔 RPI），并完成补充 #1 三所 BTC 合约规格与 `80 USDT` 下单口径核对。
+- **两次单遍只读 Kaggle 扫描（每市场日严格单遍流式下载，`duplicate_raw_downloads = 0`）**：
+  - **Gate BTC 七日单遍诊断**（任务 `cross_exchange_6_2_gate_7day_v2`，GHA Run `47764960751`，Commit `685f2fe0`，耗时 `24.5 min`）：`672 / 672` 分区，`8.7880 GiB`，`189,693,923` 行，`0` 失败；与统一审计 100% 一致（`9,066,467` 有效成交、`356 / 356` 笔 BTC 整数 ID 缺口 / `474` 缺失槽位、`22 / 22` 次 `≥1s` BBO/L2 偏离）。
+  - **Bitget BTC 七日单遍诊断**（任务 `cross_exchange_6_2_bitget_7day_v1`，GHA Run `47768382924`，Commit `becaeddd`，耗时 `71.5 min`）：`672 / 672` 分区，`12.5305 GiB`，`245,018,005` 行，`0` 失败；与统一审计 100% 一致（`9,298,307` 有效成交 `100% explicit_false`、`0` ID 缺口、`4 / 4` 次 `≥1s` BBO/L2 偏离）。
+  - 总计新增原始下载 `21.3185 GiB`（`1,344` 唯一分区、`0` 重复下载、`0` `.npz` 缓存生成）。
 
+### 2. 核心实证与工程诊断结论
+- **三所 BTC 合约规格与下单名义口径（补充 #1）**：在 `80 USDT` 目标名义额与 `pretrade_mid $59.3k–$61.2k` 下，Bybit（`lot=0.001, ctval=1.0`）受粒度限制仅下 `0.001 BTC`（`$59.31–$61.20`，低于目标 `23.5%–25.9%`，`gamma_code=5.0, gamma*qty=0.0050`）；而 Gate（`lot=1, ctval=0.0001`）与 Bitget（`lot=0.0001, ctval=1.0`）均取 `0.0013 BTC`（`$77.11–$79.56`，单笔名义额与库存上限较 Bybit **严格大 `+30.00%`**，`gamma*qty=0.0065`），后续跨所对比需固定报告单位成交额（bps）及等效下单名义敏感性说明。
+- **Gate BTC 推送积压与 GLFT 参数污染（第三节）**：
+  - 7 日共检出 `225` 个 `≥1s` 积压片段，`344 / 356`（`96.6%`）次 BTC ID 缺口事件（`421 / 474 = 88.8%` 缺失槽位）严格发生在积压片段内部（`11-23` `184/185`、`11-29` `143/143`）。
+  - 因仅 `futures.trades` 积压（最高 `66.5 s`）而 `futures.obu` 盘口实时更新，**方案 A（现行冻结引擎）**在 `11-23` 延迟步将 `95.39%`（买）/ `97.73%`（卖）的 100ms 跳变推至截断边界外（`≥34.5` ticks，中位 `549`、最大 `7,708.5` ticks），导致 `active_backlog` 期 `half_p90` 飙升至 `433.7` ticks（相对事后参照 B 的 `p90` 误差 **`+254.5%`**，`>25%` 占 `43.8%`、`>50%` 占 `39.2%`），且污染通过 600s 滚动窗口延续至 `post_0_60s`（`>50%` 仍达 `9.2%`）。
+  - **方案 C1（`500 ms` 朴素因果丢弃）**在 `11-23` 仍产生 `32.0%` 的 `>50%` 严重失真（`p90` `+121.5%`），原因在于整段丢弃延迟成交制造了到达率空洞（`A=0.557` vs `3.414`）而 `sigma` 仍处高位。
+  - **方案 C2（严格因果窗内历史回桶）**将 `11-23` `active_backlog` 与 `post_0_60s` 的 `>50%` 严重失真同时压降至 **`0.00%`**（`active p90 = 20.8%`，`post_0_60s >25% = 0.00%`）。建议在现行未改动估计器下**暂缓 Gate BTC 正式回测准入**（`11-23, 27, 29` 暂缓/剔除；`11-24, 25, 26, 28` 仅列为须审批 C2 + 积压隔离后的诊断候选）。
+- **Bitget BTC RPI 结案、网络对称性与两项转换器硬阻塞（第四、六节）**：
+  - `isRPI` 已确认 `0 / 9,298,307` 笔 RPI 成交（BTC 维度结案）。
+  - 延迟属多频道对称 TCP/采集侧抖动（`exch_int p99 = 6.9–12.4 ms`，`net_recv` 峰值 `19.3 s` / `20.1 s`；`11-25` 存在多段 `10–19.2 s` 无 WS 断连日志的静默网络冻结；断连重连后 5s 存在回补与 `11–498` 笔/日 `exch_ts` 逆序）。因盘口与成交同步冻结/泄洪，**现行方案 A 在全 7 日实现 `0.00%` 的 `>25%` 失真**，而强行套用 Gate 的 C2 反而令 `11-25` `active` 失真升至 `13.9%`——证明**两所不可混用同一估计器改造**。
+  - **转换器源码审计查明两项 Bitget 阻塞（不得改动冻结 `c7b01b52...`）**：(1) `books50` 全 7 日 `24,325,534` 帧 **`100%` 为 `action=="snapshot"`（`0` 更新帧）**，冻结转换器将展开 `306.6M–393.2M` 行/日（`36.55–46.88 GiB`，Kaggle 必 OOM，且每日 `3.5M` 次 `DEPTH_CLEAR_EVENT` 抹除排队位置并使 `pending_confirmation` 全天悬挂）；建议新增独立版本的 **Snapshot-to-Delta Diff 适配器**，实测可压缩 **`88.5%`**（`8.7×`）至 `28.2M–48.9M` 行/日（`3.36–5.83 GiB`）。(2) `books1` 全 7 日 `37,903,358` 帧零量帧虽为 `0`，但 `_parse_bitget_payload` 缺 `qty > 0` 与 `bid < ask` 护栏，应一并纳入独立 Bitget 转换器版本。
+- **BBO/L2 `≥1s` 偏离零截断全量取证（第五节）**：恢复并全量取证全部 **`26 / 26`** 次事件（Gate `22` 次含此前被 500/日上限截断的 `7` 次，Bitget `4` 次）：`0` 次持久盘口损坏（`26/26` 均自愈重对齐），`26/26` 与 `≥1s` 成交延迟重叠；Gate 以 `stale_bbo_catchup` 为主（`18/22`），Bitget 全部为 `stale_l2_catchup`（`4/4`）。
+- **14 个候选市场日准入结论（第七节）**：保持 `tokyo_l2_eligibility.py` 现有正式门禁 `deferred_venue_pending_policy` 原封不动；提出候选分层——**优先推进 Bitget BTC**（`7/7` 日 `isolated_formal_candidate`，以 `11-28` 为最洁净验收日、`11-25` 须叠加网络抖动隔离，前置审批独立 Bitget Snapshot-Diff 转换器），**暂缓 Gate BTC 正式主检验**（若后续开展，须先行审批 C2 因果回桶与积压隔离并作为独立稳健性子节）。
+
+### 3. 归档产物与暂停状态
+- 全部报告、明细表、汇总 JSON 与 4 张视觉核查配图归档于 `reports/cross_exchange_6_2/data_admission/`（核心报告 `CROSS_EXCHANGE_6_2_PHASE1_ADMISSION_REPORT.md`、10 份 CSV、`phase1_master_summary.json`、`figures/fig1..4*.png`），诊断脚本 [kaggle/tasks/cross_exchange_6_2_admission_diag.py](kaggle/tasks/cross_exchange_6_2_admission_diag.py) 与汇总绘图脚本 [scripts/aggregate_cross_exchange_6_2_admission.py](scripts/aggregate_cross_exchange_6_2_admission.py) 均已可复现归档（未提交任何 `.npz` 或凭据）。
+- **当前状态**：**已完成第6.2节第一阶段（已有审计复用与回测准入专项诊断）并暂停**，等待用户验收及关于 Bitget 独立转换器与 Gate 处理口径的下一步授权。
