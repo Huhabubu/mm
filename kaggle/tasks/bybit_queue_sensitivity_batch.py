@@ -26,8 +26,10 @@ import csv
 import gc
 import importlib
 import json
+import shutil
 import sys
 import time
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -432,7 +434,7 @@ def _run_standalone_20261126_ord20_forensic(
             "rsp_iso_detail": r_iso.get("iso_boundary_fills_detail"),
         }
     finally:
-        beb._cleanup_dir(day_scratch)
+        shutil.rmtree(day_scratch, ignore_errors=True)
         gc.collect()
 
 
@@ -658,7 +660,7 @@ def run_queue_sensitivity_job(
                             "symbol": "BTC",
                             "queue_scenario": q_spec,
                             "elapsed_s": round(time.time() - t_sc, 2),
-                            "peak_rss_mb": beb._rss_mb(),
+                            "peak_rss_mb": ub.peak_rss_mb(),
                             "config": cfg,
                             "cache": prep["cache"],
                             "contract_spec": prep["contract_spec"],
@@ -707,7 +709,7 @@ def run_queue_sensitivity_job(
                     finally:
                         gc.collect()
             finally:
-                beb._cleanup_dir(day_scratch)
+                shutil.rmtree(day_scratch, ignore_errors=True)
                 gc.collect()
 
         if include_iso_forensic_20261126:
@@ -737,12 +739,15 @@ def run_queue_sensitivity_job(
             "queue_scenario_days_failed": failed,
             "standalone_iso_forensic_executed": bool(include_iso_forensic_20261126),
             "all_ok": all_ok,
-            "disk_free_gib": beb._disk_free_gib(),
+            "disk_free_gib": {
+                str(p): round(shutil.disk_usage(p).free / (1024 ** 3), 2)
+                for p in (out_dir, Path("/tmp")) if p.exists()
+            },
         }
         progress["status"] = "complete" if all_ok else "failed"
         progress["finished_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         progress["elapsed_s"] = round(time.time() - t_job, 2)
-        progress["peak_rss_mb"] = beb._rss_mb()
+        progress["peak_rss_mb"] = ub.peak_rss_mb()
         beb._write_json(prog_path, progress)
         print("QUEUE_BATCH_DONE", json.dumps(progress["summary"], ensure_ascii=False), flush=True)
         if not all_ok:
@@ -752,11 +757,16 @@ def run_queue_sensitivity_job(
         return progress
     except Exception as exc:
         progress["status"] = "failed"
-        progress["error"] = f"{type(exc).__name__}: {exc}"
+        progress["error"] = f"{type(exc).__name__}: {exc}"[:2000]
+        progress["trace"] = traceback.format_exc()[-4000:]
         progress["finished_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         progress["elapsed_s"] = round(time.time() - t_job, 2)
         beb._write_json(prog_path, progress)
         raise
+    finally:
+        shutil.rmtree(ub.AUTH, ignore_errors=True)
+        shutil.rmtree(ub.CACHE_AUTH, ignore_errors=True)
+        shutil.rmtree(ub.SCRATCH, ignore_errors=True)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -767,11 +777,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--queue-preset", choices=list(PRESET_QUEUES.keys()), default=None)
     ap.add_argument("--queue-codes", nargs="+", default=None)
     ap.add_argument("--include-iso-forensic-20261126", action="store_true")
-    ap.add_argument("--out-dir", type=Path, default=ub.OUT)
-    ap.add_argument("--collector-config", type=Path, default=beb.DEFAULT_COLLECTOR_CFG)
-    ap.add_argument("--inventory-csv", type=Path, default=beb.DEFAULT_INVENTORY_CSV)
-    ap.add_argument("--gap-csv", type=Path, default=beb.DEFAULT_GAP_CSV)
-    ap.add_argument("--reference-json", type=Path, default=beb.DEFAULT_BTC_REFERENCE_JSON)
+    ap.add_argument("--out-dir", type=Path, default=ub.WORK)
+    ap.add_argument("--collector-config", type=Path, default=ub.DEFAULT_COLLECTOR_CONFIG)
+    ap.add_argument("--inventory-csv", type=Path, default=Path("reports/batch_convert_bybit_v2/merged_84_cache_inventory.csv"))
+    ap.add_argument("--gap-csv", type=Path, default=Path("reports/data_audit_20261123_20261129/connection_gap_intervals.csv"))
+    ap.add_argument("--reference-json", type=Path, default=Path("reports/bybit_empirical_v2/btc_7day/btc_batch1_reference_47111165444.json"))
     ap.add_argument("--cache-rclone-conf", type=Path, default=None)
     ap.add_argument("--cache-input-dir", type=Path, default=None)
     ap.add_argument("--skip-kaggle-setup", action="store_true")
