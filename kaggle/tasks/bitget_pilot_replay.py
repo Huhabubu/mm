@@ -358,7 +358,7 @@ def run_bitget_pilot_replay(
             bitget_v3_converter_sha256,
             verify_original_frozen_converter_sha256,
         )
-        from tokyo_l2_bt_cache import compute_exchange_cache_key, source_partitions_digest
+        from tokyo_l2_bt_cache import compute_exchange_cache_key, sha256_file, source_partitions_digest
         from tokyo_l2_bt_fetch import WINDOWS_PER_DAY_15M, day_start_s, fetch_meta
         from tokyo_l2_eligibility import assert_not_holdout_date
         from tokyo_l2_exchange_adapters import contract_spec_digest, load_live_contract_from_meta
@@ -374,7 +374,7 @@ def run_bitget_pilot_replay(
             scripts_dir=scripts_dir,
             collector_qa_convert_path=qa_conv_path if qa_conv_path.is_file() else None,
         )
-        rs_sha = ub.sha256_file(scripts_dir / "tokyo_l2_research_stages.py")
+        rs_sha = sha256_file(scripts_dir / "tokyo_l2_research_stages.py")
 
         adm_manifest = json.loads(_resolve_repo_file(admission_manifest_path).read_text(encoding="utf-8"))
         with _resolve_repo_file(gap_csv_path).open("r", encoding="utf-8", newline="") as fh:
