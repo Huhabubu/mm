@@ -550,8 +550,12 @@ def test_12_hbt_streaming_converter_and_book_parity() -> dict[str, Any]:
         mf = {
             "exchange": "bitget_v3",
             "date_utc": "2026-11-28",
+            "hour_utc": "00",
+            "minute_utc": "00",
+            "partition_minutes": 15,
             "window_id": "2026-11-28T00:00Z",
             "planned_start_wall_ns": base_wall,
+            "planned_end_wall_ns": base_wall + 15 * 60 * NS,
             "start_wall_ns": rows_tsv[0][0],
             "end_wall_ns": rows_tsv[-1][0],
             "boot_id": "boot1",

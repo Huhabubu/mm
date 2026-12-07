@@ -283,7 +283,11 @@ def _run_bybit_default_param_compat_check(
         for mname in ("glft", "risk_side_pause"):
             ref = ref_map.get((date_utc, "BTC", mname)) or {}
             loc_h = (m8.get(mname) or {}).get("clocks", {}).get("local", {}).get("all_fills", {})
-            for h_str, csv_col in (("500", "tm_500ms_clean_bps"), ("1000", "tm_1000ms_clean_bps")):
+            for h_str, csv_col in (
+                ("100", "tm_all_100ms_mean"),
+                ("500", "tm_all_500ms_mean"),
+                ("1000", "tm_all_1000ms_mean"),
+            ):
                 if csv_col in ref and ref[csv_col] not in (None, ""):
                     got_v = float(((loc_h.get(h_str) or {}).get("clean") or {}).get("mean_bps"))
                     exp_v = float(ref[csv_col])
@@ -309,7 +313,7 @@ def run_bitget_pilot_replay(
     admission_manifest_path: str = "reports/cross_exchange_6_2/bitget_pilot/bitget_pilot_cache_admission_manifest.json",
     gap_csv_path: str = "reports/data_audit_20261123_20261129/connection_gap_intervals.csv",
     bbo_l2_div_csv_path: str = "reports/cross_exchange_6_2/data_admission/bbo_l2_divergence_gt1s_episodes.csv",
-    bybit_ref_csv_path: str = "reports/bybit_empirical_v2/btc_7day/btc_7day_daily_metrics.csv",
+    bybit_ref_csv_path: str = "reports/bybit_empirical_v2/btc_7day/btc_core_model_days_28.csv",
     books50_silent_timeout_ms: int = 1500,
     stale_lag_ms: int = 1000,
     fresh_lag_ms: int = 100,
@@ -821,7 +825,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--admission-manifest", default="reports/cross_exchange_6_2/bitget_pilot/bitget_pilot_cache_admission_manifest.json")
     ap.add_argument("--gap-csv", default="reports/data_audit_20261123_20261129/connection_gap_intervals.csv")
     ap.add_argument("--bbo-l2-div-csv", default="reports/cross_exchange_6_2/data_admission/bbo_l2_divergence_gt1s_episodes.csv")
-    ap.add_argument("--bybit-ref-csv", default="reports/bybit_empirical_v2/btc_7day/btc_7day_daily_metrics.csv")
+    ap.add_argument("--bybit-ref-csv", default="reports/bybit_empirical_v2/btc_7day/btc_core_model_days_28.csv")
     ap.add_argument("--books50-silent-timeout-ms", type=int, default=1500)
     ap.add_argument("--stale-lag-ms", type=int, default=1000)
     ap.add_argument("--fresh-lag-ms", type=int, default=100)
