@@ -234,7 +234,7 @@ def _check_glft_parity_vs_p0(research: dict[str, Any], p0_glft_ref: dict[str, An
         ("fills", "fills"), ("buy_fills", "buy_fills"), ("sell_fills", "sell_fills"),
         ("submits", "submits"), ("cancels", "cancels"), ("max_order_ops_per_s", "max_ops_per_s"),
     ):
-        a, e = int(s5a[k_act]), int(float(p0_glft_ref[k_ref]))
+        a, e = int(s5a[k_act]), int(str(p0_glft_ref[k_ref]).strip())
         if a != e:
             diffs[k_ref] = {"actual": a, "p0_ref": e, "diff": a - e}
     for k_act, k_ref, tol in (

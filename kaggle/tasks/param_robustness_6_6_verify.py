@@ -132,8 +132,9 @@ def _verify_p0_20261128(research: dict[str, Any], ref: dict[str, Any]) -> dict[s
               "first_fill_observed_ns", "first_fill_exchange_ns",
               "decisions_before_strict_600s", "submits_before_strict_600s",
               "cancels_before_strict_600s", "fills_before_strict_600s"):
-        if int(wb_act[k]) != int(float(wb_ref[k])):
-            wb_diffs[k] = {"actual": int(wb_act[k]), "reference": int(float(wb_ref[k]))}
+        ref_i = int(str(wb_ref[k]).strip())
+        if int(wb_act[k]) != ref_i:
+            wb_diffs[k] = {"actual": int(wb_act[k]), "reference": ref_i}
     if not bool(wb_act.get("strict_warmup_gate_passed", False)):
         wb_diffs["strict_warmup_gate_passed"] = wb_act.get("strict_warmup_gate_passed")
     if not bool(emp["shadow_full_5d_parity"].get("parity_verified", False)):

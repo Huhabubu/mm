@@ -1,0 +1,50 @@
+{
+  "task": "kaggle/tasks/param_robustness_6_6_batch.py",
+  "args": [
+    "--dates",
+    "2026-11-27",
+    "2026-11-28",
+    "2026-11-29",
+    "--scenarios",
+    "G1",
+    "G2",
+    "T1",
+    "T2",
+    "P0-W",
+    "S1",
+    "S2",
+    "C1",
+    "C2"
+  ],
+  "extra_archive_paths": [
+    "reports/batch_convert_bybit_v2/merged_84_cache_inventory.csv",
+    "reports/data_audit_20261123_20261129/connection_gap_intervals.csv"
+  ],
+  "files": [
+    "scripts/cross_exchange_signal.py",
+    "scripts/glft_calibration.py",
+    "scripts/core_glft_engine.py",
+    "scripts/core_glft_rules.py",
+    "scripts/execution_metrics.py",
+    "scripts/btc_direction_controls.py",
+    "scripts/btc_short_horizon_and_random_pause.py",
+    "scripts/bybit_empirical_analytics.py",
+    "scripts/tokyo_l2_experiment_config.py",
+    "scripts/tokyo_l2_research_stages.py",
+    "scripts/tokyo_l2_report_writer.py",
+    "scripts/tokyo_l2_eligibility.py",
+    "scripts/tokyo_l2_exchange_adapters.py",
+    "scripts/tokyo_l2_bt_cache.py",
+    "scripts/tokyo_l2_gdrive_cache.py",
+    "scripts/tokyo_l2_bt_fetch.py",
+    "scripts/tokyo_l2_bt_convert.py",
+    "scripts/tokyo_l2_bt_stream_convert.py",
+    "scripts/fill_quality.py",
+    "configs/section6_6_parameter_robustness_grid.json",
+    "configs/p0_btc_7day_reference.json",
+    "reports/batch_convert_bybit_v2/merged_84_cache_inventory.csv",
+    "reports/data_audit_20261123_20261129/connection_gap_intervals.csv"
+  ],
+  "timeout_minutes": 320,
+  "note": "Section 6.6 Formal Batch 3 (27 paired scenario-days = 54 core model-days): Bybit BTC 2026-11-27, 2026-11-28, 2026-11-29 across all 9 new scenarios (G1, G2, T1, T2, P0-W, S1, S2, C1, C2), strict cache-only."
+}
