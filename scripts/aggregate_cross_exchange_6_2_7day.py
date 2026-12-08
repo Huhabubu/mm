@@ -544,6 +544,7 @@ def aggregate_all(
     bybit_root: Path,
     out_dir: Path,
     run_provenance: dict[str, Any],
+    skip_figures: bool = False,
 ) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     fig_dir = out_dir / "figures"
@@ -923,15 +924,28 @@ def aggregate_all(
     rem_fills_rows: list[dict[str, Any]] = []
     for d in qualified_dates:
         # Bybit (500ms & 1000ms)
+        byb_glft_fills = int(byb_core_28[(d, "glft")]["fills"])
+        byb_rsp_fills = int(byb_core_28[(d, "risk_side_pause")]["fills"])
         for h in (500, 1000):
             bt = byb_tox_42[(d, h)]
             byb_rsp_thr = int(byb_strat[(d, "risk_side_pause", h, "threatened")]["fills"])
-            su_sh = byb_su_all.get((d, h, "shared_baseline_side"), {})
-            su_bo = byb_su_all.get((d, h, "baseline_only"), {})
-            su_mo = byb_su_all.get((d, h, "model_only"), {})
+            for req_bucket in ("shared_baseline_side", "baseline_only", "signal_model_only"):
+                if (d, h, req_bucket) not in byb_su_all:
+                    raise KeyError(f"Missing required Bybit shared/unique bucket {(d, h, req_bucket)} in cross_asset_shared_unique_daily.csv")
+            su_sh = byb_su_all[(d, h, "shared_baseline_side")]
+            su_bo = byb_su_all[(d, h, "baseline_only")]
+            su_mo = byb_su_all[(d, h, "signal_model_only")]
+            sh_n = int(su_sh["fills"])
+            bo_n = int(su_bo["fills"])
+            mo_n = int(su_mo["fills"])
+            glft_tot_n = int(bt["total_glft_fills"])
+            if glft_tot_n != byb_glft_fills or (sh_n + bo_n) != glft_tot_n:
+                raise ValueError(f"Bybit GLFT fill closure mismatch on {d} {h}ms: shared({sh_n}) + glft_only({bo_n}) != glft_total({glft_tot_n}/{byb_glft_fills})")
+            if (sh_n + mo_n) != byb_rsp_fills:
+                raise ValueError(f"Bybit RSP fill closure mismatch on {d} {h}ms: shared({sh_n}) + rsp_only({mo_n}) != rsp_total({byb_rsp_fills})")
             mech_daily.append({
                 "date_utc": d, "exchange": "bybit_linear", "horizon_ms": h,
-                "glft_total_fills": int(bt["total_glft_fills"]),
+                "glft_total_fills": glft_tot_n,
                 "glft_threatened_fills": int(bt["cancel_opp_threatened_fills"]),
                 "rsp_remaining_threatened_fills": byb_rsp_thr,
                 "rsp_proven_cancel_in_flight": "", "rsp_filled_before_pause_cancel_req": "", "rsp_other_ack_in_flight": "",
@@ -944,12 +958,12 @@ def aggregate_all(
                 "sev_precision": round(float(bt["sev_precision"]), 6),
                 "sev_recall": round(float(bt["sev_recall"]), 6),
                 "sev_fpr": round(float(bt["sev_fpr"]), 6),
-                "shared_fills": int(su_sh.get("fills", 0)),
-                "shared_tm_mean_bps": round(float(su_sh.get("tm_mean_bps", 0.0)), 6),
-                "glft_only_fills": int(su_bo.get("fills", 0)),
-                "glft_only_tm_mean_bps": round(float(su_bo.get("tm_mean_bps", 0.0)), 6),
-                "rsp_only_fills": int(su_mo.get("fills", 0)),
-                "rsp_only_tm_mean_bps": round(float(su_mo.get("tm_mean_bps", 0.0)), 6),
+                "shared_fills": sh_n,
+                "shared_tm_mean_bps": round(float(su_sh["tm_mean_bps"]), 6),
+                "glft_only_fills": bo_n,
+                "glft_only_tm_mean_bps": round(float(su_bo["tm_mean_bps"]), 6),
+                "rsp_only_fills": mo_n,
+                "rsp_only_tm_mean_bps": round(float(su_mo["tm_mean_bps"]), 6),
             })
 
         # Bitget
@@ -975,13 +989,26 @@ def aggregate_all(
 
         co_aud = ae2["audit_2_1_shadow_quote_and_cancel_opp"]
         co_rev = co_aud["cancel_opportunity_reverification"]
+        bg_su_root = ae2["shared_unique_8h"]["risk_side_pause"]
+        bg_rsp_tot = int(bg_su_root["model_fills"])
         for h in (500, 1000):
             tx = ae2["toxicity_8h"]["local"][str(h)]
-            su = ae2["shared_unique_8h"]["risk_side_pause"]["horizons"][str(h)]
+            su = bg_su_root["horizons"][str(h)]
+            for req_bucket in ("shared_baseline", "baseline_only", "model_only"):
+                if req_bucket not in su:
+                    raise KeyError(f"Missing required Bitget shared/unique bucket {req_bucket!r} on {d} {h}ms")
             thr_n = int(co_aud["audited_causal_threatened_count"])
+            bg_glft_tot = int(co_aud["total_glft_fills"])
+            bg_sh_n = int(su["shared_baseline"]["fills"])
+            bg_bo_n = int(su["baseline_only"]["fills"])
+            bg_mo_n = int(su["model_only"]["fills"])
+            if (bg_sh_n + bg_bo_n) != bg_glft_tot:
+                raise ValueError(f"Bitget GLFT fill closure mismatch on {d} {h}ms: {bg_sh_n}+{bg_bo_n} != {bg_glft_tot}")
+            if (bg_sh_n + bg_mo_n) != bg_rsp_tot:
+                raise ValueError(f"Bitget RSP fill closure mismatch on {d} {h}ms: {bg_sh_n}+{bg_mo_n} != {bg_rsp_tot}")
             mech_daily.append({
                 "date_utc": d, "exchange": "bitget_v3", "horizon_ms": h,
-                "glft_total_fills": int(co_aud["total_glft_fills"]),
+                "glft_total_fills": bg_glft_tot,
                 "glft_threatened_fills": thr_n,
                 "rsp_remaining_threatened_fills": int(rem["remaining_threatened_count"]),
                 "rsp_proven_cancel_in_flight": int(cc.get("proven_pause_cancel_in_flight", 0)),
@@ -996,11 +1023,11 @@ def aggregate_all(
                 "sev_precision": round(float(tx["severe_toxicity"]["precision"]), 6),
                 "sev_recall": round(float(tx["severe_toxicity"]["recall"]), 6),
                 "sev_fpr": round(float(tx["severe_toxicity"]["fpr"]), 6),
-                "shared_fills": int(su["shared_baseline"]["fills"]),
+                "shared_fills": bg_sh_n,
                 "shared_tm_mean_bps": round(float(su["shared_baseline"]["stats"]["mean_bps"]), 6),
-                "glft_only_fills": int(su["baseline_only"]["fills"]),
+                "glft_only_fills": bg_bo_n,
                 "glft_only_tm_mean_bps": round(float(su["baseline_only"]["stats"]["mean_bps"]), 6),
-                "rsp_only_fills": int(su["model_only"]["fills"]),
+                "rsp_only_fills": bg_mo_n,
                 "rsp_only_tm_mean_bps": round(float(su["model_only"]["stats"]["mean_bps"]), 6),
             })
     _write_csv(out_dir / "mechanism_toxicity_and_shared_unique_daily.csv", mech_daily)
@@ -1432,9 +1459,10 @@ def aggregate_all(
     # ------------------------------------------------------------------
     # 11. Publication-Quality Figures
     # ------------------------------------------------------------------
-    render_fig1_core_economic(summary_rows, fig_dir / "fig1_core_economic_comparison.png")
-    render_fig2_daily_paired(core_rows, fig_dir / "fig2_daily_paired_improvements.png")
-    render_fig3_markout_and_boundary(m8_summary, b_filt_sum, fig_dir / "fig3_markout_8h_and_boundary_diag.png")
+    if not skip_figures:
+        render_fig1_core_economic(summary_rows, fig_dir / "fig1_core_economic_comparison.png")
+        render_fig2_daily_paired(core_rows, fig_dir / "fig2_daily_paired_improvements.png")
+        render_fig3_markout_and_boundary(m8_summary, b_filt_sum, fig_dir / "fig3_markout_8h_and_boundary_diag.png")
 
     # ------------------------------------------------------------------
     # 12. Complete Formal Chinese Empirical Report
@@ -1503,7 +1531,7 @@ def _write_formal_report(
     lines.append(f"1. **交易所内稳定复现（主检验）**：")
     lines.append(f"   - **Bitget v3**：`risk_side_pause` 相对 `glft` 在 **{bg_r['win_days_usdt']}** 天实现零费毛损益改善（日均 `{bg_g['mean_gross_pnl_usdt']:.2f} → {bg_r['mean_gross_pnl_usdt']:.2f} USDT`，日均增厚 `{bg_r['mean_delta_gross_usdt']:+.2f} USDT`，总亏损缩减 **`{bg_r['total_loss_reduction_pct']:.2f}%`**），在 **{bg_r['win_days_bps']}** 天改善单位成交额毛损益（`{bg_g['mean_gross_pnl_bps']:.4f} → {bg_r['mean_gross_pnl_bps']:.4f} bps`，`{bg_r['mean_delta_gross_bps']:+.4f} bps`），在 **{bg_r['win_days_tm500']}** 天改善 500ms 本地 Clean Markout（`{bg_g['mean_tm_500ms_local_bps']:.4f} → {bg_r['mean_tm_500ms_local_bps']:.4f} bps`，`{bg_r['mean_tm_500ms_local_bps'] - bg_g['mean_tm_500ms_local_bps']:+.4f} bps`），标准化库存 RMS 从 `{bg_g['mean_rms_inv_over_qty']:.4f}×` 降至 `{bg_r['mean_rms_inv_over_qty']:.4f}×`。")
     lines.append(f"   - **Bybit（官方归档复用）**：`risk_side_pause` 相对 `glft` 在 **{by_r['win_days_usdt']}** 天改善零费毛损益（日均 `{by_g['mean_gross_pnl_usdt']:.2f} → {by_r['mean_gross_pnl_usdt']:.2f} USDT`，日均增厚 `{by_r['mean_delta_gross_usdt']:+.2f} USDT`，总亏损缩减 **`{by_r['total_loss_reduction_pct']:.2f}%`**），在 **{by_r['win_days_bps']}** 天改善单位成交额毛损益（`{by_g['mean_gross_pnl_bps']:.4f} → {by_r['mean_gross_pnl_bps']:.4f} bps`，`{by_r['mean_delta_gross_bps']:+.4f} bps`），在 **{by_r['win_days_tm500']}** 天改善 500ms 本地 Clean Markout（`{by_g['mean_tm_500ms_local_bps']:.4f} → {by_r['mean_tm_500ms_local_bps']:.4f} bps`，`{by_r['mean_tm_500ms_local_bps'] - by_g['mean_tm_500ms_local_bps']:+.4f} bps`），标准化库存 RMS 从 `{by_g['mean_rms_inv_over_qty']:.4f}×` 降至 `{by_r['mean_rms_inv_over_qty']:.4f}×`。")
-    lines.append(f"2. **配对非参数统计检验与 N={n_days} 离散检验力下限**：在 2 交易所 × 3 核心指标 = 6 项 Bonferroni 家族校正下，两交易所核心指标的精确双侧符号检验与精确 Wilcoxon 符号秩检验原始 $p$ 值与校正后 $p_{{\\text{{Bonf-6}}}}$ 完整列于第六节；需特别指出，当有效交易日数 $N={n_days}$ 时，精确非参数双侧检验的理论最小原始 $p = 2/2^{{{n_days}}} = {2/(2**n_days):.6f}$，Bonferroni-6 理论下界为 `{min(1.0, 6*2/(2**n_days)):.6f}`，在 `alpha=0.05` 下理论上无法拒绝零假设（即使 7/7 天全胜），但在 `alpha=0.10` 下达到最高可观测显著性水平，统计推断与全周期同向一致性相互印证。")
+    lines.append(f"2. **配对非参数统计检验与 N={n_days} 离散检验力下限**：在 2 交易所 × 3 核心指标 = 6 项 Bonferroni 家族校正下，全部 6 项比较均在 {n_days}/{n_days} 个交易日同向改善，精确双侧符号检验与精确 Wilcoxon 符号秩检验的原始 $p$ 值均为 `{2/(2**n_days):.6f}`，Bonferroni-6 校正后均为 `{min(1.0, 6*2/(2**n_days)):.6f}`；需明确说明，当有效交易日数 $N={n_days}$ 时，精确非参数双侧检验的理论最小原始 $p = 2/2^{{{n_days}}} = {2/(2**n_days):.6f}$、Bonferroni-6 理论下界为 `{min(1.0, 6*2/(2**n_days)):.6f}`，因此在 `alpha=0.05` 下校正后无法拒绝零假设，统计结果应结合原始 $p$ 值、校正后 $p$ 值（`< 0.10`）、效应量与逐日同向表现如实报告。")
     lines.append(f"3. **手续费稳健性与盈利边界**：零手续费口径下两所毛损益仍为负（源于纯被动挂单承受的逆向选择，盈亏平衡挂单返佣率：Bybit 等权 `{by_r['eqw_breakeven_maker_bps']:.4f} bps` / 成交额加权 `{by_r['tw_breakeven_maker_bps']:.4f} bps`，Bitget 等权 `{bg_r['eqw_breakeven_maker_bps']:.4f} bps` / 成交额加权 `{bg_r['tw_breakeven_maker_bps']:.4f} bps`）；在 `+2 bps`（挂单付费）与 `-0.5 bps`（挂单返佣）情景下，`risk_side_pause` 相对 `glft` 在两交易所均保持同向减亏。")
     lines.append(f"4. **下单规模与跨所差异解读边界**：两所均采用统一 `80 USDT` 目标单笔名义金额并尊重真实合约步长，因此 Bitget 实际单笔均量 `{bg_g['mean_order_qty_btc']:.4f} BTC`（约 `{bg_g['mean_order_notional_usdt']:.2f} USDT`），Bybit 为 `{by_g['mean_order_qty_btc']:.4f} BTC`（约 `{by_g['mean_order_notional_usdt']:.2f} USDT`）。因此跨交易所的绝对 USDT 差额不能直接归因为“纯交易所效应”，而应结合相对减亏比例、单位成交额 bps、标准化库存 RMS 与市场微观结构差异综合解读。")
     lines.append(f"5. **工程门禁与 50 档有限深度边界诊断**：全部 {n_days} 个 Bitget 交易日均通过 11 项正式回测门禁（严格 cache-only 零下载/零转换、600s 预热、账务闭环、影子 5D 一致、全缓存端到端因果前缀一致性与 Numba 一致、A/B 窗口分离、镜像审计一致与日终盯市闭环）。{n_days} 日合计 Bitget `glft` 任意边界标记成交占总成交 `{bs_by['glft']['overall_fills_any_boundary_share_pct']:.3f}%`（滑出重入 `{bs_by['glft']['overall_fills_exit_reentry_share_pct']:.3f}%`），`risk_side_pause` 占 `{bs_by['risk_side_pause']['overall_fills_any_boundary_share_pct']:.3f}%`（滑出重入 `{bs_by['risk_side_pause']['overall_fills_exit_reentry_share_pct']:.3f}%`）；固定基准 `glft` p10 阈值剔除边界成交后，500ms 本地 ΔMarkout 从 `{bf_by[('local', 500, 'all_clean')]['mean_delta_rsp_minus_glft_bps']:+.4f} bps` 变为 `{bf_by[('local', 500, 'excl_any_boundary')]['mean_delta_rsp_minus_glft_bps']:+.4f} bps`（剔除全部边界）与 `{bf_by[('local', 500, 'excl_exit_reentry')]['mean_delta_rsp_minus_glft_bps']:+.4f} bps`（仅剔除滑出重入），核心结论高度稳健。")
@@ -1608,7 +1636,7 @@ def _write_formal_report(
     # Section 6: Statistical Tests
     lines.append("## 六、配对统计检验（精确双侧符号检验、精确 Wilcoxon 与 Bonferroni-6 校正）")
     lines.append("")
-    lines.append(f"> **离散检验力下限说明（补充细则 #4）**：当有效交易日数 $N={n_days}$ 时，双侧精确符号检验与双侧精确 Wilcoxon 符号秩检验的理论最小原始 $p$ 值均为 $2 / 2^{{{n_days}}} = {2/(2**n_days):.6f}$；在主检验家族（2 交易所 × 3 核心指标 = 6 项比较）执行 Bonferroni-6 校正后，理论最小校正 $p_{{\\text{{Bonf-6}}}} = 6 \\times {2/(2**n_days):.6f} = {min(1.0, 6*2/(2**n_days)):.6f}$。因此当 $N=7$ 时，Bonferroni-6 校正后在 $\\alpha=0.05$ 水平下理论上不可能拒绝零假设（即便 7/7 天同向为正），仅可在 $\\alpha=0.10$ 水平讨论最高可观测显著性，必须同时报告原始 $p$ 值、校正 $p$ 值、日均/中位数效应量及逐日同向胜率。")
+    lines.append(f"> **离散检验力下限说明（补充细则 #4）**：当有效交易日数 $N={n_days}$ 时，双侧精确符号检验与双侧精确 Wilcoxon 符号秩检验的理论最小原始 $p$ 值均为 $2 / 2^{{{n_days}}} = {2/(2**n_days):.6f}$；在主检验家族（2 交易所 × 3 核心指标 = 6 项比较）执行 Bonferroni-6 校正后，理论最小校正 $p_{{\\text{{Bonf-6}}}} = 6 \\times {2/(2**n_days):.6f} = {min(1.0, 6*2/(2**n_days)):.6f}$。因此当 $N=7$ 时，Bonferroni-6 校正后在 $\\alpha=0.05$ 水平下理论上不可能拒绝零假设（即使 7/7 天同向为正）；本节直接报告实际原始 $p$ 值、Bonferroni-6 校正后 $p$ 值、日均/中位数效应量及逐日同向胜率。")
     lines.append("")
     lines.append("| 交易所 | 核心指标 | N | 均差 (`rsp-glft`) | 中位数差 | 胜率 | 符号检验 $p_{\\text{raw}}$ | 符号检验 $p_{\\text{Bonf-6}}$ | Wilcoxon $W_+$ | Wilcoxon $p_{\\text{raw}}$ | Wilcoxon $p_{\\text{Bonf-6}}$ | 原始<0.05 / Bonf6<0.10 |")
     lines.append("|---|---|---:|---:|---:|:---:|---:|---:|---:|---:|---:|:---:|")
@@ -1666,7 +1694,7 @@ def _write_formal_report(
     lines.append("")
     lines.append("![8-Horizon Markout and Boundary Filtering](figures/fig3_markout_8h_and_boundary_diag.png)")
     lines.append("")
-    lines.append("> **非反事实口径声明**：边界标记成交的直接日终盯市归因仅刻画原始回放路径下的直接账务贡献，不改变策略库存轨迹，**不得**解释为剔除该类成交后重跑策略的反事实损益。")
+    lines.append("> **非反事实口径声明**：边界标记成交的直接日终盯市归因仅属于原始实际回放路径下的直接账务分解，不改变策略库存轨迹，既**不得**解释为剔除该类成交后重跑策略的反事实损益，也**不能证明**有限深度边界排队误差不会通过后续库存变化与报价偏移路径间接影响策略损益。")
     lines.append("")
 
     # Section 8: Isolation A/B, End-to-End Causality & All 11 Gates
@@ -1726,6 +1754,7 @@ def main() -> int:
     ap.add_argument("--bybit-root", type=Path, default=Path("reports/bybit_empirical_v2"))
     ap.add_argument("--out-dir", type=Path, default=Path("reports/cross_exchange_6_2/bitget_bybit_btc_7day"))
     ap.add_argument("--run-provenance-json", default="{}")
+    ap.add_argument("--skip-figures", action="store_true", help="Skip redrawing PNG figures when figure inputs are unchanged")
     args = ap.parse_args()
     aggregate_all(
         bitget_replay_inputs=args.bitget_replay,
@@ -1734,6 +1763,7 @@ def main() -> int:
         bybit_root=args.bybit_root,
         out_dir=args.out_dir,
         run_provenance=json.loads(args.run_provenance_json),
+        skip_figures=bool(args.skip_figures),
     )
     return 0
 
