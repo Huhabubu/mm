@@ -475,7 +475,9 @@ def run_bitget_formal_replay(
                 for mname in ("glft", "risk_side_pause"):
                     if not research["stage1"]["models"][mname]["accounting_closed"]:
                         raise RuntimeError(f"{date_utc}: accounting closure failed for {mname}")
-                warmup_ok = bool(ev2["audited_eval_v2"]["audit_2_3_warmup_boundary"]["strict_600s_gate_passed"])
+                warmup_ok = bool(ev2["audited_eval_v2"]["audit_2_3_warmup_boundary"]["strict_warmup_gate_passed"])
+                if not warmup_ok:
+                    raise RuntimeError(f"{date_utc}: strict 600s warmup gate failed!")
 
                 # Enhanced Section 3 50-Level Depth Boundary Special Diagnostic
                 scenario = research["effective_parameters"]["scenario"]
