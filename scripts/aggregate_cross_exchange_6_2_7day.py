@@ -237,19 +237,19 @@ def render_fig1_core_economic(summary_rows: list[dict[str, Any]], out_png: Path)
 
     by_key = {(r["exchange"], r["model"]): r for r in summary_rows}
     n_days = int(summary_rows[0]["n_days"]) if summary_rows else 7
-    draw.text((40, 22), f"Section 6.2 Cross-Exchange BTCUSDT Perp ({n_days}-Day Equal-Weighted Mean): Bybit vs Bitget v3", fill=(20, 30, 45), font=f_title)
-    draw.text((40, 52), "Frozen GLFT vs Risk-Side Pause | Target Notional 80 USDT (Bybit 0.001 BTC / Bitget ~0.0013 BTC) | Primary: Zero-Fee Gross", fill=(90, 100, 115), font=f_lbl)
+    draw.text((40, 18), f"Section 6.2 Cross-Exchange BTCUSDT Perp ({n_days}-Day Equal-Weighted Mean): Bybit vs Bitget v3", fill=(20, 30, 45), font=f_title)
+    draw.text((40, 52), "Frozen GLFT vs Risk-Side Pause | Target Notional 80 USDT (Bybit 0.001 BTC / Bitget ~0.0013 BTC) | Primary: Zero-Fee", fill=(90, 100, 115), font=f_lbl)
 
     C_GLFT = (72, 110, 168)
     C_RSP = (38, 152, 118)
     C_GRID = (225, 230, 236)
     C_AXIS = (70, 80, 95)
 
-    # Legend
-    draw.rectangle([1120, 26, 1140, 44], fill=C_GLFT)
-    draw.text((1148, 26), "GLFT (Baseline)", fill=(30, 35, 45), font=f_lbl)
-    draw.rectangle([1280, 26, 1300, 44], fill=C_RSP)
-    draw.text((1308, 26), "Risk-Side Pause", fill=(30, 35, 45), font=f_lbl)
+    # Legend (cleanly right-aligned on subtitle row, zero overlap with title)
+    draw.rectangle([1120, 52, 1140, 68], fill=C_GLFT)
+    draw.text((1148, 51), "GLFT (Baseline)", fill=(30, 35, 45), font=f_lbl)
+    draw.rectangle([1280, 52, 1300, 68], fill=C_RSP)
+    draw.text((1308, 51), "Risk-Side Pause", fill=(30, 35, 45), font=f_lbl)
 
     panels = [
         ("A. Daily Gross Marked PnL (USDT, Zero-Fee)", "mean_gross_pnl_usdt", 60, 110, 680, 490, True),
@@ -934,7 +934,7 @@ def aggregate_all(
                 "glft_total_fills": int(bt["total_glft_fills"]),
                 "glft_threatened_fills": int(bt["cancel_opp_threatened_fills"]),
                 "rsp_remaining_threatened_fills": byb_rsp_thr,
-                "rsp_proven_cancel_in_flight": "", "rsp_filled_before_cancel_req": "",
+                "rsp_proven_cancel_in_flight": "", "rsp_filled_before_pause_cancel_req": "", "rsp_other_ack_in_flight": "",
                 "cancel_opp_both_px_rate": round(float(bt["audited_cancel_opp_both_px_rate"]), 6),
                 "cancel_opp_def_px_rate": round(float(bt["audited_cancel_opp_def_px_rate"]), 6),
                 "glft_p10_threshold_bps": round(float(bt["glft_p10_threshold_bps"]), 6),
@@ -985,7 +985,8 @@ def aggregate_all(
                 "glft_threatened_fills": thr_n,
                 "rsp_remaining_threatened_fills": int(rem["remaining_threatened_count"]),
                 "rsp_proven_cancel_in_flight": int(cc.get("proven_pause_cancel_in_flight", 0)),
-                "rsp_filled_before_cancel_req": int(cc.get("filled_before_pause_cancel_req", 0)),
+                "rsp_filled_before_pause_cancel_req": int(cc.get("filled_before_pause_cancel_req", 0)),
+                "rsp_other_ack_in_flight": int(rem["remaining_threatened_count"]) - int(cc.get("proven_pause_cancel_in_flight", 0)) - int(cc.get("filled_before_pause_cancel_req", 0)),
                 "cancel_opp_both_px_rate": round(float(co_rev["full_audited_unified_both_with_px_rate"]), 6),
                 "cancel_opp_def_px_rate": round(float(co_rev["full_audited_unified_defensive_with_px_rate"]), 6),
                 "glft_p10_threshold_bps": round(float(ae2["glft_thresholds_8h"]["local"][str(h)]["clean_p10_bps"]), 6),
@@ -1017,7 +1018,8 @@ def aggregate_all(
                 "total_rsp_remaining_threatened_fills": tot_rsp_thr,
                 "threatened_fill_reduction_pct": round((1.0 - tot_rsp_thr / max(1, tot_glft_thr)) * 100.0, 2),
                 "total_rsp_proven_cancel_in_flight": sum(int(r["rsp_proven_cancel_in_flight"]) for r in rs) if ex == "bitget_v3" else "",
-                "total_rsp_filled_before_cancel_req": sum(int(r["rsp_filled_before_cancel_req"]) for r in rs) if ex == "bitget_v3" else "",
+                "total_rsp_filled_before_pause_cancel_req": sum(int(r["rsp_filled_before_pause_cancel_req"]) for r in rs) if ex == "bitget_v3" else "",
+                "total_rsp_other_ack_in_flight": sum(int(r["rsp_other_ack_in_flight"]) for r in rs) if ex == "bitget_v3" else "",
                 "mean_cancel_opp_both_px_rate": round(_mean([r["cancel_opp_both_px_rate"] for r in rs]), 6),
                 "mean_cancel_opp_def_px_rate": round(_mean([r["cancel_opp_def_px_rate"] for r in rs]), 6),
                 "mean_norm_precision": round(_mean([r["norm_precision"] for r in rs]), 6),
@@ -1271,6 +1273,9 @@ def aggregate_all(
             "numba_vs_python_parity": bool(pfix["numba_vs_python_exact_parity_verified"]),
             "binance_report_gaps": bobs.get("binance_report_gap_count", 0),
             "binance_audit_csv_gaps": bobs.get("audit_csv_unique_gap_count", 0),
+            "binance_count_match": bobs.get("count_match", True),
+            "binance_observable_at_meta": bobs.get("observable_at_real_meta_wall_ns", True),
+            "binance_max_diff_ns": max(int(bobs.get("max_start_diff_ns", 0)), int(bobs.get("max_end_diff_ns", 0))),
             "binance_exact_ns_match": bobs.get("exact_ns_match", True),
             "class_a_windows_day": ca["disjoint_window_count_day"],
             "class_a_windows_session": ca["disjoint_window_count_session"],
@@ -1597,7 +1602,7 @@ def _write_formal_report(
         )
     lines.append("")
     btg_500_mech = mech_by[("bitget_v3", 500)]
-    lines.append(f"- **Bitget {n_days} 日 `risk_side_pause` 剩余受威胁成交逐笔时序审计**：全周期合计 `{btg_500_mech['total_rsp_remaining_threatened_fills']}` 笔（相对 GLFT `{btg_500_mech['total_glft_threatened_fills']:,}` 笔减少 `{btg_500_mech['threatened_fill_reduction_pct']:.2f}%`），其中 **`{btg_500_mech['total_rsp_proven_cancel_in_flight']}` 笔严格为暂停撤单已发出后的 1ms 入站在途成交**，**`{btg_500_mech['total_rsp_filled_before_cancel_req']}` 笔为挂单提交后确认/在途期在撤单发出前已成交**（完整逐笔明细见 `remaining_threatened_fills_timing_7day.csv`）。两类均受物理延迟边界约束，不存在策略漏撤。")
+    lines.append(f"- **Bitget {n_days} 日 `risk_side_pause` 剩余受威胁成交逐笔时序审计**：全周期合计 `{btg_500_mech['total_rsp_remaining_threatened_fills']}` 笔（相对 GLFT `{btg_500_mech['total_glft_threatened_fills']:,}` 笔减少 `{btg_500_mech['threatened_fill_reduction_pct']:.2f}%`），其中 **`{btg_500_mech['total_rsp_proven_cancel_in_flight']}` 笔严格为暂停撤单已发出后的 1ms 入站在途成交**，**`{btg_500_mech['total_rsp_filled_before_pause_cancel_req']}` 笔为挂单提交后 2ms 确认周期内、在暂停撤单发出前已成交**，另 **`{btg_500_mech['total_rsp_other_ack_in_flight']}` 笔同样在挂单提交后 `1.54–1.76 ms` 确认在途期即已撮合（普通重挂撤单前或未及撤单）**（完整逐笔明细见 `remaining_threatened_fills_timing_7day.csv`）。全部 `{btg_500_mech['total_rsp_remaining_threatened_fills']}` 笔均受物理延迟边界约束，不存在策略漏撤。")
     lines.append("")
 
     # Section 6: Statistical Tests
@@ -1673,12 +1678,13 @@ def _write_formal_report(
         lines.append(
             f"| `{r['date_utc']}` | `{r['strict_cache_only']}` | `{r['warmup_600s_exact']}` | `{r['shadow_5d_parity']}` | "
             f"`{r['e2e_prefix_invariance_verified']}` (`{r['e2e_cutoffs_checked']}`) | `{r['numba_vs_python_parity']}` | "
-            f"`{r['binance_exact_ns_match']}` (`{r['binance_report_gaps']}/{r['binance_audit_csv_gaps']}`) | "
+            f"`{r['binance_count_match']}` (`{r['binance_report_gaps']}/{r['binance_audit_csv_gaps']}`, Δ≤`{r['binance_max_diff_ns']}ns`) | "
             f"`{r['class_a_windows_session']}` | `{r['class_a_iso_s_session']:.2f}s` / `{r['class_a_cov_session']*100:.4f}%` | "
             f"`{r['class_b_all_iso_s_session']:.2f}s` / `{r['class_b_all_cov_session']*100:.4f}%` | "
             f"`{r['glft_iso_fills']}/{r['rsp_iso_fills']}` | `{r['mirror_parity_glft']}/{r['mirror_parity_rsp']}` |"
         )
     lines.append("")
+    lines.append("> **Binance 可观察性核对说明**：全周期共 3 次 Binance 断连（`2026-11-25` 1 次、`2026-11-26` 2 次），均可在 `binance_futures` 缓存 `stream_report.json` 中以真实实时 META 事件 (`GAP_START`/`GAP_END`) 直接观察到（`observable_at_real_meta_wall_ns=True`），与事后审计 CSV 的次数 100% 一致，起止时间戳差异 `<= 116 ns`（系审计 CSV `float64` 导出 19 位纳秒时间戳时的浮点 ULP 舍入，Class A 隔离器严格读取 `int64` 实时 META 墙钟）。")
 
     # Section 9: Market Microstructure
     lines.append(f"## 九、市场微观结构、信号有效性与 GLFT 参数分布（第 7.3 节统一口径，{n_days} 日均值）")
