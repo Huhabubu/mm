@@ -350,4 +350,25 @@
 - **机制与 50 档有限深度边界诊断（Bitget 7 日合计）**：受威胁成交由 `31,880` 降至 `56` 笔（`-99.82%`），56 笔经逐笔时序拆分为 `32` 笔严格撤单在途 + `22` 笔确认前暂停撤单前成交 + `2` 笔确认在途期成交（零策略漏撤）；50 档任意边界标记成交占 `glft 2.036%`（`2,675/131,414`、滑出重入 `0.122%`）与 `rsp 0.822%`（`709/86,262`、滑出重入 `0.068%`）；固定基准 `glft` p10 阈值剔除后，500ms 本地 ΔMarkout 由 `+0.0430 bps` 变为 `+0.0396 bps`（剔除全部边界，保留 `92.0%`）与 `+0.0432 bps`（仅剔除滑出重入，`100.5%`），直接日终盯市归因累计 `glft +77.3072` vs `rsp +18.1964 USDT`（`rsp - glft = -59.1108 USDT`，未虚增暂停策略优势；仅作已实现路径归因，非反事实收益）。
 - **归档产物与当前状态**：完整报告、18 份明细与汇总 CSV、溯源 JSON 及 3 张配图均已由零硬编码脚本 [scripts/aggregate_cross_exchange_6_2_7day.py](scripts/aggregate_cross_exchange_6_2_7day.py) 生成并归档至 `reports/cross_exchange_6_2/bitget_bybit_btc_7day/`（主报告 [CROSS_EXCHANGE_6_2_BITGET_BYBIT_BTC_7DAY_REPORT.md](reports/cross_exchange_6_2/bitget_bybit_btc_7day/CROSS_EXCHANGE_6_2_BITGET_BYBIT_BTC_7DAY_REPORT.md)、单日补核报告 [SINGLE_DAY_20261128_REVERIFY_AND_ERRATA_REPORT.md](reports/cross_exchange_6_2/bitget_bybit_btc_7day/SINGLE_DAY_20261128_REVERIFY_AND_ERRATA_REPORT.md)）。**第 6.2 节第三阶段已全部完成，现暂停等待用户验收与论文正文写作授权。**
 
+## 2026-12-08 第6.2节归档勘误与第6.5节交易费用敏感性分析完成（已暂停等待验收）
+
+> **任务边界声明**：以 `7130ec78b60acf2c7eb8766e15ab19e2fbabb763` 为基线，纯本地完成两项独立工作：(1) 第 6.2 节汇总脚本 Bybit 独有成交分类映射勘误与两处报告表述收紧；(2) 基于既有冻结成交路径的第 6.5 节静态交易费用敏感性分析与正式归档。**未启动任何新回测或 Kaggle 任务、未下载或转换行情、未修改冻结策略与转换器、未开展第 6.6 节参数实验、未修改任何受保护说明文档与论文正文**。
+
+### 1. 第 6.2 节归档勘误（独立提交，改动仅限汇总层）
+- **根因与修复**：修正 [scripts/aggregate_cross_exchange_6_2_7day.py](scripts/aggregate_cross_exchange_6_2_7day.py) 读取 Bybit 独有成交桶名错误（`model_only` → `signal_model_only`），移除 `.get(..., 0)` 静默填零回退，新增缺失桶显式报错检查与全 28 组（7 日 × 2 期限 × 2 所）共同/独有成交数量闭合断言（`shared + glft_only == glft_total`、`shared + rsp_only == rsp_total` 全部精确通过）。
+- **修正后 Bybit `risk_side_pause` 独有成交 7 日等权 Markout**：`500 ms = -0.681474 bps`（独立复算 `-0.6814742111`）、`1000 ms = -0.710423 bps`（独立复算 `-0.7104229677`），与复算基准完全一致。
+- **两处表述收紧**：主报告删除“最高可观测显著性”表述（直接报告原始 `p = 0.015625` 与 Bonferroni-6 校正 `p = 0.093750`），并在 50 档有限深度边界非反事实声明中补充“直接盯市归因仅属于实际路径分解，不能证明排队误差不会通过后续库存与报价路径间接影响策略损益”。
+- **严格隔离未受影响产物**：经 `git diff --stat` 确认仅更新 `mechanism_toxicity_and_shared_unique_daily.csv`、`mechanism_toxicity_and_shared_unique_summary.csv`、`CROSS_EXCHANGE_6_2_BITGET_BYBIT_BTC_7DAY_REPORT.md`、汇总脚本及新增勘误记录 [ERRATA_BYBIT_UNIQUE_FILLS_AND_WORDING.md](reports/cross_exchange_6_2/bitget_bybit_btc_7day/ERRATA_BYBIT_UNIQUE_FILLS_AND_WORDING.md)；核心毛损益、总体 Markout、库存风险、统计检验、准入清单及 3 幅未引用独有成交字段的原 PNG 图件（`--skip-figures`）均逐字节未变。
+
+### 2. 第 6.5 节静态交易费用敏感性分析（`reports/fee_sensitivity_6_5/`）
+- **可复现计算与十项验收全通过**（脚本 [scripts/analyze_fee_sensitivity_6_5.py](scripts/analyze_fee_sensitivity_6_5.py)，验收审计 [fee_sensitivity_verification_audit.json](reports/fee_sensitivity_6_5/fee_sensitivity_verification_audit.json)）：
+  - 主样本严格去重合并为 **`182`** 个唯一模型-市场-交易日（Bybit 6 币种 × 4 模型 × 7 日 = `168` + Bitget BTC × 2 模型 × 7 日 = `14`；`28` 条 Bybit BTC 重叠误差 `0.00e+00`，`14` 条第 6.2 节重叠误差 `<= 4.85e-7 USDT`，全部保留全精度 `btc_core_model_days_28.csv` 为权威源）；独立留出样本 `2026-11-30`（`2` 模型日）严格隔离单独分析。
+  - 9 档假设费率情景（`-1.50, -1.00, -0.75, -0.50, -0.25, 0.00, +0.50, +1.00, +2.00 bps`）的 `0 / +2 / -0.5 bps` 复现、线性斜率、盈亏平衡点零残差（`<= 1.14e-13 USDT`）、策略交叉点等净损益与 `f_cross ± 0.05 bps` 胜负方向数值验向（`<= 2.27e-13 USDT`）、毛损益/费用双效应分解闭合（`<= 1.71e-13 USDT`）、等权与成交额加权区分及不重复开展费率网格显著性检验十项全部通过。
+- **核心实证发现**：
+  - **Bybit BTC 四模型主分析**：`risk_side_pause` 相对 `glft` 在 `0 bps` 增厚 `+21.56 USDT/日`（7/7 天），`+2.00 bps` 下缩量节费放大净改善至 `+70.29 USDT/日`（费用效应 `+48.72 USDT/日` 占 `69.3%`），`-0.50 bps` 返佣下虽损失 `-12.18 USDT/日` 返佣仍保留 `+9.38 USDT/日` 净优势（7/7 天）；累计策略交叉点 `f_cross(rsp, glft) = -0.8851 bps`（`f > -0.8851` 时 `risk_side_pause` 占优，`f < -0.8851` 时 `glft` 占优）；`risk_side_pause` 相对 `both_1p0` / `defensive_1p0` 交叉费率分别为 `-0.6404` / `-0.6634 bps`（返佣深于 `-0.66 bps` 后缩量更轻的平移/外移模型逐步反超暂停模型）。
+  - **盈亏平衡返佣依赖（区分带符号 `f*` 与正数需返佣幅度）**：Bybit BTC 成交额加权带符号 `f_agg*` 由 `glft -0.7265 bps` 收窄至 `risk_side_pause -0.7008 bps`（需返佣降低 `+0.0257 bps` / `3.54%`）；Bitget BTC 由 `-0.7383 bps` 收窄至 `-0.6906 bps`（降低 `+0.0478 bps` / `6.47%`）；Bybit 其余五币种（ETH/SOL/XRP/DOGE/SUI）需返佣降低 `+0.0372` 至 `+0.1025 bps`（`+4.5%` 至 `+8.9%`），交叉费率区间 `-0.949` 至 `-1.610 bps`。
+  - **独立留出日 `2026-11-30`（Bybit BTC）**：`glft` / `risk_side_pause` 盈亏平衡费率 `-0.8242 / -0.8031 bps`，交叉点 `f_cross = -0.9151 bps`（`f > -0.9151` 时 `risk_side_pause` 占优），与七日主样本一致。
+- **归档交付物**：完整报告 [FEE_SENSITIVITY_6_5_REPORT.md](reports/fee_sensitivity_6_5/FEE_SENSITIVITY_6_5_REPORT.md)、11 份正式 CSV、2 份审计与溯源 JSON 及 3 幅由正式 CSV 自动生成并经视觉核查的临时编号图件 `figures/fig_temp1..3*.png`。**当前暂停等待验收，未自动启动第 6.6 节参数敏感性实验。**
+
+
 
