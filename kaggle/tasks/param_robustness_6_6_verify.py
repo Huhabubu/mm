@@ -146,7 +146,7 @@ def _verify_p0_20261128(research: dict[str, Any], ref: dict[str, Any]) -> dict[s
     mo_by_m = aud["markout_8h_by_model"]
     for mname in ("glft", "risk_side_pause"):
         for clk in ("local", "exchange"):
-            for h in (1, 5, 10, 50, 100, 250, 500, 1000):
+            for h in (1, 5, 10, 20, 50, 100, 500, 1000):
                 key = f"{clk}_{h}ms"
                 exp = ref["markout_8h"][mname][key]
                 blk = mo_by_m[mname]["clocks"][clk]["horizons"][str(h)]["all_clean"]
