@@ -3,12 +3,15 @@ import numpy as np
 
 NS=1_000_000_000
 
-def exact_moments_5s(bin_ts,bin_mid,gate_ts,gate_mid,grid_start,grid_stop):
+def exact_moments_5s(bin_ts,bin_mid,gate_ts,gate_mid,grid_start,grid_stop,window_seconds=600):
     """Return (5s times, time-weighted means, standard deviations, coverage).
 
     As-of at event times, hold the last visible price until the next event.
     Prefix integrals are used for speed, but F(t) uses events at/before t only.
     """
+    window_seconds=int(window_seconds)
+    if window_seconds<=0:
+        raise ValueError("window_seconds must be positive")
     for ts,mid in ((bin_ts,bin_mid),(gate_ts,gate_mid)):
         if len(ts)!=len(mid) or not len(ts) or np.any(np.diff(ts)<0):
             raise ValueError("Invalid timestamp/mid arrays")
@@ -27,7 +30,7 @@ def exact_moments_5s(bin_ts,bin_mid,gate_ts,gate_mid,grid_start,grid_stop):
     grid=np.arange(grid_start,grid_stop,5*NS,dtype=np.int64)
     if len(grid)==0:
         raise ValueError("No 5s grid")
-    older=grid-600*NS
+    older=grid-window_seconds*NS
 
     def f(t,integral,values):
         idx=np.searchsorted(events,t,side="right")-1
@@ -43,7 +46,7 @@ def exact_moments_5s(bin_ts,bin_mid,gate_ts,gate_mid,grid_start,grid_stop):
     f2t=f(grid,cum2,spreads**2)
     f2l=f(older,cum2,spreads**2)
     effective=(grid-np.maximum(older,events[0])).astype(np.float64)/NS
-    coverage=effective/600.
+    coverage=effective/float(window_seconds)
     if np.any(coverage<.99):
         raise ValueError("Insufficient paired quote history for baseline")
     basis=(ft-fl)/effective

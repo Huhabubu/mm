@@ -617,6 +617,8 @@ def run_stage3_shadow_audit(
                 str(core_options["cross_timestamp_tie_mode"]),
                 iso_arr,
                 sh_iso,
+                float(core_options.get("sigma_threshold", 1.645)),
+                int(core_options.get("train_steps", 6000)),
             )
             probe_rows = np.asarray(probe_rows, dtype=np.float64)
             audited_probe_rows = np.asarray(audited_probe_rows, dtype=np.float64)
@@ -642,7 +644,7 @@ def run_stage3_shadow_audit(
         shadow_decisions = int(raw[1])
         shadow_max_ops = int(diag[0])
         summary = summarize(raw, trade_minutes, True, 0.0, scenario["position_cap"], scenario["qty"],
-                            tail_tolerance_samples=25)
+                            tail_tolerance_samples=25, warmup_steps=int(core_options.get("train_steps", 6000)))
         st = summary["trading"]
         if return_raw_extras:
             try:
@@ -1312,6 +1314,10 @@ def run_models_on_arrays(
     queue_model: str = "power_prob_queue_model(2.0)",
     include_iso_boundary_fill_diagnostics: bool = False,
     eval_isolation_records: list[dict[str, Any]] | None = None,
+    forced_start_ns_override: int | None = None,
+    stop_at_ns_override: int | None = None,
+    pretrade_mid_override: float | None = None,
+    strict_warmup_ns_override: int | None = None,
 ) -> dict[str, Any]:
     """Run all configured models & research stages (1, 2, 3, 4, 5A, 5B, 5C) on one converted day.
 
@@ -1344,9 +1350,15 @@ def run_models_on_arrays(
     train_minutes = int(strat["train_minutes"])
     trade_minutes = int(strat["trade_minutes"])
     trade_steps = int(trade_minutes * 600)
+    sigma_threshold = float(strat.get("sigma_threshold", 1.645))
+    signal_window_seconds = int(strat.get("signal_window_seconds", 600))
+    glft_window_seconds = int(strat.get("glft_window_seconds", train_minutes * 60))
+    train_steps = int(glft_window_seconds * 10)
 
     # 0. Verify initial L2 book snapshot exists before warmup ends (Supplemental #4)
     trade_start_ns = int(day_start_ns) + train_minutes * 60 * NS
+    eval_start_ns = int(strict_warmup_ns_override) if strict_warmup_ns_override is not None else trade_start_ns
+    basis_start_ns = int(day_start_ns) + signal_window_seconds * NS
     with np.load(hbt_path, allow_pickle=False) as _zh:
         _hd = _zh["data"]
         _snap_mask = (_hd["ev"].astype(np.uint64) & np.uint64(0xFF)) == np.uint64(DEPTH_SNAPSHOT_EVENT)
@@ -1354,19 +1366,21 @@ def run_models_on_arrays(
         _first_snap_ns = int(_snap_ts[0]) if len(_snap_ts) else -1
         _hbt_first_local_ns = int(_hd["local_ts"][0]) if len(_hd) else -1
         _hbt_last_local_ns = int(_hd["local_ts"][-1]) if len(_hd) else -1
-    if _first_snap_ns < 0 or _first_snap_ns >= trade_start_ns:
+    if _first_snap_ns < 0 or _first_snap_ns >= min(trade_start_ns, eval_start_ns):
         raise ValueError(
-            f"Initial L2 book invalid before 600s warmup end: first_snapshot_local_ts_ns={_first_snap_ns}, "
-            f"trade_start_ns={trade_start_ns}"
+            f"Initial L2 book invalid before warmup end: first_snapshot_local_ts_ns={_first_snap_ns}, "
+            f"trade_start_ns={trade_start_ns}, eval_start_ns={eval_start_ns}"
         )
     initial_book_check = {
         "initial_book_valid_before_trading": True,
-        "warmup_seconds": train_minutes * 60,
+        "warmup_seconds": int((eval_start_ns - int(day_start_ns)) // NS),
+        "glft_window_seconds": glft_window_seconds,
+        "signal_window_seconds": signal_window_seconds,
         "first_hbt_local_ts_ns": _hbt_first_local_ns,
         "last_hbt_local_ts_ns": _hbt_last_local_ns,
         "first_snapshot_local_ts_ns": _first_snap_ns,
         "first_snapshot_offset_from_day_start_ms": round((_first_snap_ns - int(day_start_ns)) / 1e6, 3),
-        "trade_start_ns": trade_start_ns,
+        "trade_start_ns": eval_start_ns,
     }
 
     # 1. Signal visible clock (0ms extra delay for Tokyo L2; 2.5ms for Tardis legacy)
@@ -1395,20 +1409,35 @@ def run_models_on_arrays(
         book_locals = np.ascontiguousarray(m_loc, dtype=np.int64)
         book_exchanges = np.ascontiguousarray(m_exc, dtype=np.int64)
 
-    # 3. Strictly causal 600s time-weighted basis & sigma on 5s clock
+    # 3. Strictly causal time-weighted basis & sigma on 5s clock
     bin_ts_dedup, bin_mid_dedup = dedup_last_by_ts(binance_visible_ns, binance_mid)
     maker_ts_dedup, maker_mid_dedup = dedup_last_by_ts(m_loc, m_mid)
-    trade_stop_ns = min(int(day_end_ns), trade_start_ns + trade_minutes * 60 * NS)
+    default_trade_stop_ns = min(int(day_end_ns), trade_start_ns + trade_minutes * 60 * NS)
+    trade_stop_ns = int(stop_at_ns_override) if stop_at_ns_override is not None else default_trade_stop_ns
+    if stop_at_ns_override is not None or train_steps != 6000:
+        engine_trade_steps = max(
+            trade_steps,
+            int(math.ceil((trade_stop_ns - int(day_start_ns)) / 100_000_000)) - train_steps + 20,
+        )
+        summary_trade_minutes = int(round((trade_stop_ns - int(day_start_ns)) / (60 * NS))) - (train_steps // 600)
+    else:
+        engine_trade_steps = trade_steps
+        summary_trade_minutes = trade_minutes
     grid_stop_ns = min(trade_stop_ns, int(min(bin_ts_dedup[-1], maker_ts_dedup[-1])) + 1)
     grid, basis, sigma, cov = exact_moments_5s(
-        bin_ts_dedup, bin_mid_dedup, maker_ts_dedup, maker_mid_dedup, trade_start_ns, grid_stop_ns
+        bin_ts_dedup, bin_mid_dedup, maker_ts_dedup, maker_mid_dedup,
+        basis_start_ns, grid_stop_ns, window_seconds=signal_window_seconds,
     )
 
-    pretrade_mid_arr = maker_mid_dedup[maker_ts_dedup < trade_start_ns]
-    if not len(pretrade_mid_arr):
-        raise ValueError(f"missing {spec['exchange']} pretrade L1 midpoints before {trade_start_ns}")
+    if pretrade_mid_override is not None:
+        pretrade_mid_val = float(pretrade_mid_override)
+    else:
+        pretrade_mid_arr = maker_mid_dedup[maker_ts_dedup < trade_start_ns]
+        if not len(pretrade_mid_arr):
+            raise ValueError(f"missing {spec['exchange']} pretrade L1 midpoints before {trade_start_ns}")
+        pretrade_mid_val = float(np.median(pretrade_mid_arr))
     scenario = compute_strategy_scenario(
-        float(np.median(pretrade_mid_arr)),
+        pretrade_mid_val,
         spec,
         target_notional_usdt=float(strat["target_notional_usdt"]),
         risk_aversion_per_usdt=float(strat["risk_aversion_per_usdt"]),
@@ -1467,33 +1496,45 @@ def run_models_on_arrays(
         "depth_is_20_level_snapshot": False,
         "forced_start_ns": 0,
         "isolation_intervals_ns": iso_iv_arr,
+        "sigma_threshold": sigma_threshold,
+        "train_steps": train_steps,
     }
 
     # 4. Shared calibration witness (cap=0, feed-only)
     t_wit = time.time()
-    w_stop = witness_stop_ns if witness_stop_ns is not None else min(trade_stop_ns, int(day_start_ns) + 1800 * NS)
-    shared_start = None
+    w_stop = witness_stop_ns if witness_stop_ns is not None else min(
+        trade_stop_ns, int(day_start_ns) + max(1800, glft_window_seconds + 1200) * NS
+    )
+    witness_first_fit_ns = None
     for stop_try in (w_stop, trade_stop_ns):
         witness = ROIVectorMarketDepthBacktest([make_asset()])
         try:
             probe_diag = np.zeros(12, dtype=np.float64)
             raw_probe = run_core_glft(
-                witness, binance_visible_ns, binance_mid, trade_steps,
+                witness, binance_visible_ns, binance_mid, engine_trade_steps,
                 0.0, grid, basis, sigma, 0, scenario["gamma_code"],
                 scenario["tick"], scenario["ctval"], scenario["qty"], 0.0, None,
                 stop_try, diagnostics=probe_diag, **core_options,
             )
             if probe_diag[5] == 1 and probe_diag[3] >= 0:
-                shared_start = int(raw_probe[-3]) + int(probe_diag[3])
+                witness_first_fit_ns = int(raw_probe[-3]) + int(probe_diag[3])
                 break
         finally:
             witness.close()
-    if shared_start is None:
+    if witness_first_fit_ns is None:
         raise RuntimeError("no valid first physical GLFT calibration in witness")
     witness_s = round(time.time() - t_wit, 2)
+    shared_start = (
+        max(witness_first_fit_ns, int(forced_start_ns_override))
+        if forced_start_ns_override is not None else witness_first_fit_ns
+    )
     core_options["forced_start_ns"] = shared_start
+    initial_book_check["witness_first_fit_ns"] = int(witness_first_fit_ns)
     initial_book_check["shared_first_eligible_entry_ns"] = int(shared_start)
-    print("WITNESS_DONE", f"date={date_utc}", f"shared_start_ns={shared_start}", f"elapsed={witness_s}s", flush=True)
+    print(
+        "WITNESS_DONE", f"date={date_utc}", f"witness_first_fit_ns={witness_first_fit_ns}",
+        f"shared_start_ns={shared_start}", f"elapsed={witness_s}s", flush=True,
+    )
 
     # Resolve Stage 4 locked control parameters if authorized
     resolved_controls: dict[str, dict[str, float]] = dict(control_params or {})
@@ -1561,11 +1602,18 @@ def run_models_on_arrays(
         "cap_depth_at_visible_levels": core_options["cap_depth_at_visible_levels"],
         "quote_tick_mult": core_options["quote_tick_mult"],
         "cross_timestamp_tie_mode": core_options["cross_timestamp_tie_mode"],
-        "train_seconds": train_minutes * 60,
+        "sigma_threshold": sigma_threshold,
+        "signal_window_seconds": signal_window_seconds,
+        "glft_window_seconds": glft_window_seconds,
+        "train_steps": train_steps,
+        "train_seconds": glft_window_seconds,
         "recalibration_interval_seconds": int(strat["recalibration_interval_seconds"]),
-        "trade_minutes": trade_minutes,
-        "trade_steps": trade_steps,
+        "trade_minutes": summary_trade_minutes,
+        "trade_steps": engine_trade_steps,
+        "strict_warmup_ns": int(eval_start_ns),
+        "witness_first_fit_ns": int(witness_first_fit_ns),
         "shared_first_eligible_entry_ns": int(shared_start),
+        "trade_stop_ns": int(trade_stop_ns),
         "scenario": scenario,
         "queue_model": queue_model,
         "queue_model_spec": queue_model_spec,
@@ -1606,13 +1654,13 @@ def run_models_on_arrays(
         print("MODEL_START", date_utc, name, flush=True)
         t_m = time.time()
         engine = ROIVectorMarketDepthBacktest([make_asset()])
-        recorder = Recorder(engine.num_assets, trade_steps + 100)
+        recorder = Recorder(engine.num_assets, engine_trade_steps + 100)
         diag = np.zeros(12, dtype=np.float64)
         audit_counts = np.zeros((len(audit_iv_arr), 3), dtype=np.int64)
         iso_stats = np.zeros(6, dtype=np.int64)
         try:
             raw = run_core_glft(
-                engine, binance_visible_ns, binance_mid, trade_steps,
+                engine, binance_visible_ns, binance_mid, engine_trade_steps,
                 beta, grid, basis, sigma, quote_mode, scenario["gamma_code"],
                 scenario["tick"], scenario["ctval"], scenario["qty"], scenario["position_cap"],
                 recorder.recorder, trade_stop_ns, probe_arr, False,
@@ -1626,11 +1674,13 @@ def run_models_on_arrays(
             if diag[5] != 1:
                 raise RuntimeError(f"{name}: shared GLFT calibration invalid")
             first_fit = int(raw[-3]) + int(diag[3])
-            if first_fit != shared_start:
-                raise RuntimeError(f"{name}: first_fit_ns {first_fit} != shared {shared_start}")
+            if first_fit != witness_first_fit_ns:
+                raise RuntimeError(f"{name}: first_fit_ns {first_fit} != witness {witness_first_fit_ns}")
+            if first_fit > shared_start:
+                raise RuntimeError(f"{name}: first_fit_ns {first_fit} > shared_start {shared_start}")
 
-            summary = summarize(raw, trade_minutes, True, beta, scenario["position_cap"], scenario["qty"],
-                                tail_tolerance_samples=25)
+            summary = summarize(raw, summary_trade_minutes, True, beta, scenario["position_cap"], scenario["qty"],
+                                tail_tolerance_samples=25, warmup_steps=train_steps)
             end_time_ns = int(summary["end_time_ns"])
             if end_time_ns < trade_stop_ns - NS:
                 raise RuntimeError(f"{name}: replay ended >1s early ({end_time_ns} < {trade_stop_ns})")
@@ -1675,7 +1725,7 @@ def run_models_on_arrays(
                 "gross_ledger_identity": abs(gross - gross_from_ledger) <= 1e-6,
                 "net_gross_fee_identity": abs(net_2bps - (gross - fee_2bps)) <= 1e-6,
                 "position_within_cap": float(trading["max_abs_position_contracts"]) <= scenario["position_cap"] + scenario["qty"] + 1e-9,
-                "shared_start_exact": first_fit == shared_start,
+                "shared_start_exact": (first_fit == witness_first_fit_ns and first_fit <= shared_start),
             }
             if not all(accounting_checks.values()):
                 raise RuntimeError(f"{name}: accounting verification failed: {accounting_checks}")
@@ -1708,7 +1758,7 @@ def run_models_on_arrays(
             )
             stage2_out[name] = quality
 
-            effective_begin = max(int(raw[-3]) + train_minutes * 60 * NS, int(shared_start))
+            effective_begin = max(int(raw[-3]) + train_steps * 100_000_000, int(shared_start))
             anomaly_impact = descriptive_anomaly_impact(
                 annotated, episodes, audit_counts, probe_arr, raw[-2][4], effective_begin
             )
@@ -1722,11 +1772,32 @@ def run_models_on_arrays(
                 "all_fills_post_warmup": fills_post_warmup_ok,
                 "binance_visible_non_decreasing": True,
                 "maker_l1_non_decreasing": True,
-                "basis_grid_strictly_causal": bool(len(grid) == 0 or int(grid[0]) >= trade_start_ns),
+                "basis_grid_strictly_causal": bool(len(grid) == 0 or int(grid[0]) >= basis_start_ns),
                 "initial_book_valid_before_trading": True,
             }
             if not all(causality_checks.values()):
                 raise RuntimeError(f"{name}: causality verification failed: {causality_checks}")
+
+            cal_upd_arr = np.asarray(raw[6], dtype=np.float64)
+            cal_attempts = int(raw[2])
+            cal_rejects = int(raw[3])
+            cal_successes = int(raw[4])
+            cal_t_s = cal_upd_arr[:, 0] if len(cal_upd_arr) else np.empty(0, dtype=np.float64)
+            cal_gaps = np.diff(cal_t_s) if len(cal_t_s) >= 2 else np.empty(0, dtype=np.float64)
+            max_upd_gap_s = float(np.max(cal_gaps)) if len(cal_gaps) else 0.0
+            mean_upd_gap_s = float(np.mean(cal_gaps)) if len(cal_gaps) else 0.0
+            n_gaps_gt_5s = int(np.sum(cal_gaps > 5.0 + 1e-6)) if len(cal_gaps) else 0
+            cal_health = {
+                "calibration_attempts": cal_attempts,
+                "calibration_rejections": cal_rejects,
+                "successful_calibrations": cal_successes,
+                "fit_success_rate": (float(cal_successes) / float(cal_attempts)) if cal_attempts > 0 else None,
+                "fit_rejection_rate": (float(cal_rejects) / float(cal_attempts)) if cal_attempts > 0 else None,
+                "max_update_gap_s": max_upd_gap_s,
+                "max_staleness_beyond_5s": max(0.0, max_upd_gap_s - 5.0),
+                "mean_update_gap_s": mean_upd_gap_s,
+                "n_gaps_gt_5s": n_gaps_gt_5s,
+            }
 
             iso_fill_mask = np.zeros(n_f, dtype=bool)
             for s_iso, e_iso in active_iso_list:
@@ -1857,6 +1928,7 @@ def run_models_on_arrays(
                 "fill_quality": quality,
                 "anomaly_impact": anomaly_impact,
                 "initial_parameters": summary.get("initial_parameters"),
+                "calibration_health": cal_health,
                 "diagnostics": {
                     "max_ops_per_sec": int(diag[0]),
                     "first_valid_fit_offset_ns": int(diag[3]),
@@ -1910,7 +1982,7 @@ def run_models_on_arrays(
                 frz_engine,
                 binance_visible_ns,
                 binance_mid,
-                trade_steps,
+                engine_trade_steps,
                 grid,
                 basis,
                 sigma,
@@ -1922,6 +1994,10 @@ def run_models_on_arrays(
                 str(strat["cross_timestamp_tie_mode"]),
                 frz_iso_arr,
                 True,
+                2_500_000,
+                400_000,
+                sigma_threshold,
+                train_steps,
             )
         finally:
             frz_engine.close()
@@ -1960,8 +2036,8 @@ def run_models_on_arrays(
             sigma=sigma,
             scenario=scenario,
             core_options=core_options,
-            trade_steps=trade_steps,
-            trade_minutes=trade_minutes,
+            trade_steps=engine_trade_steps,
+            trade_minutes=summary_trade_minutes,
             trade_stop_ns=trade_stop_ns,
             baseline_result=internal_artifacts["glft"],
             comparison_fills={k: v["fills"] for k, v in internal_artifacts.items() if k != "glft"},
@@ -1970,7 +2046,7 @@ def run_models_on_arrays(
             min_cancel_ns=min_requote_ns,
             return_raw_extras=enable_empirical_v2_analytics,
             frozen_signal_arrays=frozen_seq,
-            strict_warmup_ns=trade_start_ns,
+            strict_warmup_ns=eval_start_ns,
         )
         if enable_empirical_v2_analytics:
             stage3_classified, stage3_report, shadow_extras = s3_res
@@ -2026,11 +2102,12 @@ def run_models_on_arrays(
             grid=grid,
             basis=basis,
             sigma=sigma,
-            trade_start_ns=trade_start_ns,
+            trade_start_ns=eval_start_ns,
             trade_stop_ns=trade_stop_ns,
             day_end_ns=int(day_end_ns),
             isolation_intervals=active_iso_list,
             cross_timestamp_tie_mode=str(strat["cross_timestamp_tie_mode"]),
+            sigma_threshold=sigma_threshold,
         )
         print(
             "EMPIRICAL_V2_SIGNAL_HEALTH_DONE", date_utc, cfg["base_symbol"],
@@ -2049,12 +2126,12 @@ def run_models_on_arrays(
             maker_l1_ask=maker_l1_ask,
             maker_l1_bid_qty=maker_l1_bid_qty,
             maker_l1_ask_qty=maker_l1_ask_qty,
-            trade_start_ns=trade_start_ns,
+            trade_start_ns=eval_start_ns,
             trade_stop_ns=trade_stop_ns,
             maker_invalid_intervals=channel_ivs["maker_invalid_intervals"],
         )
 
-        # Causal at-deadline 4-way classification for all 4 core models against the frozen public signal
+        # Causal at-deadline 4-way classification for all core models against the frozen public signal
         common_classified_by_model: dict[str, dict[str, Any]] = {}
         for mname, art in internal_artifacts.items():
             common_classified_by_model[mname] = classify_fills_from_frozen_sequence_causal(
@@ -2067,7 +2144,7 @@ def run_models_on_arrays(
                 frozen_seq[8],
                 order_entry_latency_ns=order_entry_ns,
                 guard_ns=guard_ns,
-                trade_start_ns=trade_start_ns,
+                trade_start_ns=eval_start_ns,
                 isolation_intervals=active_iso_list,
             )
 
@@ -2089,19 +2166,19 @@ def run_models_on_arrays(
                 guard_ns=guard_ns,
                 min_cancel_ns=min_requote_ns,
                 tick_size=scenario["tick"],
-                trade_start_ns=trade_start_ns,
+                trade_start_ns=eval_start_ns,
                 isolation_intervals=active_iso_list,
             )
-            # Extend warmup boundary audit to verify zero fills before strict 600s across ALL 4 models
+            # Extend warmup boundary audit to verify zero fills before strict warmup across ALL models
             by_model_warmup: dict[str, Any] = {}
             for mname, art in internal_artifacts.items():
                 mf = art["fills"]
                 nf = int(len(mf["side"]))
                 if nf > 0:
-                    pre_f = int(np.sum((mf["local_observed_ns"] < trade_start_ns) | (mf["exchange_timestamp_ns"] < trade_start_ns)))
+                    pre_f = int(np.sum((mf["local_observed_ns"] < eval_start_ns) | (mf["exchange_timestamp_ns"] < eval_start_ns)))
                     ff_obs = int(mf["local_observed_ns"][0])
                     ff_exc = int(mf["exchange_timestamp_ns"][0])
-                    ff_off_ms = round((ff_obs - trade_start_ns) / 1e6, 6)
+                    ff_off_ms = round((ff_obs - eval_start_ns) / 1e6, 6)
                 else:
                     pre_f = 0
                     ff_obs = -1
@@ -2135,7 +2212,7 @@ def run_models_on_arrays(
                 guard_ns=guard_ns,
                 min_cancel_ns=min_requote_ns,
                 tick_size=scenario["tick"],
-                trade_start_ns=trade_start_ns,
+                trade_start_ns=eval_start_ns,
                 isolation_intervals=active_iso_list,
             )
             shadow_full_parity = verify_shadow_replay_full_parity(

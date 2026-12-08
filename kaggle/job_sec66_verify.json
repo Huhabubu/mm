@@ -1,0 +1,45 @@
+{
+  "task": "kaggle/tasks/param_robustness_6_6_verify.py",
+  "args": [
+    "--dates",
+    "2026-11-28"
+  ],
+  "extra_archive_paths": [
+    "reports/batch_convert_bybit_v2/merged_84_cache_inventory.csv",
+    "reports/data_audit_20261123_20261129/connection_gap_intervals.csv",
+    "reports/parameter_robustness_6_6/PARAMETER_ROBUSTNESS_6_6_PREREG_CONFIG.json",
+    "reports/holdout_20261130_audit/FROZEN_CONFIG_STAGE5C_LOCK.json",
+    "reports/holdout_20261130_audit/FROZEN_CONFIG_ADDENDUM_ERRATUM.md"
+  ],
+  "files": [
+    "scripts/test_parameter_robustness_6_6.py",
+    "scripts/cross_exchange_signal.py",
+    "scripts/glft_calibration.py",
+    "scripts/core_glft_engine.py",
+    "scripts/core_glft_rules.py",
+    "scripts/execution_metrics.py",
+    "scripts/btc_direction_controls.py",
+    "scripts/btc_short_horizon_and_random_pause.py",
+    "scripts/bybit_empirical_analytics.py",
+    "scripts/tokyo_l2_experiment_config.py",
+    "scripts/tokyo_l2_research_stages.py",
+    "scripts/tokyo_l2_report_writer.py",
+    "scripts/tokyo_l2_eligibility.py",
+    "scripts/tokyo_l2_exchange_adapters.py",
+    "scripts/tokyo_l2_bt_cache.py",
+    "scripts/tokyo_l2_gdrive_cache.py",
+    "scripts/tokyo_l2_bt_fetch.py",
+    "scripts/tokyo_l2_bt_convert.py",
+    "scripts/tokyo_l2_bt_stream_convert.py",
+    "scripts/fill_quality.py",
+    "configs/section6_6_parameter_robustness_grid.json",
+    "configs/p0_20261128_regression_reference.json",
+    "reports/batch_convert_bybit_v2/merged_84_cache_inventory.csv",
+    "reports/data_audit_20261123_20261129/connection_gap_intervals.csv",
+    "reports/parameter_robustness_6_6/PARAMETER_ROBUSTNESS_6_6_PREREG_CONFIG.json",
+    "reports/holdout_20261130_audit/FROZEN_CONFIG_STAGE5C_LOCK.json",
+    "reports/holdout_20261130_audit/FROZEN_CONFIG_ADDENDUM_ERRATUM.md"
+  ],
+  "timeout_minutes": 120,
+  "note": "Section 6.6 Job 1 Engineering Gate: 10 synthetic unit tests + 2026-11-28 Bybit BTC default P0 full regression parity check against frozen official archives."
+}

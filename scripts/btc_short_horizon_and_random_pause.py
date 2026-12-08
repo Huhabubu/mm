@@ -120,6 +120,8 @@ def run_audited_baseline_shadow_numba(
     cross_timestamp_tie_mode,
     isolation_intervals_ns,
     isolation_stats,
+    sigma_threshold=1.645,
+    train_steps=TRAIN,
 ):
     """Exact mirror of baseline `glft` (`beta=0, quote_mode=0`) with dual read-only probes.
 
@@ -134,13 +136,13 @@ def run_audited_baseline_shadow_numba(
              for `both_1p0` AND `quote_mode=2` for `defensive_1p0`!
            - Also evaluates legacy `round(base_bid + so)` at the SAME `(mid, pos, half, skew, shift)`
              to isolate quote-formula mismatch from stale-probe-read-order mismatch!
-    Also tracks exact warmup boundary metrics (`strict_warmup_ns = day_start_ns + 600s`)
+    Also tracks exact warmup boundary metrics (`strict_warmup_ns`)
     and bilateral no-order time (`zero_orders_both_ns`, `no_cancellable_both_ns`).
     """
     if engine.elapse(0) != 0:
         raise ValueError("Cannot initialize HBT engine for audited baseline shadow")
     t0 = engine.current_timestamp
-    t_stop = t0 + (TRAIN + trade_steps) * STEP_NS
+    t_stop = t0 + (train_steps + trade_steps) * STEP_NS
     if stop_at_ns > 0:
         t_stop = min(t_stop, stop_at_ns)
 
@@ -162,10 +164,10 @@ def run_audited_baseline_shadow_numba(
         while book_idx < len(book_locals) and book_locals[book_idx] <= t0:
             book_idx += 1
 
-    arrivals = np.full(TRAIN, np.nan, np.float64)
-    bid_arrivals = np.full(TRAIN, np.nan, np.float64)
-    ask_arrivals = np.full(TRAIN, np.nan, np.float64)
-    changes = np.full(TRAIN, np.nan, np.float64)
+    arrivals = np.full(train_steps, np.nan, np.float64)
+    bid_arrivals = np.full(train_steps, np.nan, np.float64)
+    ask_arrivals = np.full(train_steps, np.nan, np.float64)
+    changes = np.full(train_steps, np.nan, np.float64)
     updates = np.full((1 + trade_steps // UPDATE_EVERY_STEPS + 2, 9), np.nan)
     n_updates = 0
     prev_mid = np.nan
@@ -221,7 +223,7 @@ def run_audited_baseline_shadow_numba(
     peak_equity = 0.0
     pos_abs_seconds = pos_sq_seconds = at_cap_seconds = 0.0
 
-    fill_limit = min(max(2 * (trade_steps * STEP_NS // max(1_000_000, min_requote_ns)) + 10, 100), 100_000)
+    fill_limit = min(max(2 * (trade_steps * STEP_NS // max(1_000_000, min_requote_ns)) + 10, 100), 250_000)
     fill_ts_ns = np.empty(fill_limit, np.int64)
     fill_sides = np.empty(fill_limit, np.int64)
     fill_observed_ns = np.empty(fill_limit, np.int64)
@@ -317,7 +319,7 @@ def run_audited_baseline_shadow_numba(
             prior_ask_resting = current_ask_resting
             prior_any_order = current_any_order
             prior_tradable = (
-                sample_count > TRAIN
+                sample_count > train_steps
                 and (forced_start_ns == 0 or now >= forced_start_ns)
                 and (not prev_in_isolation)
             )
@@ -356,7 +358,7 @@ def run_audited_baseline_shadow_numba(
         if now >= next_sample:
             if now != next_sample:
                 raise ValueError("Sample clock skipped 100ms boundary")
-            slot = sample_count % TRAIN
+            slot = sample_count % train_steps
             furthest = -np.inf
             bid_furthest = ask_furthest = -np.inf
             if np.isfinite(prev_mid):
@@ -386,8 +388,8 @@ def run_audited_baseline_shadow_numba(
             sample_event = True
             next_sample += STEP_NS
             recalibrate = (
-                sample_count == TRAIN
-                or (sample_count > TRAIN and (sample_count - TRAIN) % UPDATE_EVERY_STEPS == 0)
+                sample_count == train_steps
+                or (sample_count > train_steps and (sample_count - train_steps) % UPDATE_EVERY_STEPS == 0)
             )
             if recalibrate:
                 attempts += 1
@@ -404,11 +406,11 @@ def run_audited_baseline_shadow_numba(
                     if np.isfinite(new_half) and np.isfinite(new_skew) and new_half > 0 and new_skew > 0:
                         a, k, sigma, half, skew = new_a, new_k, new_sigma, new_half, new_skew
                         successes += 1
-                        if sample_count == TRAIN or fit_mode == "physical_1tick_poisson":
+                        if sample_count == train_steps or fit_mode == "physical_1tick_poisson":
                             initial_ok = 1
                         if first_fit_ns < 0:
                             first_fit_ns = now
-                        updates[n_updates, 0] = (sample_count - TRAIN) * STEP_NS / 1e9
+                        updates[n_updates, 0] = (sample_count - train_steps) * STEP_NS / 1e9
                         updates[n_updates, 1] = a
                         updates[n_updates, 2] = k
                         updates[n_updates, 3] = sigma
@@ -423,7 +425,7 @@ def run_audited_baseline_shadow_numba(
                 else:
                     rejects += 1
 
-            if inventory_sample_is_live(sample_count, TRAIN, now, forced_start_ns):
+            if inventory_sample_is_live(sample_count, train_steps, now, forced_start_ns):
                 book = engine.depth(0)
                 if book.best_bid_tick > 0 and book.best_ask_tick > book.best_bid_tick:
                     mid_price = (book.best_bid_tick + book.best_ask_tick) * tick_size / 2
@@ -584,7 +586,7 @@ def run_audited_baseline_shadow_numba(
         if not in_isolation:
             iso_live_entered = False
 
-        if sample_count > TRAIN and (
+        if sample_count > train_steps and (
             feed_status == 2 or feed_status == 3 or signal_event or sample_event or iso_edge_event
         ):
             max_position = max(max_position, abs(engine.position(0)))
@@ -701,6 +703,7 @@ def run_audited_baseline_shadow_numba(
                         active_origin, binance_price_change,
                         (same_microsecond_target_feed(last_target_feed_ns, latest_binance_ns)
                          if cross_timestamp_tie_mode == "microsecond" else feed_status == 2),
+                        sigma_threshold,
                     )
                     above_trigger += one_above
                     direction_ok += one_dominant
@@ -807,7 +810,7 @@ def run_audited_baseline_shadow_numba(
     isolation_stats[4] = iso_resting_orders_at_entry
     isolation_stats[5] = iso_fills_during
 
-    begin = t0 + TRAIN * STEP_NS
+    begin = t0 + train_steps * STEP_NS
     if forced_start_ns > 0:
         begin = max(begin, forced_start_ns)
     duration = max(1, now - begin)
@@ -815,7 +818,7 @@ def run_audited_baseline_shadow_numba(
     diagnostics[1] = resting_bid_ns / duration
     diagnostics[2] = resting_ask_ns / duration
     diagnostics[3] = (first_fit_ns - t0) if first_fit_ns >= 0 else -1
-    diagnostics[4] = max(0, first_fit_ns - (t0 + TRAIN * STEP_NS))
+    diagnostics[4] = max(0, first_fit_ns - (t0 + train_steps * STEP_NS))
     diagnostics[5] = 1 if first_fit_ns >= 0 else 0
     diagnostics[6] = 1 if awaiting_market_sync else 0
     diagnostics[7] = 0

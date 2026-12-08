@@ -58,9 +58,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "inventory_multiple": 20,
         "train_minutes": 10,
         "trade_minutes": 1430,
+        "signal_window_seconds": 600,
+        "glft_window_seconds": 600,
         "recalibration_interval_seconds": 5,
         "fit_mode": "physical_1tick_poisson",
         "sigma_threshold": 1.645,
+        "allow_parameter_robustness_override": False,
         "beta": 1.0,
         "wait_book_after_fill": True,
         "post_only_clamp_mode": "unified",
@@ -233,8 +236,28 @@ def validate_config(raw: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("strategy.post_only_clamp_mode must be 'unified' or 'legacy'")
     if strat["cross_timestamp_tie_mode"] not in ("microsecond", "legacy_ns"):
         raise ValueError("strategy.cross_timestamp_tie_mode must be 'microsecond' or 'legacy_ns'")
-    if float(strat["sigma_threshold"]) != 1.645:
-        raise ValueError("Frozen core_glft_engine threshold is 1.645 sigma; do not alter strategy threshold")
+    allow_pr = bool(strat.get("allow_parameter_robustness_override", False))
+    sig_thr = float(strat["sigma_threshold"])
+    sig_win_s = int(strat.get("signal_window_seconds", 600))
+    glft_win_s = int(strat.get("glft_window_seconds", 600))
+    strat["sigma_threshold"] = sig_thr
+    strat["signal_window_seconds"] = sig_win_s
+    strat["glft_window_seconds"] = glft_win_s
+    strat["allow_parameter_robustness_override"] = allow_pr
+    if not allow_pr:
+        if sig_thr != 1.645:
+            raise ValueError("Frozen core_glft_engine threshold is 1.645 sigma; do not alter strategy threshold")
+        if sig_win_s != 600 or glft_win_s != 600:
+            raise ValueError("Frozen rolling windows are 600s; set allow_parameter_robustness_override=True for Section 6.6")
+    else:
+        if not (sig_thr > 1.0) or sig_thr != sig_thr:
+            raise ValueError(f"sigma_threshold must be finite and > 1.0, got {sig_thr}")
+        if sig_win_s <= 0 or sig_win_s % 5 != 0:
+            raise ValueError(f"signal_window_seconds must be a positive multiple of 5, got {sig_win_s}")
+        if glft_win_s <= 0 or glft_win_s % 5 != 0:
+            raise ValueError(f"glft_window_seconds must be a positive multiple of 5, got {glft_win_s}")
+        if float(strat["risk_aversion_per_usdt"]) <= 0:
+            raise ValueError(f"risk_aversion_per_usdt must be > 0, got {strat['risk_aversion_per_usdt']}")
     if float(strat["beta"]) < 0 or float(strat["target_notional_usdt"]) <= 0:
         raise ValueError("invalid strategy beta or target_notional_usdt")
 

@@ -36,6 +36,8 @@ ALLOWED_TASKS = frozenset({
     "kaggle/tasks/bitget_pilot_reverify_20261128.py",
     "kaggle/tasks/bitget_batch_convert_v3.py",
     "kaggle/tasks/bitget_7day_formal_replay.py",
+    "kaggle/tasks/param_robustness_6_6_verify.py",
+    "kaggle/tasks/param_robustness_6_6_batch.py",
 })
 
 
@@ -256,6 +258,8 @@ def main():
         "kaggle/tasks/bitget_pilot_reverify_20261128.py",
         "kaggle/tasks/bitget_batch_convert_v3.py",
         "kaggle/tasks/bitget_7day_formal_replay.py",
+        "kaggle/tasks/param_robustness_6_6_verify.py",
+        "kaggle/tasks/param_robustness_6_6_batch.py",
     ) and not args.cache_cred_dataset:
         raise ValueError(f"--cache-cred-dataset is required for {task}")
     if args.nb_dir.exists() and any(args.nb_dir.iterdir()):
@@ -296,6 +300,8 @@ def main():
                     "kaggle/tasks/bybit_queue_sensitivity_batch.py",
                     "kaggle/tasks/btc_direction_controls_batch.py",
                     "kaggle/tasks/btc_short_horizon_random_pause_batch.py",
+                    "kaggle/tasks/param_robustness_6_6_verify.py",
+                    "kaggle/tasks/param_robustness_6_6_batch.py",
                 )
                 or (
                     task == "kaggle/tasks/convert_and_cache.py"

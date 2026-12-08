@@ -18,11 +18,15 @@ WINDOW_SECONDS = TRAIN * STEP_NS / 1e9
 
 @njit
 def fit_recent_arrivals(arrivals, changes):
-    """Fit full-price-tick threshold counts, with 10min interval denominator.
+    """Fit full-price-tick threshold counts, with dynamic window denominator.
 
     Trade-through count: max directional trade depth > quote distance.
     An extreme trade crosses EVERY closer threshold. No artificial clipping.
     """
+    n_samples = len(arrivals)
+    if n_samples <= 0 or len(changes) != n_samples:
+        raise ValueError("Arrival and change rings require matching positive length")
+    win_seconds = n_samples * STEP_NS / 1e9
     counts = np.zeros(FIT_BINS, np.float64)
     qualifying_intervals = 0
     extreme_intervals = 0
@@ -47,7 +51,7 @@ def fit_recent_arrivals(arrivals, changes):
         if counts[i] <= 0:
             continue
         x = (i + 1) * FIT_STEP_TICKS
-        y = math.log(counts[i] / WINDOW_SECONDS)
+        y = math.log(counts[i] / win_seconds)
         n += 1
         sx += x
         sy += y
@@ -61,7 +65,7 @@ def fit_recent_arrivals(arrivals, changes):
             var_n += 1
             total += value
             squared += value*value
-    if n < 5 or qualifying_intervals < MIN_CROSSING_INTERVALS or var_n < TRAIN // 2:
+    if n < 5 or qualifying_intervals < MIN_CROSSING_INTERVALS or var_n < n_samples // 2:
         return 0, np.nan, np.nan, np.nan, n, qualifying_intervals, extreme_intervals
 
     denominator = n*sxx - sx*sx
@@ -90,10 +94,11 @@ def physical_poisson_rates(bid_arrivals, ask_arrivals):
 
     bid_arrivals: max active sell trade depth (against our potential bid).
     ask_arrivals: max active buy trade depth (against our potential ask).
-    A side-specific hit probability is total hits / 2*TRAIN, not / TRAIN.
+    A side-specific hit probability is total hits / (2 * n_samples), not / n_samples.
     """
-    if len(bid_arrivals) != TRAIN or len(ask_arrivals) != TRAIN:
-        raise ValueError("Both physical-side arrival rings require TRAIN samples")
+    n_samples = len(bid_arrivals)
+    if n_samples <= 0 or len(ask_arrivals) != n_samples:
+        raise ValueError("Both physical-side arrival rings require matching positive length")
     counts = np.zeros(PHYSICAL_FIT_BINS, np.float64)
     crossed = 0
     extreme = 0
@@ -114,7 +119,7 @@ def physical_poisson_rates(bid_arrivals, ask_arrivals):
                     break
     rates = np.zeros(PHYSICAL_FIT_BINS, np.float64)
     for i in range(PHYSICAL_FIT_BINS):
-        p = min(counts[i] / (2 * TRAIN), POISSON_MAX_HIT_PROB)
+        p = min(counts[i] / (2 * n_samples), POISSON_MAX_HIT_PROB)
         if p > 0:
             rates[i] = -math.log1p(-p) / (STEP_NS / 1e9)
     return rates, crossed, extreme
@@ -127,6 +132,9 @@ def fit_physical_1tick_poisson(bid_arrivals, ask_arrivals, changes):
     sigma is unchanged GLFT 100ms realized mid variation in ticks/sqrt(second).
     This is an explicitly different estimator, never used by legacy mode.
     """
+    n_samples = len(bid_arrivals)
+    if len(changes) != n_samples:
+        raise ValueError("Changes ring length must match physical-side arrival rings")
     rates, crossed, extreme = physical_poisson_rates(bid_arrivals, ask_arrivals)
     n = 0
     sx = sy = sxx = sxy = 0.0
@@ -148,7 +156,7 @@ def fit_physical_1tick_poisson(bid_arrivals, ask_arrivals, changes):
             total += value
             squared += value*value
     if (n < PHYSICAL_MIN_FIT_BINS or crossed < MIN_CROSSING_INTERVALS
-            or var_n < TRAIN // 2):
+            or var_n < n_samples // 2):
         return 0, np.nan, np.nan, np.nan, n, crossed, extreme
     denom = n*sxx - sx*sx
     if denom <= 0:

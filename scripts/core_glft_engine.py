@@ -13,7 +13,8 @@ from core_glft_rules import (quoted_ticks, dual_grid_quoted_ticks, last_visible_
 from execution_metrics import MIN_REQUOTE_NS, summarize
 @njit
 def gate_origin_filter(gap, sigma, binance_price, gate_price, base_b, base_m,
-                       has_base, active, binance_price_changed, gate_feed_same_time):
+                       has_base, active, binance_price_changed, gate_feed_same_time,
+                       sigma_threshold=1.645):
     """Single causal state transition: normal anchors, trigger, dominance, origin."""
     above = dominant = activated = tie_block = 0
     eff = 0.0
@@ -22,7 +23,7 @@ def gate_origin_filter(gap, sigma, binance_price, gate_price, base_b, base_m,
         return eff, base_b, base_m, has_base, False, above, dominant, activated, tie_block
     if abs(gap) <= sigma:
         return 0.0, binance_price, gate_price, True, False, above, dominant, activated, tie_block
-    if not has_base or abs(gap) <= 1.645 * sigma:
+    if not has_base or abs(gap) <= sigma_threshold * sigma:
         return 0.0, base_b, base_m, has_base, False, above, dominant, activated, tie_block
     above = 1
     delta_b = binance_price - base_b
@@ -62,10 +63,15 @@ def run_core_glft(engine, binance_visible_ns, binance_mid, trade_steps,
                          diagnostics=None, quote_tick_mult=1,
                          cross_timestamp_tie_mode="legacy_ns",
                          audit_intervals_ns=None, audit_counts=None,
-                         isolation_intervals_ns=None, isolation_stats=None):
+                         isolation_intervals_ns=None, isolation_stats=None,
+                         sigma_threshold=1.645, train_steps=TRAIN):
     """Two sigma gates + Binance-origin anchor; HBT retains all matching/queues."""
     if not np.isfinite(beta) or beta < 0 or beta > 1:
         raise ValueError("Invalid beta")
+    if not np.isfinite(sigma_threshold) or sigma_threshold <= 1.0:
+        raise ValueError("sigma_threshold must be finite and > 1.0")
+    if train_steps < UPDATE_EVERY_STEPS or int(train_steps) != train_steps:
+        raise ValueError("train_steps must be an integer >= UPDATE_EVERY_STEPS")
     if quote_mode not in (0,1,2,3):
         raise ValueError("0=baseline, 1=both, 2=defensive, 3=risk-side pause")
     if control_kind not in (0,1,2):
@@ -140,9 +146,9 @@ def run_core_glft(engine, binance_visible_ns, binance_mid, trade_steps,
     if engine.elapse(0) != 0:
         raise ValueError("Cannot initialize OKX market replay")
     t0 = engine.current_timestamp
-    t_stop = t0 + (TRAIN + trade_steps) * STEP_NS
+    t_stop = t0 + (train_steps + trade_steps) * STEP_NS
     if stop_at_ns > 0:
-        if stop_at_ns <= t0 + TRAIN * STEP_NS:
+        if stop_at_ns <= t0 + train_steps * STEP_NS:
             raise ValueError("UTC stopping deadline falls before trading")
         t_stop = min(t_stop, stop_at_ns)
     next_sample = t0 + STEP_NS
@@ -151,10 +157,10 @@ def run_core_glft(engine, binance_visible_ns, binance_mid, trade_steps,
     while idx < len(binance_visible_ns) and binance_visible_ns[idx] < t0:
         idx += 1
 
-    arrivals = np.full(TRAIN, np.nan, np.float64)
-    bid_arrivals = np.full(TRAIN, np.nan, np.float64)
-    ask_arrivals = np.full(TRAIN, np.nan, np.float64)
-    changes = np.full(TRAIN, np.nan, np.float64)
+    arrivals = np.full(train_steps, np.nan, np.float64)
+    bid_arrivals = np.full(train_steps, np.nan, np.float64)
+    ask_arrivals = np.full(train_steps, np.nan, np.float64)
+    changes = np.full(train_steps, np.nan, np.float64)
     updates = np.full((1 + trade_steps // UPDATE_EVERY_STEPS + 2, 9), np.nan)
     n_updates = 0
     prev_mid = np.nan
@@ -170,8 +176,8 @@ def run_core_glft(engine, binance_visible_ns, binance_mid, trade_steps,
     if wait_book_after_fill:
         while book_idx < len(book_locals) and book_locals[book_idx] <= t0:
             book_idx += 1
-    if forced_start_ns and forced_start_ns < t0 + TRAIN*STEP_NS:
-        raise ValueError("forced_start_ns before 10min training")
+    if forced_start_ns and forced_start_ns < t0 + train_steps*STEP_NS:
+        raise ValueError("forced_start_ns before GLFT calibration training window")
     op_times = np.empty(100_000 if diagnostics is not None else 1,np.int64)
     op_head = op_tail = max_ops = 0
     depth_cap_checks = depth_cap_changed = depth_cap_insufficient = 0
@@ -219,7 +225,7 @@ def run_core_glft(engine, binance_visible_ns, binance_mid, trade_steps,
     # preallocation (a full-day upper bound would consume ~170MB per model).
     # Existing FILLED observations still fail loudly if this cap is reached.
     fill_limit = min(max(2 * (trade_steps * STEP_NS // max(1_000_000, min_requote_ns)) + 10, 100),
-                     100_000)
+                     250_000)
     fill_ts_ns = np.empty(fill_limit, np.int64)
     fill_sides = np.empty(fill_limit, np.int64)
     fill_observed_ns = np.empty(fill_limit, np.int64)
@@ -332,7 +338,7 @@ def run_core_glft(engine, binance_visible_ns, binance_mid, trade_steps,
         if now >= next_sample:
             if now != next_sample:
                 raise ValueError("Sample clock skipped an exact 100ms boundary")
-            slot = sample_count % TRAIN
+            slot = sample_count % train_steps
             furthest = -np.inf
             bid_furthest = ask_furthest = -np.inf
             if np.isfinite(prev_mid):
@@ -361,9 +367,9 @@ def run_core_glft(engine, binance_visible_ns, binance_mid, trade_steps,
             sample_count += 1
             sample_event = True
             next_sample += STEP_NS
-            recalibrate = (sample_count == TRAIN or
-                           (rolling and sample_count > TRAIN and
-                            (sample_count - TRAIN) % UPDATE_EVERY_STEPS == 0))
+            recalibrate = (sample_count == train_steps or
+                           (rolling and sample_count > train_steps and
+                            (sample_count - train_steps) % UPDATE_EVERY_STEPS == 0))
             if recalibrate:
                 attempts += 1
                 if fit_mode == "legacy_half_tick":
@@ -378,11 +384,11 @@ def run_core_glft(engine, binance_visible_ns, binance_mid, trade_steps,
                         a, k, sigma, half, skew = (
                             new_a, new_k, new_sigma, new_half, new_skew)
                         successes += 1
-                        if sample_count == TRAIN or fit_mode == "physical_1tick_poisson":
+                        if sample_count == train_steps or fit_mode == "physical_1tick_poisson":
                             initial_ok = 1
                         if first_fit_ns < 0:
                             first_fit_ns = now
-                        updates[n_updates, 0] = (sample_count - TRAIN) * STEP_NS / 1e9
+                        updates[n_updates, 0] = (sample_count - train_steps) * STEP_NS / 1e9
                         updates[n_updates, 1] = a
                         updates[n_updates, 2] = k
                         updates[n_updates, 3] = sigma
@@ -399,7 +405,7 @@ def run_core_glft(engine, binance_visible_ns, binance_mid, trade_steps,
 
             # Only count live trading exposure, excluding forced-start calibration wait.
             # The default legacy path (forced_start_ns=0) is unchanged.
-            if inventory_sample_is_live(sample_count, TRAIN, now, forced_start_ns):
+            if inventory_sample_is_live(sample_count, train_steps, now, forced_start_ns):
                 book = engine.depth(0)
                 if book.best_bid_tick > 0 and book.best_ask_tick > book.best_bid_tick:
                     mid_price = (book.best_bid_tick + book.best_ask_tick) * tick_size / 2
@@ -478,7 +484,7 @@ def run_core_glft(engine, binance_visible_ns, binance_mid, trade_steps,
         if not in_isolation:
             iso_live_entered = False
 
-        if sample_count > TRAIN and (feed_status == 2 or feed_status == 3 or
+        if sample_count > train_steps and (feed_status == 2 or feed_status == 3 or
                                        signal_event or sample_event or iso_edge_event):
             # Observe live inventory peaks at every event, not only 100ms samples.
             max_position = max(max_position, abs(engine.position(0)))
@@ -581,7 +587,7 @@ def run_core_glft(engine, binance_visible_ns, binance_mid, trade_steps,
             mid = (bid + ask) / (2.0 * quote_tick_mult)
             pos = engine.position(0)
             # Price difference is between *now-visible* Binance and HBT Gate mid.
-            # The 600s time-weighted normal spread/sigma were published at 5s
+            # The rolling time-weighted normal spread/sigma were published at 5s
             # deadlines and read strictly before this decision timestamp.
             shift_ticks = 0.0
             binance_is_fresh = (fit_mode == "legacy_half_tick" or
@@ -603,7 +609,8 @@ def run_core_glft(engine, binance_visible_ns, binance_mid, trade_steps,
                         active_origin, binance_price_change,
                         (same_microsecond_target_feed(last_target_feed_ns, latest_binance_ns)
                          if cross_timestamp_tie_mode == "microsecond"
-                         else feed_status == 2))
+                         else feed_status == 2),
+                        sigma_threshold)
                     above_trigger += one_above
                     direction_ok += one_dominant
                     activated += one_activated
@@ -761,7 +768,7 @@ def run_core_glft(engine, binance_visible_ns, binance_mid, trade_steps,
         isolation_stats[5] = iso_fills_during
     if diagnostics is not None:
         # Denominator is the observed post-warmup trading session, not pretrade.
-        begin = t0+TRAIN*STEP_NS
+        begin = t0+train_steps*STEP_NS
         if forced_start_ns > 0:
             begin = max(begin,forced_start_ns)
         duration=max(1,now-begin)
@@ -769,7 +776,7 @@ def run_core_glft(engine, binance_visible_ns, binance_mid, trade_steps,
         diagnostics[1] = resting_bid_ns/duration
         diagnostics[2] = resting_ask_ns/duration
         diagnostics[3] = (first_fit_ns-t0) if first_fit_ns >= 0 else -1
-        diagnostics[4] = max(0,first_fit_ns-(t0+TRAIN*STEP_NS))
+        diagnostics[4] = max(0,first_fit_ns-(t0+train_steps*STEP_NS))
         diagnostics[5] = 1 if first_fit_ns >= 0 else 0
         diagnostics[6] = 1 if awaiting_market_sync else 0
         diagnostics[7] = depth_cap_checks

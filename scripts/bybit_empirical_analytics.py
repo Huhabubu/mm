@@ -234,6 +234,7 @@ def _compile_native_bbo_signal_replay():
         sp_gap_bps: np.ndarray,
         sp_z: np.ndarray,
         stats_arr: np.ndarray,
+        sigma_threshold: float = 1.645,
     ):
         """Exact causal replay of `gate_origin_filter` over merged native BBO timeline."""
         n_b = len(bin_ts)
@@ -396,7 +397,7 @@ def _compile_native_bbo_signal_replay():
                  one_above, one_dom, one_act, one_tie) = gate_origin_filter(
                     obs_gap, hist_sig, latest_b, latest_m,
                     base_b, base_m, has_base, active_origin,
-                    b_changed, same_tie,
+                    b_changed, same_tie, sigma_threshold,
                 )
                 above_trigger += one_above
                 direction_ok += one_dom
@@ -533,6 +534,7 @@ def compute_native_bbo_signal_health(
     day_end_ns: int,
     isolation_intervals: list[tuple[int, int]] | None = None,
     cross_timestamp_tie_mode: str = "microsecond",
+    sigma_threshold: float = 1.645,
 ) -> dict[str, Any]:
     """Step 1 (Paper Section 5.1 & Fig 3-1 & Table 5-1): Native-BBO signal health check."""
     global _CACHED_SIGNAL_REPLAY
@@ -579,6 +581,7 @@ def compute_native_bbo_signal_health(
         ep_mak_mid_buf, ep_bin_mid_buf,
         sp_dt_s_buf, sp_gap_usdt_buf, sp_gap_bps_buf, sp_z_buf,
         stats_arr,
+        float(sigma_threshold),
     )
     if ep_overflow:
         raise RuntimeError(f"Signal episode buffer overflow on {date_utc} {symbol} (cap={ep_cap})")

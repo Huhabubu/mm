@@ -141,6 +141,8 @@ def freeze_public_signal_sequence_numba(
     include_explicit_timers=True,
     max_transitions=2_500_000,
     max_episodes=400_000,
+    sigma_threshold=1.645,
+    train_steps=TRAIN,
 ):
     """Build exact causal Frozen Public Signal Sequence strictly from exogenous feeds.
 
@@ -148,12 +150,16 @@ def freeze_public_signal_sequence_numba(
     and 5s basis-grid switch (`basis_grid_ns[k] + 1ns`) state transitions when
     `include_explicit_timers=True`. Never submits or cancels any order.
     """
+    if not np.isfinite(sigma_threshold) or sigma_threshold <= 1.0:
+        raise ValueError("sigma_threshold must be finite and > 1.0")
+    if train_steps <= 0:
+        raise ValueError("train_steps must be positive")
     if engine.elapse(0) != 0:
         raise ValueError("Cannot initialize HBT engine for signal freeze")
     t0 = engine.current_timestamp
-    t_stop = t0 + (TRAIN + trade_steps) * STEP_NS
+    t_stop = t0 + (train_steps + trade_steps) * STEP_NS
     if stop_at_ns > 0:
-        if stop_at_ns <= t0 + TRAIN * STEP_NS:
+        if stop_at_ns <= t0 + train_steps * STEP_NS:
             raise ValueError("UTC stopping deadline falls before trading")
         t_stop = min(t_stop, stop_at_ns)
 
@@ -248,7 +254,7 @@ def freeze_public_signal_sequence_numba(
             elif now < iso_arr[iso_idx, 1]:
                 due = min(due, iso_arr[iso_idx, 1])
 
-        in_live_window = sample_count > TRAIN and (forced_start_ns == 0 or now >= forced_start_ns)
+        in_live_window = sample_count > train_steps and (forced_start_ns == 0 or now >= forced_start_ns)
         t_expire = t_stop
         t_grid = t_stop
         if include_explicit_timers and in_live_window:
@@ -313,7 +319,7 @@ def freeze_public_signal_sequence_numba(
         if is_grid_tick:
             timer_grid_events += 1
 
-        if sample_count > TRAIN and (is_real_exog or is_pure_timer):
+        if sample_count > train_steps and (is_real_exog or is_pure_timer):
             if now >= t_stop:
                 continue
             if forced_start_ns > 0 and now < forced_start_ns:
@@ -368,6 +374,7 @@ def freeze_public_signal_sequence_numba(
                                 (same_microsecond_target_feed(last_target_feed_ns, latest_binance_ns)
                                  if cross_timestamp_tie_mode == "microsecond"
                                  else feed_status == 2),
+                                sigma_threshold,
                             )
                             if is_real_exog:
                                 trigger_checks += 1
