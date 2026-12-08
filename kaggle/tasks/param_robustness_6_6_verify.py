@@ -95,11 +95,11 @@ def _verify_p0_20261128(research: dict[str, Any], ref: dict[str, Any]) -> dict[s
         ("position_cap", float(scen["position_cap"]), "position_cap", 1e-12),
         ("gamma_code", float(scen["gamma_code"]), "gamma_code", 1e-12),
         ("cal_updates", float(cal["count"]), "cal_updates", 0.0),
-        ("A_median", float(cal["summary"]["A_per_second"]["p50"]), "A_median", 1e-6),
-        ("k_median", float(cal["summary"]["k_per_real_tick"]["p50"]), "k_median", 1e-6),
-        ("sigma_median", float(cal["summary"]["sigma_tick_per_sqrt_second"]["p50"]), "sigma_median", 1e-6),
-        ("half_spread_ticks_median", float(cal["summary"]["half_spread_ticks"]["p50"]), "half_spread_ticks_median", 1e-6),
-        ("skew_ticks_median", float(cal["summary"]["skew_ticks_per_contract"]["p50"]), "skew_ticks_median", 1e-4),
+        ("A_median", float(cal["summary"]["A_per_second"]["quantiles"]["p50"]), "A_median", 1e-6),
+        ("k_median", float(cal["summary"]["k_per_real_tick"]["quantiles"]["p50"]), "k_median", 1e-6),
+        ("sigma_median", float(cal["summary"]["sigma_tick_per_sqrt_second"]["quantiles"]["p50"]), "sigma_median", 1e-6),
+        ("half_spread_ticks_median", float(cal["summary"]["half_spread_ticks"]["quantiles"]["p50"]), "half_spread_ticks_median", 1e-6),
+        ("skew_ticks_median", float(cal["summary"]["skew_ticks_per_contract"]["quantiles"]["p50"]), "skew_ticks_median", 1e-4),
     ):
         exp = float(sz_ref[exp_key])
         if not math.isclose(actual, exp, rel_tol=0.0, abs_tol=tol):
