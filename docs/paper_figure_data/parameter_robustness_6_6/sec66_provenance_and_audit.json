@@ -1,0 +1,197 @@
+{
+  "schema": "section6_6_provenance_v1",
+  "baseline_head": "3647b3eef7f7e2b074cd2b9b6eef5854c20c66f5",
+  "job1_verify_run": {
+    "gha_run_id": 48053192958,
+    "unit_tests_passed": 10,
+    "p0_20261128_zero_diff_verified": true
+  },
+  "formal_batches": {
+    "b1_48055334387": {
+      "gha_run_id": 48055334387,
+      "run_tag": "sec66_formal_b1_23_24_v1",
+      "dates": [
+        "2026-11-23",
+        "2026-11-24"
+      ],
+      "commit": "8a8b316",
+      "completed_scenario_days": 18,
+      "failed_scenario_days": 0,
+      "total_elapsed_s": 7220.91
+    },
+    "b2_48080152168": {
+      "gha_run_id": 48080152168,
+      "run_tag": "sec66_formal_b2_25_26_v1",
+      "dates": [
+        "2026-11-25",
+        "2026-11-26"
+      ],
+      "commit": "d5ea434",
+      "completed_scenario_days": 18,
+      "failed_scenario_days": 0,
+      "total_elapsed_s": 6537.32
+    },
+    "b3_48205097043": {
+      "gha_run_id": 48205097043,
+      "run_tag": "sec66_formal_b3_27_29_v1",
+      "dates": [
+        "2026-11-27",
+        "2026-11-28",
+        "2026-11-29"
+      ],
+      "commit": "fd356a1",
+      "completed_scenario_days": 27,
+      "failed_scenario_days": 0,
+      "total_elapsed_s": 5986.96
+    }
+  },
+  "total_new_paired_scenario_days": 63,
+  "total_new_core_model_days": 126,
+  "reused_p0_model_days": 14,
+  "total_archived_model_days": 140,
+  "all_63_shadow_5d_parity_passed": true,
+  "all_63_strict_warmup_gate_passed": true,
+  "all_140_accounting_closed": true,
+  "all_28_glft_zero_contamination_checks_passed": true,
+  "all_7_days_group_b_window_alignment_passed": true,
+  "all_8_frozen_locks_unchanged": true,
+  "strict_cache_only_zero_raw_download_and_convert": true,
+  "group_b_window_checks_by_date": {
+    "2026-11-23": {
+      "all_starts_identical": true,
+      "all_ends_identical": true,
+      "all_active_samples_identical": true,
+      "start_ns": 1795392900134000000,
+      "end_ns": 1795478399978443979,
+      "active_inventory_samples": 854999
+    },
+    "2026-11-24": {
+      "all_starts_identical": true,
+      "all_ends_identical": true,
+      "all_active_samples_identical": true,
+      "start_ns": 1795479300197000000,
+      "end_ns": 1795564799997000000,
+      "active_inventory_samples": 854999
+    },
+    "2026-11-25": {
+      "all_starts_identical": true,
+      "all_ends_identical": true,
+      "all_active_samples_identical": true,
+      "start_ns": 1795565700092000000,
+      "end_ns": 1795651199992000000,
+      "active_inventory_samples": 855000
+    },
+    "2026-11-26": {
+      "all_starts_identical": true,
+      "all_ends_identical": true,
+      "all_active_samples_identical": true,
+      "start_ns": 1795652100182000000,
+      "end_ns": 1795737599963959364,
+      "active_inventory_samples": 854998
+    },
+    "2026-11-27": {
+      "all_starts_identical": true,
+      "all_ends_identical": true,
+      "all_active_samples_identical": true,
+      "start_ns": 1795738500492000000,
+      "end_ns": 1795823999963014722,
+      "active_inventory_samples": 854995
+    },
+    "2026-11-28": {
+      "all_starts_identical": true,
+      "all_ends_identical": true,
+      "all_active_samples_identical": true,
+      "start_ns": 1795824900141000000,
+      "end_ns": 1795910399852863146,
+      "active_inventory_samples": 854998
+    },
+    "2026-11-29": {
+      "all_starts_identical": true,
+      "all_ends_identical": true,
+      "all_active_samples_identical": true,
+      "start_ns": 1795911300492000000,
+      "end_ns": 1795996799992000000,
+      "active_inventory_samples": 854996
+    }
+  },
+  "statistical_note_prereg_alignment": "Both 24-comparison statistical test sets are preserved in full without modifying the original pre-registered JSON: (1) formal Task Spec Section 8 (`sec66_statistical_tests_24.csv`: daily gross PnL, gross PnL per turnover bps, and 500ms local-clock mean total Markout); (2) original pre-registered protocol (`sec66_preregistered_statistical_tests_24.csv`: daily gross PnL, 500ms local-clock mean total Markout, and inventory RMS reduction GLFT - RSP, supplemented by `sec66_inventory_rms_statistical_tests_8.csv`). The two 24-test sets share 16 overlapping comparisons and MUST NOT be interpreted as 48 independent tests; the 32 unique comparisons across all 4 metrics x 8 perturbed scenarios all achieve 7/7 improved days (raw Sign & Wilcoxon p = 0.015625, Bonferroni-24 = 0.375, Bonferroni-32 = 0.500). Original `sec66_paired_scenario_days_70.csv` keeps its unmodified `delta_rms_inventory_contracts = RSP - GLFT` column and file hash.",
+  "statistical_supplements_final_errata": {
+    "errata_version": "2026-12-09_final_acceptance",
+    "errata_baseline_commit": "34598e2d9c5c9d97741cbb9b639c3b43bc4cf92b",
+    "unique_32_summary": {
+      "total_unique_comparisons": 32,
+      "task_spec_24_metrics": [
+        "delta_gross_pnl_usdt",
+        "delta_gross_pnl_bps",
+        "delta_tm_500ms_local_bps"
+      ],
+      "prereg_24_metrics": [
+        "delta_gross_pnl_usdt",
+        "delta_tm_500ms_local_bps",
+        "inv_rms_improvement_over_qty"
+      ],
+      "overlapping_comparisons_count": 16,
+      "not_48_independent_tests": true,
+      "all_32_seven_of_seven_improved": true,
+      "raw_p_min": 0.015625,
+      "raw_p_max": 0.015625,
+      "bonferroni_24_max_sign_p": 0.375,
+      "bonferroni_24_max_wilcoxon_p": 0.375,
+      "bonferroni_32_max_sign_p": 0.5,
+      "bonferroni_32_max_wilcoxon_p": 0.5,
+      "order_qty_btc_fixed": 0.001,
+      "norm_vs_raw_inventory_p_all_identical": true
+    },
+    "directional_robustness_70_days": {
+      "gross_pnl_usdt": {
+        "improved": 70,
+        "tied": 0,
+        "worsened": 0,
+        "total": 70
+      },
+      "gross_pnl_bps": {
+        "improved": 70,
+        "tied": 0,
+        "worsened": 0,
+        "total": 70
+      },
+      "tm_500ms_local_bps": {
+        "improved": 70,
+        "tied": 0,
+        "worsened": 0,
+        "total": 70
+      },
+      "norm_inv_rms": {
+        "improved": 70,
+        "tied": 0,
+        "worsened": 0,
+        "total": 70
+      },
+      "es10_500ms_local_bps": {
+        "improved": 50,
+        "tied": 0,
+        "worsened": 20,
+        "total": 70
+      },
+      "sev_rate_500ms_dec": {
+        "improved": 62,
+        "tied": 0,
+        "worsened": 8,
+        "total": 70
+      },
+      "net_pnl_minus0p5bps": {
+        "improved": 70,
+        "tied": 0,
+        "worsened": 0,
+        "total": 70
+      },
+      "net_pnl_plus2bps": {
+        "improved": 70,
+        "tied": 0,
+        "worsened": 0,
+        "total": 70
+      }
+    },
+    "immutable_original_archive_files_verified_unchanged": true
+  }
+}

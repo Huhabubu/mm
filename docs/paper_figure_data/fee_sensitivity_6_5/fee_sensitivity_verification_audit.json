@@ -1,0 +1,66 @@
+{
+  "schema": "fee_sensitivity_6_5_verification_audit_v1",
+  "all_10_checks_passed": true,
+  "check_01_sample_counts_and_holdout_isolation": {
+    "passed": true,
+    "main_unique_model_market_days": 182,
+    "bybit_unique": 168,
+    "bitget_unique": 14,
+    "holdout_isolated_model_days": 2,
+    "zero_turnover_rows": 0
+  },
+  "check_02_source_deduplication_parity": {
+    "main_unique_rows": 182,
+    "bybit_unique_rows": 168,
+    "bitget_unique_rows": 14,
+    "holdout_isolated_rows": 2,
+    "overlap_btc28_vs_cross_asset168_count": 28,
+    "overlap_btc28_vs_cross_asset168_max_diffs": {
+      "turnover_usdt": 0.0,
+      "gross_pnl_usdt": 0.0,
+      "net_plus2bps_usdt": 0.0,
+      "net_minus0p5bps_usdt": 0.0
+    },
+    "overlap_btc28_vs_sec62_28_count": 14,
+    "overlap_btc28_vs_sec62_28_max_diffs": {
+      "turnover_usdt": 3.213062882423401e-08,
+      "gross_pnl_usdt": 2.8990143619012088e-12,
+      "net_plus2bps_usdt": 4.799993575943517e-07,
+      "net_minus0p5bps_usdt": 4.850002355283323e-07
+    },
+    "all_overlaps_verified": true
+  },
+  "check_03_0bps_exact_reproduction": {
+    "passed": true,
+    "max_abs_diff_usdt": 0.0
+  },
+  "check_04_archived_plus2_and_minus0p5_reproduction": {
+    "passed": true,
+    "bybit_max_abs_diff_plus2bps_usdt": 1.1368683772161603e-13,
+    "bybit_max_abs_diff_minus0p5bps_usdt": 2.842170943040401e-14,
+    "bitget_sec62_rounded_max_abs_diff_plus2bps_usdt": 4.800000397153781e-07,
+    "bitget_sec62_rounded_max_abs_diff_minus0p5bps_usdt": 3.7000000219222784e-07,
+    "holdout_max_abs_diff_plus2bps_usdt": 1.7999997226070263e-07,
+    "holdout_max_abs_diff_minus0p5bps_usdt": 2.0499999919820766e-07
+  },
+  "check_05_linear_slope_vs_turnover": {
+    "passed": true,
+    "max_abs_diff_usdt_per_bps": 5.684341886080802e-14
+  },
+  "check_06_breakeven_zero_net_pnl": {
+    "passed": true,
+    "max_abs_net_pnl_at_fstar_usdt": 1.1368683772161603e-13
+  },
+  "check_07_crossover_equal_net_pnl_and_dominance_direction": {
+    "passed": true,
+    "max_abs_diff_at_fcross_usdt": 2.2737367544323206e-13,
+    "all_dominance_directions_verified_at_pm_0p05bps": true
+  },
+  "check_08_gross_fee_net_decomposition_closure": {
+    "passed": true,
+    "max_abs_closure_err_usdt": 0.0,
+    "max_abs_vs_direct_net_diff_usdt": 1.7053025658242404e-13
+  },
+  "check_09_eqw_vs_turnover_weighted_distinguished": true,
+  "check_10_no_repeated_significance_tests_on_fee_grid": true
+}

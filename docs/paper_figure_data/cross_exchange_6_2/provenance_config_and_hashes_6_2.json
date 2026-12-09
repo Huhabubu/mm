@@ -1,0 +1,100 @@
+{
+  "schema": "cross_exchange_6_2_provenance_v1",
+  "study_section": "Section 6.2 Cross-Exchange Empirical Study (Bitget v3 vs Bybit BTCUSDT Perp)",
+  "qualified_dates_utc": [
+    "2026-11-23",
+    "2026-11-24",
+    "2026-11-25",
+    "2026-11-26",
+    "2026-11-27",
+    "2026-11-28",
+    "2026-11-29"
+  ],
+  "n_qualified_days": 7,
+  "holdout_2026_11_30_excluded": true,
+  "frozen_strategy_config": {
+    "signal_exchange": "binance_futures",
+    "making_exchanges": [
+      "bybit_linear",
+      "bitget_v3"
+    ],
+    "models": [
+      "glft",
+      "risk_side_pause"
+    ],
+    "target_notional_usdt": 80.0,
+    "risk_aversion_usdt_inv": 50.0,
+    "position_cap_multiplier": 20,
+    "fit_mode": "physical_1tick_poisson",
+    "train_seconds": 600,
+    "recalibration_interval_seconds": 5,
+    "binance_extra_visible_delay_ms": 0.0,
+    "order_entry_latency_ms": 1.0,
+    "order_response_latency_ms": 1.0,
+    "queue_model": "power_prob_queue_model(2.0)",
+    "exchange_model": "no_partial_fill_exchange",
+    "primary_pnl_basis": "zero_fee_gross_marked_pnl_usdt",
+    "supplementary_fee_scenarios_bps": [
+      2.0,
+      -0.5
+    ],
+    "evaluation_protocol": "audited_scheme_b_v2"
+  },
+  "code_hashes": {
+    "original_frozen_converter_sha256": "c7b01b52599a84b134fd3f309d75562655bd7555b1f8b66d51241a926450c647",
+    "bitget_v3_converter_version": "bitget_snapshot_diff_v3",
+    "bitget_v3_converter_sha256": "65da5500eef0a7ba687d8dceeebbbaeee4c09329009633964188d9070f514229",
+    "tokyo_l2_research_stages_sha256": "259ec7bb2e31c9ae87385ea2e855807b1028c203970834b57519e01be2f0884e",
+    "index_run_id": "trial15_20261122T0745Z",
+    "admission_reason": "approved_formal_eligibility:bitget_formal_approved"
+  },
+  "run_provenance": {
+    "phase2_20261128_convert_gha_run_id": 47787020496,
+    "phase2_20261128_replay_gha_run_id": 47808814666,
+    "phase3_20261128_reverify_gha_run_id": 47844117534,
+    "phase3_convert_b1_23_24_25_gha_run_id": 47847622011,
+    "phase3_convert_b2_26_27_29_gha_run_id": 47961812451,
+    "phase3_replay_b1_23_24_25_gha_run_id": 47984265615,
+    "phase3_replay_b2_26_27_29_gha_run_id": 48005226337
+  },
+  "bybit_reused_sources": [
+    "reports/bybit_empirical_v2/btc_7day/btc_core_model_days_28.csv",
+    "reports/bybit_empirical_v2/btc_7day/btc_market_day_status_7.csv",
+    "reports/bybit_empirical_v2/btc_7day/btc_common_signal_stratification_daily.csv",
+    "reports/bybit_empirical_v2/cross_asset_6_3/cross_asset_core_model_days_168.csv",
+    "reports/bybit_empirical_v2/cross_asset_6_3/cross_asset_market_and_signal_daily_42.csv",
+    "reports/bybit_empirical_v2/cross_asset_6_3/cross_asset_mechanism_toxicity_daily_42.csv",
+    "reports/bybit_empirical_v2/cross_asset_6_3/cross_asset_shared_unique_daily.csv",
+    "reports/bybit_empirical_v2/btc_short_horizon_and_random_pause/exp_a_8horizon_markout_daily.csv"
+  ],
+  "bitget_cache_keys": {
+    "2026-11-23": {
+      "bitget": "b3387f28cb7a4d52b14110bc",
+      "binance": "256f23d0a8d21acc46b1d9a1"
+    },
+    "2026-11-24": {
+      "bitget": "6352ee68c64e45084fd3db22",
+      "binance": "31ba11aa91e954219b626bef"
+    },
+    "2026-11-25": {
+      "bitget": "83b496d4f908df52e9e7c582",
+      "binance": "7fcf940b3c98dbb9fbeca67c"
+    },
+    "2026-11-26": {
+      "bitget": "ee0428f64d49a72949f520e8",
+      "binance": "13eee639627723657de74202"
+    },
+    "2026-11-27": {
+      "bitget": "e890136e52b317018310f706",
+      "binance": "edc37e511164434547dbd6b0"
+    },
+    "2026-11-28": {
+      "bitget": "1561f1ae8e21513b6db3d27a",
+      "binance": "9385cde058cb60515f2e4a7f"
+    },
+    "2026-11-29": {
+      "bitget": "122cc799c9551e247a493cb1",
+      "binance": "60e7719e882a7a4ebb420a67"
+    }
+  }
+}

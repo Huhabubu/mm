@@ -1,0 +1,37 @@
+{
+  "schema": "fee_sensitivity_6_5_provenance_v1",
+  "study_section": "Section 6.5 Static Trading Fee Sensitivity Analysis",
+  "git_head_sha": "7130ec78b60acf2c7eb8766e15ab19e2fbabb763",
+  "script": "scripts/analyze_fee_sensitivity_6_5.py",
+  "fee_scenarios_bps": [
+    -1.5,
+    -1.0,
+    -0.75,
+    -0.5,
+    -0.25,
+    0.0,
+    0.5,
+    1.0,
+    2.0
+  ],
+  "static_frozen_fill_path_only": true,
+  "reoptimized_quotes_for_fees": false,
+  "sources": {
+    "bybit_btc_28": {
+      "path": "reports/bybit_empirical_v2/btc_7day/btc_core_model_days_28.csv",
+      "sha256": "455eca232a9edf6f467eee1ce0fe1a9515414b56e58f5d165af53a8b61871bdd"
+    },
+    "bybit_6sym_168": {
+      "path": "reports/bybit_empirical_v2/cross_asset_6_3/cross_asset_core_model_days_168.csv",
+      "sha256": "a0e437d9acdb5067f3367715b89c89c52923dabba19d66de93ca7711439b9a69"
+    },
+    "sec62_bitget_bybit_28": {
+      "path": "reports/cross_exchange_6_2/bitget_bybit_btc_7day/core_model_market_days_28.csv",
+      "sha256": "c8a8633f156dc77f59d0e48152cc2b8d9fd01060bb29cc816c74d34af05f98fd"
+    },
+    "holdout_20261130_2": {
+      "path": "reports/bybit_empirical_v2/holdout_20261130_btc/holdout_btc_core_models_2.csv",
+      "sha256": "60351b74e6adc73e0d3e71dbe17a4bde51c32c7671fbd51b6362a2d9a32c8f3f"
+    }
+  }
+}

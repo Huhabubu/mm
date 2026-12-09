@@ -1,0 +1,265 @@
+{
+  "gha_run_id": 48053192958,
+  "run_tag": "sec66_verify_gate_v3",
+  "engineering_gate_verified_passed": true,
+  "note": "Run 48053192958 passed 10/10 synthetic unit tests and 0 diffs on core_glft, core_risk_side_pause, sizing_and_glft, signal_health, and markout_8h_16x2 (192 metrics). The only flagged diff in the runner was 64ns IEEE-754 float64 precision loss from int(float(csv_str)) on 19-digit int64 nanosecond timestamps; exact int64 comparison confirms 0 ns diff across all 5 timestamps. Verifier fixed to int(str(...).strip()).",
+  "int64_timestamp_closure": {
+    "engine_t0_ns": {
+      "actual_int64": 1795824000041000000,
+      "csv_reference_int64": 1795824000041000000,
+      "exact_diff_ns": 0,
+      "artifact_float64_cast_loss_ns": 64
+    },
+    "first_fit_ns": {
+      "actual_int64": 1795824600041000000,
+      "csv_reference_int64": 1795824600041000000,
+      "exact_diff_ns": 0,
+      "artifact_float64_cast_loss_ns": 64
+    },
+    "first_decision_ns": {
+      "actual_int64": 1795824600141000000,
+      "csv_reference_int64": 1795824600141000000,
+      "exact_diff_ns": 0,
+      "artifact_float64_cast_loss_ns": 64
+    },
+    "first_submit_ns": {
+      "actual_int64": 1795824600141000000,
+      "csv_reference_int64": 1795824600141000000,
+      "exact_diff_ns": 0,
+      "artifact_float64_cast_loss_ns": 64
+    },
+    "first_fill_observed_ns": {
+      "actual_int64": 1795824602077000000,
+      "csv_reference_int64": 1795824602077000000,
+      "exact_diff_ns": 0,
+      "artifact_float64_cast_loss_ns": 64
+    }
+  },
+  "raw_kaggle_verify_summary": {
+    "schema": "section6_6_verify_gate_v1",
+    "date_utc": "2026-11-28",
+    "symbol": "BTC",
+    "converter_sha256": "c7b01b52599a84b134fd3f309d75562655bd7555b1f8b66d51241a926450c647",
+    "synthetic_unit_tests": {
+      "all_passed": true,
+      "tests_passed": 10,
+      "tests_total": 10,
+      "details": {
+        "test_01_default_bit_identical_compatibility": {
+          "passed": true
+        },
+        "test_02_gamma_code_formula_and_monotonic_spread_skew": {
+          "passed": true,
+          "gamma_codes": [
+            2.5,
+            5.0,
+            10.0
+          ],
+          "half_spreads": [
+            35.44405018718007,
+            37.99011585322664,
+            41.59710052717992
+          ],
+          "skews": [
+            15693.803184798975,
+            22567.674656644238,
+            32931.31539817864
+          ]
+        },
+        "test_03_sigma_threshold_trigger_and_1sigma_anchor_invariant": {
+          "passed": true
+        },
+        "test_04_signal_window_300_600_900_exact_moments_and_causality": {
+          "passed": true
+        },
+        "test_05_glft_window_300_600_900_poisson_denominator_and_var_gate": {
+          "passed": true,
+          "fitted_300_600_900": {
+            "300": [
+              1.8111302499235689,
+              0.41824121703016154,
+              3.1622776601683795,
+              1.9237189264745604
+            ],
+            "600": [
+              1.8111302499235689,
+              0.41824121703016154,
+              3.1622776601683795,
+              1.9237189264745604
+            ],
+            "900": [
+              1.8111302499235689,
+              0.41824121703016154,
+              3.1622776601683795,
+              1.9237189264745604
+            ]
+          }
+        },
+        "test_06_synthetic_hbt_window_alignment_start_and_stop_lock": {
+          "passed": true,
+          "shared_start_ns": 1795824900150000000,
+          "first_fits": {
+            "300": 1795824300049000000,
+            "600": 1795824600049000000,
+            "900": 1795824900049000000
+          },
+          "rec_starts": {
+            "300": 1795824900249000000,
+            "600": 1795824900249000000,
+            "900": 1795824900249000000
+          },
+          "end_times": {
+            "300": 1795825200000000000,
+            "600": 1795825200000000000,
+            "900": 1795825200000000000
+          },
+          "active_samples": {
+            "300": 2998,
+            "600": 2998,
+            "900": 2998
+          }
+        },
+        "test_07_glft_zero_contamination_under_signal_threshold_and_window": {
+          "passed": true,
+          "baseline_glft_fills": 1150
+        },
+        "test_08_risk_side_pause_responds_to_sigma_threshold_and_signal_window": {
+          "passed": true,
+          "activations": {
+            "1.28": 280,
+            "1.645": 210,
+            "2.0": 140
+          },
+          "active_decisions": {
+            "1.28": 1570,
+            "1.645": 1155,
+            "2.0": 775
+          }
+        },
+        "test_09_frozen_signal_and_audited_shadow_parity_all_parameter_axes": {
+          "passed": true,
+          "checked": [
+            {
+              "label": "G1_T1_S1_C1_combo",
+              "fills": 1157,
+              "shadow_activations": 280,
+              "native_bbo_activations": 280
+            },
+            {
+              "label": "G2_T2_S2_C2_combo",
+              "fills": 1172,
+              "shadow_activations": 140,
+              "native_bbo_activations": 140
+            }
+          ]
+        },
+        "test_10_frozen_file_integrity_and_prereg_config_consistency": {
+          "passed": true,
+          "verified_frozen_files": 7
+        }
+      }
+    },
+    "synthetic_unit_tests_elapsed_s": 75.37,
+    "p0_20261128_regression": {
+      "passed": false,
+      "checks_run": [
+        "core_glft",
+        "core_risk_side_pause",
+        "sizing_and_glft",
+        "signal_health",
+        "warmup_and_shadow",
+        "markout_8h_16x2"
+      ],
+      "diffs": {
+        "warmup_and_shadow": {
+          "engine_t0_ns": {
+            "actual": 1795824000041000000,
+            "reference": 1795824000040999936
+          },
+          "first_fit_ns": {
+            "actual": 1795824600041000000,
+            "reference": 1795824600040999936
+          },
+          "first_decision_ns": {
+            "actual": 1795824600141000000,
+            "reference": 1795824600140999936
+          },
+          "first_submit_ns": {
+            "actual": 1795824600141000000,
+            "reference": 1795824600140999936
+          },
+          "first_fill_observed_ns": {
+            "actual": 1795824602077000000,
+            "reference": 1795824602076999936
+          }
+        }
+      }
+    },
+    "p0_20261128_replay_only_elapsed_s": 175.51,
+    "p0_20261128_total_elapsed_s": 375.78,
+    "glft_calibration_health": {
+      "calibration_attempts": 17160,
+      "calibration_rejections": 0,
+      "successful_calibrations": 17160,
+      "fit_success_rate": 1.0,
+      "fit_rejection_rate": 0.0,
+      "max_update_gap_s": 5.0,
+      "max_staleness_beyond_5s": 0.0,
+      "mean_update_gap_s": 5.0,
+      "n_gaps_gt_5s": 0
+    },
+    "cache": {
+      "schema": "tokyo_l2_converted_cache_v2",
+      "tier": "formal",
+      "strict_cache_only": true,
+      "cache_hit": true,
+      "signal_cache_hit": true,
+      "maker_cache_hit": true,
+      "signal_cache_key": "9385cde058cb60515f2e4a7f",
+      "maker_cache_key": "4179794ca541e20b009cb5ad",
+      "expected_signal_key_matched": true,
+      "expected_maker_key_matched": true,
+      "cross_day_seed_sha256": null,
+      "converter_sha256": "c7b01b52599a84b134fd3f309d75562655bd7555b1f8b66d51241a926450c647",
+      "signal_reason": "remote_cache_v2_hit_verified",
+      "maker_reason": "remote_cache_v2_hit_verified",
+      "signal_remote_fetch": {
+        "schema": "tokyo_l2_converted_cache_v2",
+        "tier": "formal",
+        "exchange": "binance_futures",
+        "cache_role": "signal_bbo",
+        "remote_dir": "converted_hbt/binance_futures/BTC/2026-11-28/9385cde058cb60515f2e4a7f",
+        "cache_key": "9385cde058cb60515f2e4a7f",
+        "download_elapsed_s": 26.11,
+        "downloaded_bytes": 207509127,
+        "files_downloaded": [
+          "binance_bbo_BTC_20261128.npz",
+          "binance_bbo_report.json"
+        ]
+      },
+      "maker_remote_fetch": {
+        "schema": "tokyo_l2_converted_cache_v2",
+        "tier": "formal",
+        "exchange": "bybit_linear",
+        "cache_role": "maker_market",
+        "remote_dir": "converted_hbt/bybit_linear/BTC/2026-11-28/4179794ca541e20b009cb5ad",
+        "cache_key": "4179794ca541e20b009cb5ad",
+        "download_elapsed_s": 53.63,
+        "downloaded_bytes": 173640938,
+        "files_downloaded": [
+          "bybit_linear_l1_BTC_20261128.npz",
+          "bybit_linear_l2_edges_BTC_20261128.npz",
+          "bybit_linear_l2_BTC_20261128.npz",
+          "contract_spec.json",
+          "stream_report.json"
+        ]
+      },
+      "raw_download_elapsed_s": 0.0,
+      "convert_elapsed_s": 0.0
+    },
+    "peak_rss_mb": 4400.9,
+    "total_elapsed_s": 463.11,
+    "engineering_gate_passed": false,
+    "finished_utc": "2026-12-08T11:56:58Z"
+  }
+}

@@ -25,3 +25,7 @@ python docs/paper_figure_scripts/plot_all.py --output-dir paper_figures_rendered
 默认 PNG/SVG/PDF 三种格式，输出到独立目录，不覆盖论文原图。字体、配色映射、DPI、输出格式在 style.py；面板、图例文字、图尺寸在 plot_all.py 调整。图5-1保留全部原采样点；图5-2为原核心回放有效成交分布，不与后续异常窗口修正统计混用；图5-3至5-8直接使用已归档汇总表。图5-6原图为本地时间三面板（交易所时间数据亦已归档，可扩展重绘）。重绘保留原数值及面板含义，不要求像素级一致。附加图3-1仅作为备选，不改论文正文。
 
 prepare_core_data.py 可从冻结 ZIP 离线重建 NPZ 并校验原 ZIP SHA256；首次归档需执行一次，完成后日常重绘无需原 ZIP、行情或回测环境。
+
+## 第6章图表源数据（2026-12-09）
+
+第6章七组正式实验数据已集中复制至 `docs/paper_figure_data/`，详见 [第6章图表源数据索引](../paper_figure_data/CHAPTER6_INDEX.md)（17个表格面板、13幅图片）。原实验绘图参考脚本放在 `chapter6_reference/`，原入口可能依赖完整实验目录；现有 `plot_all.py` 仍只负责第3—5章。本次不新增独立第6章绘图入口，也不覆盖论文图件。
