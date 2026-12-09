@@ -390,3 +390,23 @@
 ### 3. 归档与限制
 - 归档位置：`reports/parameter_robustness_6_6/`（报告、预注册配置、门禁 JSON、11 份 CSV、溯源 JSON、4 幅经视觉核查的图件 `figures/fig_temp1..4*.png`）；汇总脚本 `scripts/aggregate_parameter_robustness_6_6.py`（只读取本地下载的批次 JSON，不重新回测）。
 - 限制：仅 7 个自然日、单币种、单做市所；各场景复用同一组行情，不构成独立样本；费用部分为冻结成交路径上的静态补充计算。**当前暂停等待第 6.6 节验收。**
+
+## 2026-12-09 第6.6节最终验收勘误与实验归档收尾完成
+
+> **任务边界与红线声明**：以 `exp/bybit-v2-backtest-acceptance @ 34598e2d9c5c9d97741cbb9b639c3b43bc4cf92b` 为基线，纯本地完成第 6.6 节统计口径补充、报告与图件精度勘误及最终实验归档收尾。**未启动 Kaggle、未重新回测、未下载或转换行情、未修改策略代码、冻结配置、参数网格、原预注册 JSON、原有 14 份第 6.6 节归档 CSV/JSON（含 `sec66_paired_scenario_days_70.csv` 原符号列与 `sec66_statistical_tests_24.csv`）、历史正式实验归档、`2026-11-30` 留出样本、8 项冻结转换器/准入锁文件、受保护说明文档（`docs/`、`README.md`、`AGENTS.md`）及论文正文**。
+
+### 1. 补充原预注册统计检验与双口径归档
+- 直接只读 `reports/parameter_robustness_6_6/sec66_paired_scenario_days_70.csv`（保持原列 `delta_rms_inventory_contracts = RSP − GLFT` 符号与文件 SHA-256 `b85614ef...` 不变），在新表与报告中统一定义库存风险改善为 `GLFT库存RMS − 风险侧暂停库存RMS`（正值表示库存风险下降）。
+- 新增 [sec66_inventory_rms_statistical_tests_8.csv](reports/parameter_robustness_6_6/sec66_inventory_rms_statistical_tests_8.csv)（8 个参数变动场景 `G1..C2`，标准化口径 `×单笔` 及原合约口径 `BTC` 并列核验；全 140 模型日固定 `order_qty_btc = 0.001 BTC`，两口径精确 Sign 与 Wilcoxon $p$ 值 `8/8` 完全一致）与 [sec66_preregistered_statistical_tests_24.csv](reports/parameter_robustness_6_6/sec66_preregistered_statistical_tests_24.csv)（原预注册三指标：日度毛损益、500ms 平均总 Markout、库存 RMS × 8 场景），同时完整保留原 [sec66_statistical_tests_24.csv](reports/parameter_robustness_6_6/sec66_statistical_tests_24.csv)（正式任务书第 8 节口径）。
+- 8 个场景的库存 RMS 改善均为 **`7/7` 日正向改善**（`0` 持平、`0` 恶化），Sign 与 Wilcoxon 原始 $p$ 值均为 **`0.015625`**；两套 24 项检验共享 16 项重叠比较（不得解释为 48 项独立检验），两套 **Bonferroni-24 均为 `0.375`**，全部 4 种指标构成的 **32 项唯一比较整体校正 Bonferroni-32 均为 `0.500`**。原预注册 JSON 保持未变，口径差异已在主报告、勘误报告与 [sec66_provenance_and_audit.json](reports/parameter_robustness_6_6/sec66_provenance_and_audit.json) 中完整披露。
+
+### 2. 报告统计口径、参数显示精度与风险指标稳健性补充
+- **双口径相对减亏**：主报告第 2 节汇总表并列展示 7 日等权日均相对减亏（`P0 = 17.13%`）与 7 日累计毛损益相对减亏（`P0 = 17.01%`）及公式，注明与第 5 章、第 6.2 节及第 6.3 节跨节对比主要采用累计口径（`17.01%`），不删除 `17.13%`。
+- **真实参数精度恢复**：通过 `_fmt_sigma()` 统一恢复主报告第 2 节、第 3.2 节表格及重绘的 [fig_temp3_threshold_signal_toxicity_tradeoff.png](reports/parameter_robustness_6_6/figures/fig_temp3_threshold_signal_toxicity_tradeoff.png) 横轴为 `1.28 / 1.645 / 2.00`（经视觉核查无重叠；其余 3 幅图件未改）。
+- **日均范围与单日范围区分**：明确列示 `-0.50 bps` 返佣情景下 10 场景 7 日日均净损益改善范围 **`6.47—13.09 USDT`** vs 全部 70 配对场景日实际单日改善范围 **`2.58—18.96 USDT`**（同步核对 `+2.00 bps`、0 bps 毛损益及成交额降幅双口径）。
+- **70 配对场景日方向复算与信号阈值多维权衡**：毛损益 `70/0/0`、单位成交额毛损益 `70/0/0`、500ms 平均总 Markout `70/0/0`、标准化库存 RMS `70/0/0`、`-0.50 bps` 净损益 `70/0/0`，但 500ms ES10 仅 **`50/0/20`**、500ms 严重毒单率下降为 **`62/0/8`**。阈值组 `T1 (1.28σ) / P0 (1.645σ) / T2 (2.00σ)` 呈现清晰权衡：500ms 平均 Markout 改善 `0.03120 / 0.02397 / 0.01765 bps`，500ms ES10 改善 `0.00999 / 0.03949 / 0.05400 bps`，对应机制闭环为普通毒单精确率基本持平（`84.98% / 84.85% / 84.57%`）而 **500ms 重度毒单精确率单调上升（`10.50% → 11.24% → 12.56%`）**；不将 `T1` 解释为全维度占优，不改变原冻结基准阈值 `1.645`。
+
+### 3. 可复现归档与最终验收状态
+- 更新 [scripts/aggregate_parameter_robustness_6_6.py](scripts/aggregate_parameter_robustness_6_6.py)（新增 `--from-archived-csvs` 只读既有归档可重复生成模式并统一 `--raw-dir` 路径），实跑 `python3 -m py_compile` 及 `python3 scripts/aggregate_parameter_robustness_6_6.py --from-archived-csvs` 一次通过（`immutable_verified=14/14`、`all 8 frozen locks unchanged`）。
+- 同步更新 [PARAMETER_ROBUSTNESS_6_6_REPORT.md](reports/parameter_robustness_6_6/PARAMETER_ROBUSTNESS_6_6_REPORT.md)、[sec66_provenance_and_audit.json](reports/parameter_robustness_6_6/sec66_provenance_and_audit.json)、[fig_temp3_threshold_signal_toxicity_tradeoff.png](reports/parameter_robustness_6_6/figures/fig_temp3_threshold_signal_toxicity_tradeoff.png)，并新增最终勘误与验收归档记录 [SECTION_6_6_FINAL_ERRATA_AND_ACCEPTANCE.md](reports/parameter_robustness_6_6/SECTION_6_6_FINAL_ERRATA_AND_ACCEPTANCE.md)。**第 6.6 节参数稳健性实验归档已全部收尾，不新增实验，不修改论文正文。**
+

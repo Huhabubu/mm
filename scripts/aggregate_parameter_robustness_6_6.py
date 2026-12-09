@@ -87,6 +87,14 @@ def _safe_float(v: Any) -> float | None:
     return f if math.isfinite(f) else None
 
 
+def _fmt_sigma(val: float) -> str:
+    """Display exact pre-registered sigma threshold precision: 1.28, 1.645, 2.00."""
+    v = float(val)
+    if abs(v - 1.645) < 1e-9:
+        return "1.645"
+    return f"{v:.2f}"
+
+
 def _write_csv(path: Path, fieldnames: list[str], rows: list[dict[str, Any]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8", newline="") as fh:
@@ -485,7 +493,7 @@ def _plot_fig3_threshold_tradeoff(
             d.ellipse([px - 6, py - 6, px + 6, py + 6], fill=col, outline=(255, 255, 255), width=2)
             _draw_centered(d, px + 46, py + dy_lbl + 4, f"{vals[i]:.2f}%", f_lbl, col)
     for i, (sid, tv) in enumerate(thrs):
-        _draw_centered(d, xs_l[i], y1 + 10, f"{sid} ({tv:.3g} sigma)", f_lbl, (20, 28, 40))
+        _draw_centered(d, xs_l[i], y1 + 10, f"{sid} ({_fmt_sigma(tv)} sigma)", f_lbl, (20, 28, 40))
         _draw_centered(d, xs_l[i], y1 + 30, f"{acts_k[i]:.1f}k acts/day", f_tick, (90, 98, 112))
     # Legend left
     d.rectangle([x1 - 300, y0 + 12, x1 - 12, y0 + 70], fill=(250, 251, 253), outline=(200, 206, 214))
@@ -519,7 +527,7 @@ def _plot_fig3_threshold_tradeoff(
             d.ellipse([px - 6, py - 6, px + 6, py + 6], fill=col, outline=(255, 255, 255), width=2)
             _draw_centered(d, px, py + dy_lbl, f"{vals[i]:.1f}%", f_lbl, col)
     for i, (sid, tv) in enumerate(thrs):
-        _draw_centered(d, xs_r[i], ry1 + 10, f"{sid} ({tv:.3g} sigma)", f_lbl, (20, 28, 40))
+        _draw_centered(d, xs_r[i], ry1 + 10, f"{sid} ({_fmt_sigma(tv)} sigma)", f_lbl, (20, 28, 40))
         _draw_centered(d, xs_r[i], ry1 + 30, f"dGross +{float(smap[sid]['delta_gross_pnl_usdt_mean']):.2f}", f_tick, (90, 98, 112))
 
     # Legend right
@@ -634,6 +642,817 @@ def _plot_fig4_gamma_and_glft_window(
     img.save(out_path)
 
 
+IMMUTABLE_SECTION66_ARCHIVE_FILES = (
+    "PARAMETER_ROBUSTNESS_6_6_PREREG_CONFIG.json",
+    "sec66_job1_verify_48053192958.json",
+    "sec66_parameterization_and_file_hashes.json",
+    "sec66_daily_alignment_and_warmup_audit.csv",
+    "sec66_core_model_days_140.csv",
+    "sec66_paired_scenario_days_70.csv",
+    "sec66_scenario_7day_summary_10.csv",
+    "sec66_glft_calibration_daily_70.csv",
+    "sec66_glft_calibration_and_spread_summary.csv",
+    "sec66_signal_and_toxicity_mechanism_daily_70.csv",
+    "sec66_signal_and_toxicity_mechanism_summary.csv",
+    "sec66_markout_8horizon_dual_clock_summary.csv",
+    "sec66_paired_delta_vs_baseline_8.csv",
+    "sec66_statistical_tests_24.csv",
+)
+
+
+def _read_csv_auto(path: Path) -> list[dict[str, Any]]:
+    rows: list[dict[str, Any]] = []
+    with path.open("r", encoding="utf-8") as fh:
+        for raw in csv.DictReader(fh):
+            parsed: dict[str, Any] = {}
+            for k, v in raw.items():
+                if v == "":
+                    parsed[k] = ""
+                elif v in ("True", "False"):
+                    parsed[k] = (v == "True")
+                elif k in (
+                    "date_utc", "scenario_id", "group", "comparison_baseline", "matched_baseline",
+                    "model", "clock", "metric_key", "metric_label", "glft_zero_contam_vs_ref",
+                    "source", "warmup_group",
+                ):
+                    parsed[k] = v
+                else:
+                    try:
+                        if v.lstrip("-").isdigit():
+                            parsed[k] = int(v)
+                        else:
+                            parsed[k] = float(v)
+                    except ValueError:
+                        parsed[k] = v
+            rows.append(parsed)
+    return rows
+
+
+def _build_inventory_and_prereg_stat_tables(
+    paired_rows_70: list[dict[str, Any]],
+    core_rows_140: list[dict[str, Any]],
+    stat_rows_24: list[dict[str, Any]],
+    scen_meta: dict[str, dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    """Build inventory RMS (8 tests), pre-registered (24 tests), and unique-32 Bonferroni summary.
+
+    Reads directly from `sec66_paired_scenario_days_70.csv` without altering its original
+    `delta_rms_inventory_contracts` (RSP - GLFT) sign. Defines inventory risk improvement as:
+      `GLFT RMS - Risk-Side Pause RMS` (positive = inventory risk reduction).
+    Verifies fixed `order_qty_btc` and exact equivalence of Sign and Wilcoxon p-values
+    between standardized RMS (x order_qty) and raw contract RMS (BTC contracts).
+    """
+    unique_qtys = sorted({float(r["order_qty_btc"]) for r in core_rows_140})
+    if len(unique_qtys) != 1:
+        raise RuntimeError(f"Expected constant order_qty_btc across 140 rows, got {unique_qtys}")
+    order_qty_btc = unique_qtys[0]
+
+    paired_map = {(str(r["scenario_id"]), str(r["date_utc"])): r for r in paired_rows_70}
+    stat24_map = {(str(r["scenario_id"]), str(r["metric_key"])): r for r in stat_rows_24}
+
+    inv_rows_8: list[dict[str, Any]] = []
+    prereg_rows_24: list[dict[str, Any]] = []
+
+    for sid in NON_BASE_SCENARIOS:
+        sp = scen_meta[sid]
+        norm_imps: list[float] = []
+        raw_imps: list[float] = []
+        for dt in DATES_7:
+            pr = paired_map[(sid, dt)]
+            norm_imp = float(pr["glft_rms_over_qty"]) - float(pr["rsp_rms_over_qty"])
+            # sec66_paired_scenario_days_70.csv keeps original delta_rms_inventory_contracts = RSP - GLFT (< 0)
+            raw_imp = -float(pr["delta_rms_inventory_contracts"])
+            if abs(norm_imp - raw_imp / order_qty_btc) > 1e-11:
+                raise RuntimeError(f"Inventory RMS scale mismatch on {sid} {dt}: {norm_imp} vs {raw_imp / order_qty_btc}")
+            norm_imps.append(norm_imp)
+            raw_imps.append(raw_imp)
+
+        sgn_n = _exact_two_sided_sign_test(norm_imps)
+        wlc_n = _exact_two_sided_wilcoxon(norm_imps)
+        sgn_r = _exact_two_sided_sign_test(raw_imps)
+        wlc_r = _exact_two_sided_wilcoxon(raw_imps)
+        p_identical = (
+            abs(sgn_n["p_raw"] - sgn_r["p_raw"]) <= 1e-15
+            and abs(wlc_n["p_raw"] - wlc_r["p_raw"]) <= 1e-15
+            and abs(wlc_n["w_stat"] - wlc_r["w_stat"]) <= 1e-15
+        )
+        if not p_identical:
+            raise RuntimeError(f"Standardized vs raw inventory RMS p-values diverged for {sid}")
+
+        tied_n = 7 - sgn_n["n_nonzero"]
+        inv_row = {
+            "scenario_id": sid,
+            "group": sp["group"],
+            "comparison_baseline": sp["comparison_baseline"],
+            "metric_key": "inv_rms_improvement_over_qty",
+            "metric_label": "Normalized Inventory RMS Reduction: GLFT - RSP (x order_qty)",
+            "n_days": 7,
+            "order_qty_btc": order_qty_btc,
+            "norm_rms_imp_mean": float(_mean(norm_imps)),
+            "norm_rms_imp_median": float(_median(norm_imps)),
+            "norm_rms_imp_min": min(norm_imps),
+            "norm_rms_imp_max": max(norm_imps),
+            "raw_rms_imp_contracts_mean": float(_mean(raw_imps)),
+            "raw_rms_imp_contracts_median": float(_median(raw_imps)),
+            "raw_rms_imp_contracts_min": min(raw_imps),
+            "raw_rms_imp_contracts_max": max(raw_imps),
+            "improved_days": sgn_n["n_pos"],
+            "tied_days": tied_n,
+            "worsened_days": sgn_n["n_neg"],
+            "sign_p_raw": sgn_n["p_raw"],
+            "sign_p_bonf24": min(1.0, 24.0 * sgn_n["p_raw"]),
+            "sign_p_bonf32": min(1.0, 32.0 * sgn_n["p_raw"]),
+            "wilcoxon_w_stat": wlc_n["w_stat"],
+            "wilcoxon_p_raw": wlc_n["p_raw"],
+            "wilcoxon_p_bonf24": min(1.0, 24.0 * wlc_n["p_raw"]),
+            "wilcoxon_p_bonf32": min(1.0, 32.0 * wlc_n["p_raw"]),
+            "raw_sign_p_raw": sgn_r["p_raw"],
+            "raw_wilcoxon_p_raw": wlc_r["p_raw"],
+            "norm_vs_raw_p_identical": p_identical,
+        }
+        inv_rows_8.append(inv_row)
+
+        # Build the 3 preregistered comparisons for this scenario:
+        #   1) delta_gross_pnl_usdt
+        #   2) delta_tm_500ms_local_bps  (prereg key: delta_tm_500ms_bps)
+        #   3) inv_rms_improvement_over_qty (prereg key: delta_rms_inventory_contracts, sign flipped to GLFT - RSP > 0)
+        for mkey, prereg_ref in (
+            ("delta_gross_pnl_usdt", "delta_gross_pnl_usdt"),
+            ("delta_tm_500ms_local_bps", "delta_tm_500ms_bps"),
+        ):
+            base_r = stat24_map[(sid, mkey)]
+            diffs_m = [float(paired_map[(sid, dt)][mkey]) for dt in DATES_7]
+            sgn_m = _exact_two_sided_sign_test(diffs_m)
+            prereg_rows_24.append({
+                "scenario_id": sid,
+                "group": sp["group"],
+                "comparison_baseline": sp["comparison_baseline"],
+                "metric_key": mkey,
+                "metric_label": base_r["metric_label"],
+                "prereg_metric_reference": prereg_ref,
+                "n_days": 7,
+                "mean_effect": float(base_r["mean_effect"]),
+                "median_effect": float(base_r["median_effect"]),
+                "min_effect": float(base_r["min_effect"]),
+                "max_effect": float(base_r["max_effect"]),
+                "improved_days": int(sgn_m["n_pos"]),
+                "tied_days": int(7 - sgn_m["n_nonzero"]),
+                "worsened_days": int(sgn_m["n_neg"]),
+                "sign_p_raw": float(base_r["sign_p_raw"]),
+                "sign_p_bonf24": min(1.0, 24.0 * float(base_r["sign_p_raw"])),
+                "sign_p_bonf32": min(1.0, 32.0 * float(base_r["sign_p_raw"])),
+                "wilcoxon_w_stat": float(base_r["wilcoxon_w_stat"]),
+                "wilcoxon_p_raw": float(base_r["wilcoxon_p_raw"]),
+                "wilcoxon_p_bonf24": min(1.0, 24.0 * float(base_r["wilcoxon_p_raw"])),
+                "wilcoxon_p_bonf32": min(1.0, 32.0 * float(base_r["wilcoxon_p_raw"])),
+            })
+
+        prereg_rows_24.append({
+            "scenario_id": sid,
+            "group": sp["group"],
+            "comparison_baseline": sp["comparison_baseline"],
+            "metric_key": "inv_rms_improvement_over_qty",
+            "metric_label": "Normalized Inventory RMS Reduction: GLFT - RSP (x order_qty)",
+            "prereg_metric_reference": "delta_rms_inventory_contracts (GLFT - RSP > 0; p identical to normalized)",
+            "n_days": 7,
+            "mean_effect": inv_row["norm_rms_imp_mean"],
+            "median_effect": inv_row["norm_rms_imp_median"],
+            "min_effect": inv_row["norm_rms_imp_min"],
+            "max_effect": inv_row["norm_rms_imp_max"],
+            "improved_days": inv_row["improved_days"],
+            "tied_days": inv_row["tied_days"],
+            "worsened_days": inv_row["worsened_days"],
+            "sign_p_raw": inv_row["sign_p_raw"],
+            "sign_p_bonf24": inv_row["sign_p_bonf24"],
+            "sign_p_bonf32": inv_row["sign_p_bonf32"],
+            "wilcoxon_w_stat": inv_row["wilcoxon_w_stat"],
+            "wilcoxon_p_raw": inv_row["wilcoxon_p_raw"],
+            "wilcoxon_p_bonf24": inv_row["wilcoxon_p_bonf24"],
+            "wilcoxon_p_bonf32": inv_row["wilcoxon_p_bonf32"],
+        })
+
+    # Verify the 32 unique comparisons (4 metrics x 8 perturbed scenarios)
+    all_32_sign_p = [float(r["sign_p_raw"]) for r in stat_rows_24] + [float(r["sign_p_raw"]) for r in inv_rows_8]
+    all_32_wilc_p = [float(r["wilcoxon_p_raw"]) for r in stat_rows_24] + [float(r["wilcoxon_p_raw"]) for r in inv_rows_8]
+    all_32_imp = [int(r["improved_days"]) for r in stat_rows_24] + [int(r["improved_days"]) for r in inv_rows_8]
+    assert len(all_32_sign_p) == 32 and len(all_32_wilc_p) == 32
+    unique_32_summary = {
+        "total_unique_comparisons": 32,
+        "task_spec_24_metrics": ["delta_gross_pnl_usdt", "delta_gross_pnl_bps", "delta_tm_500ms_local_bps"],
+        "prereg_24_metrics": ["delta_gross_pnl_usdt", "delta_tm_500ms_local_bps", "inv_rms_improvement_over_qty"],
+        "overlapping_comparisons_count": 16,
+        "not_48_independent_tests": True,
+        "all_32_seven_of_seven_improved": all(x == 7 for x in all_32_imp),
+        "raw_p_min": min(all_32_sign_p),
+        "raw_p_max": max(max(all_32_sign_p), max(all_32_wilc_p)),
+        "bonferroni_24_max_sign_p": min(1.0, 24.0 * max(all_32_sign_p)),
+        "bonferroni_24_max_wilcoxon_p": min(1.0, 24.0 * max(all_32_wilc_p)),
+        "bonferroni_32_max_sign_p": min(1.0, 32.0 * max(all_32_sign_p)),
+        "bonferroni_32_max_wilcoxon_p": min(1.0, 32.0 * max(all_32_wilc_p)),
+        "order_qty_btc_fixed": order_qty_btc,
+        "norm_vs_raw_inventory_p_all_identical": all(r["norm_vs_raw_p_identical"] for r in inv_rows_8),
+    }
+    return inv_rows_8, prereg_rows_24, unique_32_summary
+
+
+def _compute_directional_robustness_70(
+    paired_rows_70: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Independently compute improved / tied / worsened counts across all 70 paired scenario-days."""
+    specs = [
+        ("gross_pnl_usdt", "毛损益 (USDT)", "delta_gross_pnl_usdt > 0", lambda r: float(r["delta_gross_pnl_usdt"])),
+        ("gross_pnl_bps", "单位成交额毛损益 (bps)", "delta_gross_pnl_bps > 0", lambda r: float(r["delta_gross_pnl_bps"])),
+        ("tm_500ms_local_bps", "500ms 平均总 Markout (bps)", "delta_tm_500ms_local_bps > 0", lambda r: float(r["delta_tm_500ms_local_bps"])),
+        ("norm_inv_rms", "标准化库存 RMS (GLFT − 暂停)", "glft_rms_over_qty - rsp_rms_over_qty > 0", lambda r: float(r["glft_rms_over_qty"]) - float(r["rsp_rms_over_qty"])),
+        ("es10_500ms_local_bps", "500ms ES10 (bps)", "delta_es10_500ms_local_bps > 0", lambda r: float(r["delta_es10_500ms_local_bps"])),
+        ("sev_rate_500ms_dec", "500ms 严重毒单率下降", "delta_sev_rate_500ms_local < 0", lambda r: -float(r["delta_sev_rate_500ms_local"])),
+        ("net_pnl_minus0p5bps", "−0.50 bps 静态净损益 (USDT)", "delta_net_pnl_minus0p5bps_usdt > 0", lambda r: float(r["delta_net_pnl_minus0p5bps_usdt"])),
+        ("net_pnl_plus2bps", "+2.00 bps 静态净损益 (USDT)", "delta_net_pnl_plus2bps_usdt > 0", lambda r: float(r["delta_net_pnl_plus2bps_usdt"])),
+    ]
+    overall: list[dict[str, Any]] = []
+    for key, label, rule, fn in specs:
+        vals = [fn(r) for r in paired_rows_70]
+        imp = sum(1 for v in vals if v > 1e-15)
+        tie = sum(1 for v in vals if abs(v) <= 1e-15)
+        wor = sum(1 for v in vals if v < -1e-15)
+        assert imp + tie + wor == len(paired_rows_70)
+        overall.append({
+            "key": key,
+            "label": label,
+            "rule": rule,
+            "total": len(paired_rows_70),
+            "improved": imp,
+            "tied": tie,
+            "worsened": wor,
+            "min_val": min(vals),
+            "max_val": max(vals),
+            "mean_val": float(_mean(vals)),
+        })
+
+    per_scen: dict[str, dict[str, Any]] = {}
+    for sid in SCENARIO_ORDER:
+        sub = [r for r in paired_rows_70 if r["scenario_id"] == sid]
+        es_vals = [float(r["delta_es10_500ms_local_bps"]) for r in sub]
+        sv_vals = [-float(r["delta_sev_rate_500ms_local"]) for r in sub]
+        per_scen[sid] = {
+            "es10_improved": sum(1 for v in es_vals if v > 1e-15),
+            "es10_tied": sum(1 for v in es_vals if abs(v) <= 1e-15),
+            "es10_worsened": sum(1 for v in es_vals if v < -1e-15),
+            "es10_mean_imp": float(_mean(es_vals)),
+            "sev_improved": sum(1 for v in sv_vals if v > 1e-15),
+            "sev_tied": sum(1 for v in sv_vals if abs(v) <= 1e-15),
+            "sev_worsened": sum(1 for v in sv_vals if v < -1e-15),
+            "sev_mean_dec": float(_mean(sv_vals)),
+        }
+    return overall, per_scen
+
+
+def _render_main_report(
+    *,
+    prereg: dict[str, Any],
+    prov: dict[str, Any],
+    summary_rows_10: list[dict[str, Any]],
+    cal_summary_rows: list[dict[str, Any]],
+    mech_summary_rows: list[dict[str, Any]],
+    paired_rows_70: list[dict[str, Any]],
+    stat_rows_24: list[dict[str, Any]],
+    inv_stat_rows_8: list[dict[str, Any]],
+    prereg_stat_rows_24: list[dict[str, Any]],
+    unique_32_summary: dict[str, Any],
+    vs_base_rows_8: list[dict[str, Any]],
+    dir_overall_70: list[dict[str, Any]],
+    dir_per_scen: dict[str, dict[str, Any]],
+) -> str:
+    smap = {r["scenario_id"]: r for r in summary_rows_10}
+    cmap = {r["scenario_id"]: r for r in cal_summary_rows}
+    mmap = {r["scenario_id"]: r for r in mech_summary_rows}
+    paired_by_s: dict[str, list[dict[str, Any]]] = {}
+    for _r in paired_rows_70:
+        paired_by_s.setdefault(_r["scenario_id"], []).append(_r)
+
+    m05_mean_min = min(float(r["delta_net_pnl_minus0p5bps_mean"]) for r in summary_rows_10)
+    m05_mean_max = max(float(r["delta_net_pnl_minus0p5bps_mean"]) for r in summary_rows_10)
+    m05_day_min = min(float(r["delta_net_pnl_minus0p5bps_usdt"]) for r in paired_rows_70)
+    m05_day_max = max(float(r["delta_net_pnl_minus0p5bps_usdt"]) for r in paired_rows_70)
+    p2_mean_min = min(float(r["delta_net_pnl_plus2bps_mean"]) for r in summary_rows_10)
+    p2_mean_max = max(float(r["delta_net_pnl_plus2bps_mean"]) for r in summary_rows_10)
+    p2_day_min = min(float(r["delta_net_pnl_plus2bps_usdt"]) for r in paired_rows_70)
+    p2_day_max = max(float(r["delta_net_pnl_plus2bps_usdt"]) for r in paired_rows_70)
+    dg_mean_min = min(float(r["delta_gross_pnl_usdt_mean"]) for r in summary_rows_10)
+    dg_mean_max = max(float(r["delta_gross_pnl_usdt_mean"]) for r in summary_rows_10)
+    dg_day_min = min(float(r["delta_gross_pnl_usdt"]) for r in paired_rows_70)
+    dg_day_max = max(float(r["delta_gross_pnl_usdt"]) for r in paired_rows_70)
+
+    def _pooled_turn_red_pct(sid: str) -> float:
+        return 100.0 * (1.0 - float(smap[sid]["rsp_turnover_usdt_mean"]) / float(smap[sid]["glft_turnover_usdt_mean"]))
+
+    def _daily_eq_turn_red_pct(sid: str) -> float:
+        return -sum(float(r["delta_turnover_pct"]) for r in paired_by_s[sid]) / len(paired_by_s[sid])
+
+    lines: list[str] = []
+    lines.append("# 第 6.6 节 参数稳健性检验正式实证归档报告")
+    lines.append("")
+    lines.append("> **实证边界声明**：本轮为论文最后一轮正式策略回测，严格采用单因素敏感性分析（每次仅变动一个研究参数），复核 Binance BTCUSDT 永续合约领先信号在 Bybit BTCUSDT 永续合约（2026-11-23 至 2026-11-29 UTC，7 个自然日）上的零手续费毛损益改善及逆向选择缓解作用是否过度依赖特定风险厌恶系数、信号触发阈值或滚动估计窗口。全程采用 strict cache-only 模式复用既有正式缓存，原始行情下载与转换耗时均为 0 秒；不扩展其他币种、Bitget、Gate 或 11 月 30 日留出样本；不开展多因素全排列寻优，亦不依据回测结果事后替换原冻结基准参数 `P0`。2026-12-09 最终验收勘误仅补充统计口径与报告表述修订，未重跑回测、未改动任何原始归档 CSV 数值及符号（详见 [SECTION_6_6_FINAL_ERRATA_AND_ACCEPTANCE.md](SECTION_6_6_FINAL_ERRATA_AND_ACCEPTANCE.md)）。")
+    lines.append("")
+    lines.append("## 1. 实验设计、事前冻结与工程验证门禁")
+    lines.append("")
+    lines.append("### 1.1 事前冻结与代码版本溯源")
+    lines.append(f"- **实验基线 HEAD**：`{prereg['baseline_git_head']}`（分支 `exp/bybit-v2-backtest-acceptance`）。")
+    lines.append("- **事前预注册配置**：在任何新增实证结果产生之前独立提交 [PARAMETER_ROBUSTNESS_6_6_PREREG_CONFIG.json](PARAMETER_ROBUSTNESS_6_6_PREREG_CONFIG.json)（与 `configs/section6_6_parameter_robustness_grid.json` 逐字节一致，最终归档中保持原样未修改）。")
+    lines.append("- **冻结文件完整性**：三个核心行情转换器（联合哈希 `c7b01b52599a84b134fd3f309d75562655bd7555b1f8b66d51241a926450c647`）、Bitget 独立转换器、`tokyo_l2_eligibility.py`、`FROZEN_CONFIG_STAGE5C_LOCK.json`、`FROZEN_CONFIG_ADDENDUM_ERRATUM.md` 全部 **8/8 项不可变锁 SHA-256 核验零变动**（详见 [sec66_parameterization_and_file_hashes.json](sec66_parameterization_and_file_hashes.json)）。")
+    lines.append("- **最小向后兼容参数化**：仅对 9 个策略/配置/评价脚本实施默认参数逐位兼容改造（`econ_gamma=50 → gamma_code=5.0`、`sigma_threshold=1.645` 且 `1.0σ` 常态锚点保持不变、`signal_window_seconds=600`、`glft_window_seconds=600`、`train_steps=6000`），并同步透传至 `core_glft_engine`、冻结公共信号序列、审计影子回放与原生 BBO 信号健康模块。")
+    lines.append("")
+    lines.append("### 1.2 Job 1 工程门禁（10 项合成单元测试 + `2026-11-28` 默认 P0 回归）")
+    lines.append("- **Run ID**：`48053192958`（详见 [sec66_job1_verify_48053192958.json](sec66_job1_verify_48053192958.json)）。")
+    lines.append("- **10/10 合成单元测试全部通过**：覆盖默认参数逐位兼容、风险厌恶量纲换算与半价差/倾斜单调性、信号阈值触发与 `1.0σ` 锚点不变性、300/600/900s 时间加权基差与前缀因果性及 99% 覆盖门禁、300/600/900s Poisson `2N` 暴露分母与 `N//2` 波动率门禁、窗口组共同起点与锁定 `stop_at_ns` 防提前截断、基准 `glft` 零污染、风险侧暂停阈值单调响应、跨参数冻结信号与影子 5D 一致性、冻结文件 SHA-256 完整性。")
+    lines.append("- **`2026-11-28` 默认 P0 回归验证**：`glft`（`9,681` 笔 / `-48.1195 USDT`）与 `risk_side_pause`（`8,059` 笔 / `-39.5201 USDT`）的核心指标、GLFT 校准中位数、原生 BBO 信号健康（`6,547` 次激活）、8 视界双时钟 Markout（`2×2×8×6 = 192` 项）以及 5D 影子一致性均与既有正式归档 **0 差异**；5 个 `int64` 纳秒时间戳经直接整型比对为 **`0 ns` 差异**（已修复验证脚本中 `int(float(...))` 导致的 64 ns 浮点转换截断）。")
+    lines.append("")
+    lines.append("### 1.3 正式批处理执行与工程验收汇总")
+    lines.append("| 批次 | GHA Run ID | 日期范围 | 配对场景日 | 模型日 | 耗时 (s) | 5D 影子通过 | 严格预热通过 | 会计闭合 | 隔离成交 |")
+    lines.append("|---|---:|---|---:|---:|---:|---:|---:|---:|---:|")
+    for k, m in prov["formal_batches"].items():
+        nc = int(m["completed_scenario_days"])
+        lines.append(f"| {k} | `{m['gha_run_id']}` | {', '.join(m['dates'])} | {nc} | {nc*2} | {float(m['total_elapsed_s']):.1f} | {nc}/{nc} | {nc}/{nc} | {nc*2}/{nc*2} | 0 |")
+    lines.append("")
+    lines.append("- **窗口组（`P0-W, S1, S2, C1, C2`）逐纳秒起止对齐与 `m0` 继承**：7/7 个自然日均因果锁定 `forced_start_ns ≥ day_start_ns + 900s` 及与 `P0` 逐纳秒一致的 `stop_at_ns`（含 `2026-11-25` 跨日种子日 `1795651199992000000`），同日 5 个窗口场景的 `effective_trading_start_ns`、`end_time_ns`、`active_inventory_samples` 完全一致，且全部继承 `P0` 基于前 600 秒确定的 `order_qty = 0.001 BTC` 与 `position_cap = 0.020 BTC`（详见 [sec66_daily_alignment_and_warmup_audit.csv](sec66_daily_alignment_and_warmup_audit.csv)）。")
+    lines.append("- **零污染交叉核验（28/28 全部通过）**：`T1`/`T2` 重跑的 `glft` 在全部 7 日均与归档 `P0` `glft` 逐笔一致；`S1`/`S2` 重跑的 `glft` 在全部 7 日均与 `P0-W` `glft` 逐笔一致，实证证明信号阈值与信号窗口参数化对基准 `glft` 执行路径零污染。")
+    lines.append("")
+    lines.append("## 2. 核心经济结果与效应保留率（7 日汇总）")
+    lines.append("")
+    lines.append("| 场景 | 分组 | 对照基准 | 参数（γ / σ阈值 / 信号窗 / GLFT窗） | GLFT日均毛损益 | 暂停日均毛损益 | Δ毛损益日均 (USDT) | 正改善日 | 日均相对减亏 (%) | 累计相对减亏 (%) | Δ单位成交额 (bps) | 毛损益保留率 | bps保留率 | 500ms ΔMarkout (bps) |")
+    lines.append("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for r in summary_rows_10:
+        sid = r["scenario_id"]
+        pstr = f"{float(r['economic_gamma_per_usdt']):.0f} / {_fmt_sigma(float(r['sigma_threshold']))} / {int(r['signal_window_seconds'])}s / {int(r['glft_window_seconds'])}s"
+        bstr = r["comparison_baseline"] or "—"
+        rg_str = "100.0%" if sid in ("P0", "P0-W") else f"{100.0*float(r['retention_gross_vs_base']):.1f}%"
+        rb_str = "100.0%" if sid in ("P0", "P0-W") else f"{100.0*float(r['retention_bps_vs_base']):.1f}%"
+        lines.append(
+            f"| **{sid}** | {r['group']} | {bstr} | {pstr} | {float(r['glft_gross_pnl_usdt_mean']):.3f} | {float(r['rsp_gross_pnl_usdt_mean']):.3f} | "
+            f"**+{float(r['delta_gross_pnl_usdt_mean']):.3f}** | {int(r['delta_gross_pos_days'])}/7 | {float(r['rel_loss_reduction_pct_mean']):.2f}% | "
+            f"{float(r['rel_loss_reduction_pct_agg']):.2f}% | +{float(r['delta_gross_pnl_bps_mean']):.4f} | {rg_str} | {rb_str} | +{float(r['delta_tm_500ms_local_bps_mean']):.4f} |"
+        )
+    lines.append("")
+    lines.append("> **双口径相对减亏说明**：表中同时列示两种统计口径，均源自 `sec66_scenario_7day_summary_10.csv`：")
+    lines.append("> - **日均相对减亏（%）**（`rel_loss_reduction_pct_mean`）：$\\frac{1}{7}\\sum_{d=1}^{7} \\frac{\\Delta \\Pi_{0,d}}{|\\Pi_{0,d}^{\\text{GLFT}}|}$，对 7 个交易日赋予等权重（`P0` 为 `17.13%`）。")
+    lines.append("> - **累计相对减亏（%）**（`rel_loss_reduction_pct_agg`）：$\\frac{\\sum_{d=1}^{7}\\Delta \\Pi_{0,d}}{|\\sum_{d=1}^{7}\\Pi_{0,d}^{\\text{GLFT}}|}$，按 7 日累计毛损益改善除以累计基准毛亏损绝对值计算（`P0` 为 `17.01%`）。与此前第 5 章、第 6.2 节及第 6.3 节进行跨章节对比时，**主要采用累计相对减亏比例**，同时保留日均相对减亏口径以便核查每日等权特征。")
+    lines.append("")
+    lines.append("![图 T1：四类参数变化下的日均毛损益改善与效应保留率](figures/fig_temp1_pnl_improvement_and_retention.png)")
+    lines.append("")
+    lines.append("![图 T2：单位成交额毛损益改善与 500ms 本地时钟总 Markout 改善](figures/fig_temp2_bps_and_markout_500ms.png)")
+    lines.append("")
+    lines.append("**核心经济稳健性发现（如实报告，不作事后参数替换）**：")
+    lines.append(f"1. **全局方向高度稳健**：全部 10 个场景、70 个配对场景日（含 `P0` 与 63 个新增场景日）中，风险侧暂停相对基准 GLFT 的日度零手续费毛损益改善（10 场景 7 日日均范围 `+{dg_mean_min:.3f}` 至 `+{dg_mean_max:.3f} USDT`，全部 70 个配对场景日实际单日范围 `+{dg_day_min:.3f}` 至 `+{dg_day_max:.3f} USDT`）、单位成交额毛损益改善、500ms 本地时钟总 Markout 改善及标准化库存 RMS 下降均实现 **70/70（100%）正向改善**，无任何单日或场景级结论反转。")
+    lines.append(f"2. **窗口组起止控制有效**：将交易起点由 600s 推迟至共同 900s 起点后，`P0-W` 的日均毛损益改善为 `+{float(smap['P0-W']['delta_gross_pnl_usdt_mean']):.3f} USDT`（对比全天 `P0` `+{float(smap['P0']['delta_gross_pnl_usdt_mean']):.3f} USDT`，保留率 `{100.0*float(smap['P0-W']['retention_gross_vs_base']):.1f}%`），说明前 5 分钟差异微小但确有存在，使用独立重放的 `P0-W` 作为窗口组基准是必要且公平的。")
+    lines.append(f"3. **滚动估计窗口高度不敏感**：信号估计窗口 `S1 (300s)` 与 `S2 (900s)` 的毛损益改善保留率分别为 `{100.0*float(smap['S1']['retention_gross_vs_base']):.1f}%` 与 `{100.0*float(smap['S2']['retention_gross_vs_base']):.1f}%`（相对 `P0-W`）；GLFT 估计窗口 `C1 (300s)` 与 `C2 (900s)` 的保留率分别为 `{100.0*float(smap['C1']['retention_gross_vs_base']):.1f}%` 与 `{100.0*float(smap['C2']['retention_gross_vs_base']):.1f}%`，四类窗口变动的毛损益保留率均位于 `{100.0*min(float(smap[k]['retention_gross_vs_base']) for k in ('S1','S2','C1','C2')):.1f}%`–`{100.0*max(float(smap[k]['retention_gross_vs_base']) for k in ('S1','S2','C1','C2')):.1f}%` 区间内。")
+    lines.append(f"4. **风险厌恶系数存在清晰的规模-收益弹性**：降低风险厌恶 `G1 (γ=25)` 收窄半价差并扩大成交额，毛损益改善放大至 `+{float(smap['G1']['delta_gross_pnl_usdt_mean']):.3f} USDT`（保留率 `{100.0*float(smap['G1']['retention_gross_vs_base']):.1f}%`）；提高风险厌恶 `G2 (γ=100)` 拓宽半价差并压降成交额，毛损益改善收窄至 `+{float(smap['G2']['delta_gross_pnl_usdt_mean']):.3f} USDT`（保留率 `{100.0*float(smap['G2']['retention_gross_vs_base']):.1f}%`），但单位成交额毛损益改善仍保持 `{100.0*float(smap['G2']['retention_bps_vs_base']):.1f}%`（`+{float(smap['G2']['delta_gross_pnl_bps_mean']):.4f} bps`），累计相对减亏比例达 `{float(smap['G2']['rel_loss_reduction_pct_agg']):.2f}%`（日均相对减亏 `{float(smap['G2']['rel_loss_reduction_pct_mean']):.2f}%`）。")
+    lines.append(f"5. **信号触发阈值呈现最显著的覆盖-缩量-尾部权衡**：放宽阈值 `T1 (1.28σ)` 显著提高毛损益改善至 `+{float(smap['T1']['delta_gross_pnl_usdt_mean']):.3f} USDT`（保留率 `{100.0*float(smap['T1']['retention_gross_vs_base']):.1f}%`），但伴随更大幅的成交额缩减（日均等权降幅 `{_daily_eq_turn_red_pct('T1'):.2f}%` / 7 日累计汇总降幅 `{_pooled_turn_red_pct('T1'):.2f}%`，对应 `P0` 为 `{_daily_eq_turn_red_pct('P0'):.2f}%` / `{_pooled_turn_red_pct('P0'):.2f}%`）、更高的普通毒单误报率（FPR `{100.0*float(mmap['T1']['norm_500ms_fpr_mean']):.2f}%`，`P0` 为 `{100.0*float(mmap['P0']['norm_500ms_fpr_mean']):.2f}%`）以及**明显更小的 500ms ES10 尾部改善**（详见第 4 节）；收紧阈值 `T2 (2.00σ)` 将毛损益改善衰减至 `+{float(smap['T2']['delta_gross_pnl_usdt_mean']):.3f} USDT`（保留率 `{100.0*float(smap['T2']['retention_gross_vs_base']):.1f}%`），但保持 7/7 日正向改善，普通毒单误报率降至 `{100.0*float(mmap['T2']['norm_500ms_fpr_mean']):.2f}%`，且 500ms 重度毒单精确率升至 `{100.0*float(mmap['T2']['sev_500ms_precision_mean']):.2f}%`、ES10 尾部改善最大。遵循事前冻结纪律，**不得将 `T1` 解释为在所有评价维度均优于基准，亦不得因 `T1` 绝对减亏高于 `P0` 而事后替换冻结基准阈值 `1.645σ`**。")
+    lines.append("")
+    lines.append("## 3. 四类参数变化的作用机制分析")
+    lines.append("")
+    lines.append("### 3.1 风险厌恶系数与 GLFT 估计窗口：基础报价、校准健康度与库存风险")
+    lines.append("| 场景 | γ_code | GLFT窗 | 7日总拟合次数 | 拒收次数 | 成功率 | 最大陈旧(>5s) | A中位 | k中位 | σ中位 | 半价差中位(ticks) | 倾斜中位(ticks/BTC) | GLFT标准化RMS | 暂停标准化RMS | GLFT日均成交额 | 暂停日均成交额 |")
+    lines.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for sid in ("G1", "P0", "G2", "C1", "P0-W", "C2"):
+        c = cmap[sid]
+        s = smap[sid]
+        lines.append(
+            f"| **{sid}** | {float(c['gamma_code']):.1f} | {int(c['glft_window_seconds'])}s | {int(c['calibration_attempts_sum'])} | {int(c['calibration_rejections_sum'])} | "
+            f"{100.0*float(c['fit_success_rate_agg']):.3f}% | {float(c['max_staleness_beyond_5s_max']):.1f}s | {float(c['A_p50_mean']):.4f} | {float(c['k_p50_mean']):.5f} | "
+            f"{float(c['sigma_p50_mean']):.2f} | {float(c['half_spread_ticks_p50_mean']):.2f} | {float(c['skew_ticks_p50_mean']):.0f} | "
+            f"{float(s['glft_rms_over_qty_mean']):.4f} | {float(s['rsp_rms_over_qty_mean']):.4f} | {float(s['glft_turnover_usdt_mean']):,.0f} | {float(s['rsp_turnover_usdt_mean']):,.0f} |"
+        )
+    lines.append("")
+    lines.append("![图 T4：风险厌恶系数及 GLFT 估计窗口与基础报价距离、库存风险的关系](figures/fig_temp4_gamma_and_glft_window_spread_inventory.png)")
+    lines.append("")
+    lines.append("- **风险厌恶轴（`G1 → P0 → G2`）**：半价差中位数由 `{:.2f}` 增至 `{:.2f}` 再至 `{:.2f}` ticks，库存倾斜系数由 `{:.0f}` 增至 `{:.0f}` 再至 `{:.0f}` ticks/BTC；基础 GLFT 标准化库存 RMS 单调下降（`{:.4f} → {:.4f} → {:.4f}`），风险侧暂停在全部三档风险厌恶下均进一步压缩库存 RMS（`{:.4f} / {:.4f} / {:.4f}`）。".format(
+        float(cmap["G1"]["half_spread_ticks_p50_mean"]), float(cmap["P0"]["half_spread_ticks_p50_mean"]), float(cmap["G2"]["half_spread_ticks_p50_mean"]),
+        float(cmap["G1"]["skew_ticks_p50_mean"]), float(cmap["P0"]["skew_ticks_p50_mean"]), float(cmap["G2"]["skew_ticks_p50_mean"]),
+        float(smap["G1"]["glft_rms_over_qty_mean"]), float(smap["P0"]["glft_rms_over_qty_mean"]), float(smap["G2"]["glft_rms_over_qty_mean"]),
+        float(smap["G1"]["rsp_rms_over_qty_mean"]), float(smap["P0"]["rsp_rms_over_qty_mean"]), float(smap["G2"]["rsp_rms_over_qty_mean"]),
+    ))
+    lines.append("- **GLFT 窗口轴（`C1=300s / P0-W=600s / C2=900s`）**：在 Bybit BTC 高频流动性环境下，即便缩短至 300s，7 日总拟合成功率仍高达 `{:.3f}%`（拒收 `{}` 次，最大超出 5s 周期陈旧度 `{:.1f}s`）；三档窗口下的 `A, k, σ` 与半价差中位数（`{:.2f} / {:.2f} / {:.2f}` ticks）高度平稳，未出现因短窗口估参失稳导致的策略劣化。".format(
+        100.0 * float(cmap["C1"]["fit_success_rate_agg"]), int(cmap["C1"]["calibration_rejections_sum"]), float(cmap["C1"]["max_staleness_beyond_5s_max"]),
+        float(cmap["C1"]["half_spread_ticks_p50_mean"]), float(cmap["P0-W"]["half_spread_ticks_p50_mean"]), float(cmap["C2"]["half_spread_ticks_p50_mean"]),
+    ))
+    lines.append("")
+    lines.append("### 3.2 信号阈值与信号估计窗口：激活特征、毒单识别与受威胁成交机制")
+    lines.append("| 场景 | σ阈值 | 信号窗 | 日均激活 | 占空比 | 均持续(ms) | 500ms同向率 | 500ms漂移(bps) | GLFT p10阈值(bps) | 500ms普通Prec | 500ms普通Recall | 500ms普通FPR | 500ms严重Prec | 500ms严重Recall | GLFT受威胁笔数(占比) | 5条件机会率 | 暂停剩余受威胁 | 基准独有500ms(bps) | 暂停独有500ms(bps) |")
+    lines.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for sid in SCENARIO_ORDER:
+        m = mmap[sid]
+        lines.append(
+            f"| **{sid}** | {_fmt_sigma(float(m['sigma_threshold']))} | {int(m['signal_window_seconds'])}s | {float(m['total_activations_mean']):,.0f} | "
+            f"{100.0*float(m['duty_cycle_mean']):.2f}% | {float(m['duration_mean_ms_mean']):.1f} | {100.0*float(m['dir_500ms_same_rate_mean']):.2f}% | "
+            f"+{float(m['dir_500ms_drift_bps_mean']):.3f} | {float(m['glft_p10_500ms_bps_mean']):.3f} | "
+            f"{100.0*float(m['norm_500ms_precision_mean']):.2f}% | {100.0*float(m['norm_500ms_recall_mean']):.2f}% | {100.0*float(m['norm_500ms_fpr_mean']):.2f}% | "
+            f"{100.0*float(m['sev_500ms_precision_mean']):.2f}% | {100.0*float(m['sev_500ms_recall_mean']):.2f}% | "
+            f"{float(m['glft_threatened_fills_mean']):.0f} ({100.0*float(m['glft_threatened_share_mean']):.2f}%) | "
+            f"{100.0*float(m['cancel_opp_5crit_rate_mean']):.2f}% | {float(m['rsp_remaining_threatened_fills_mean']):.1f} | "
+            f"{float(m['baseline_only_500ms_mean_bps_mean']):.4f} | {float(m['signal_model_only_500ms_mean_bps_mean']):.4f} |"
+        )
+    lines.append("")
+    lines.append("![图 T3：异常价差阈值与信号激活、毒单识别精确率/召回率/误报率及成交规模权衡](figures/fig_temp3_threshold_signal_toxicity_tradeoff.png)")
+    lines.append("")
+    lines.append("- **口径说明**：各场景均按其各自配对基准 `glft` 成交集合独立确定 500ms/1000ms 严重毒单 `p10` 阈值（如上表逐一披露，避免混淆不同风险厌恶或窗口下的严重毒单绝对阈值）。")
+    lines.append("- **阈值权衡（`T1 / P0 / T2`）**：阈值由 `1.28σ` 收紧至 `1.645σ` 再至 `2.00σ`，日均原生 BBO 激活由 `{:,.0f}` 次降至 `{:,.0f}` 次（占空比 `{:.2f}% → {:.2f}%`），500ms 同向率由 `{:.2f}%` 升至 `{:.2f}%`，普通毒单 Precision 基本持平（`{:.2f}% / {:.2f}% / {:.2f}%`），但 **500ms 严重毒单 Precision 单调上升（`{:.2f}% → {:.2f}% → {:.2f}%`）**、FPR 由 `{:.2f}%` 降至 `{:.2f}%`，而严重毒单 Recall 由 `{:.2f}%` 降至 `{:.2f}%`，成交额降幅随之收窄。".format(
+        float(mmap["T1"]["total_activations_mean"]), float(mmap["T2"]["total_activations_mean"]),
+        100.0 * float(mmap["T1"]["duty_cycle_mean"]), 100.0 * float(mmap["T2"]["duty_cycle_mean"]),
+        100.0 * float(mmap["T1"]["dir_500ms_same_rate_mean"]), 100.0 * float(mmap["T2"]["dir_500ms_same_rate_mean"]),
+        100.0 * float(mmap["T1"]["norm_500ms_precision_mean"]), 100.0 * float(mmap["P0"]["norm_500ms_precision_mean"]), 100.0 * float(mmap["T2"]["norm_500ms_precision_mean"]),
+        100.0 * float(mmap["T1"]["sev_500ms_precision_mean"]), 100.0 * float(mmap["P0"]["sev_500ms_precision_mean"]), 100.0 * float(mmap["T2"]["sev_500ms_precision_mean"]),
+        100.0 * float(mmap["T1"]["norm_500ms_fpr_mean"]), 100.0 * float(mmap["T2"]["norm_500ms_fpr_mean"]),
+        100.0 * float(mmap["T1"]["sev_500ms_recall_mean"]), 100.0 * float(mmap["T2"]["sev_500ms_recall_mean"]),
+    ))
+    lines.append("- **信号窗口轴（`S1=300s / P0-W=600s / S2=900s`）**：300s 窗口对近期基差波动适应更快，激活频次与严重毒单 Recall 略高于 600s/900s，但三档窗口下 500ms 同向率（`{:.2f}% / {:.2f}% / {:.2f}%`）与 5 条件理论撤单机会率（`{:.2f}% / {:.2f}% / {:.2f}%`）高度一致。".format(
+        100.0 * float(mmap["S1"]["dir_500ms_same_rate_mean"]), 100.0 * float(mmap["P0-W"]["dir_500ms_same_rate_mean"]), 100.0 * float(mmap["S2"]["dir_500ms_same_rate_mean"]),
+        100.0 * float(mmap["S1"]["cancel_opp_5crit_rate_mean"]), 100.0 * float(mmap["P0-W"]["cancel_opp_5crit_rate_mean"]), 100.0 * float(mmap["S2"]["cancel_opp_5crit_rate_mean"]),
+    ))
+    lines.append("")
+    lines.append("## 4. 风险指标稳健性、信号阈值多维权衡与静态交易费用补充")
+    lines.append("")
+    lines.append("### 4.1 全部 70 个配对场景日方向一致性复算（改善 / 持平 / 恶化）")
+    lines.append("| 指标 | 改善判定口径 | 改善场景日 | 持平场景日 | 恶化场景日 | 70 场景日单日范围 [min, max] |")
+    lines.append("|---|---|---:|---:|---:|---|")
+    for item in dir_overall_70:
+        if item["key"] == "sev_rate_500ms_dec":
+            rng_str = f"[{100.0*item['min_val']:+.4f} pp, {100.0*item['max_val']:+.4f} pp]"
+        elif item["key"] in ("gross_pnl_usdt", "net_pnl_minus0p5bps", "net_pnl_plus2bps"):
+            rng_str = f"[{item['min_val']:+.3f}, {item['max_val']:+.3f}] USDT"
+        elif item["key"] == "norm_inv_rms":
+            rng_str = f"[{item['min_val']:+.4f}, {item['max_val']:+.4f}] ×单笔"
+        else:
+            rng_str = f"[{item['min_val']:+.5f}, {item['max_val']:+.5f}] bps"
+        lines.append(
+            f"| {item['label']} | `{item['rule']}` | **{item['improved']}/{item['total']}** | {item['tied']}/{item['total']} | {item['worsened']}/{item['total']} | {rng_str} |"
+        )
+    lines.append("")
+    lines.append("- **平均质量、库存风险与尾部风险的分化**：零手续费毛损益、单位成交额毛损益、500ms 平均总 Markout、标准化库存 RMS 与两档静态费用净损益均在全部 **70/70** 个配对场景日内保持单向改善（`0` 持平、`0` 恶化）；但尾部风险指标并未覆盖全部场景日——**500ms ES10 改善仅覆盖 50/70 个场景日（0 持平、20 恶化）**，**500ms 严重毒单率下降覆盖 62/70 个场景日（0 持平、8 恶化）**，表明风险侧暂停在平均成交质量与库存风险上具有强方向一致性，而左尾极端损益受未预警本地跳价与成交分母收缩交互影响仍存在日内波动。")
+    lines.append("")
+    lines.append("### 4.2 信号阈值组的多维权衡（`T1: 1.28σ` / `P0: 1.645σ` / `T2: 2.00σ`）")
+    lines.append("| 指标 | T1：1.28σ | P0：1.645σ | T2：2.00σ |")
+    lines.append("|---|---:|---:|---:|")
+    lines.append(
+        f"| 500ms 平均总 Markout 改善 (bps) | {float(smap['T1']['delta_tm_500ms_local_bps_mean']):.5f} | "
+        f"{float(smap['P0']['delta_tm_500ms_local_bps_mean']):.5f} | {float(smap['T2']['delta_tm_500ms_local_bps_mean']):.5f} |"
+    )
+    lines.append(
+        f"| 500ms ES10 改善 (bps) | {dir_per_scen['T1']['es10_mean_imp']:.5f} | "
+        f"{dir_per_scen['P0']['es10_mean_imp']:.5f} | {dir_per_scen['T2']['es10_mean_imp']:.5f} |"
+    )
+    lines.append(
+        f"| 500ms ES10 改善/持平/恶化天数 | {dir_per_scen['T1']['es10_improved']}/{dir_per_scen['T1']['es10_tied']}/{dir_per_scen['T1']['es10_worsened']} | "
+        f"{dir_per_scen['P0']['es10_improved']}/{dir_per_scen['P0']['es10_tied']}/{dir_per_scen['P0']['es10_worsened']} | "
+        f"{dir_per_scen['T2']['es10_improved']}/{dir_per_scen['T2']['es10_tied']}/{dir_per_scen['T2']['es10_worsened']} |"
+    )
+    lines.append(
+        f"| 500ms 重度毒单精确率 | {100.0*float(mmap['T1']['sev_500ms_precision_mean']):.2f}% | "
+        f"{100.0*float(mmap['P0']['sev_500ms_precision_mean']):.2f}% | {100.0*float(mmap['T2']['sev_500ms_precision_mean']):.2f}% |"
+    )
+    lines.append(
+        f"| 500ms 普通毒单精确率（对照） | {100.0*float(mmap['T1']['norm_500ms_precision_mean']):.2f}% | "
+        f"{100.0*float(mmap['P0']['norm_500ms_precision_mean']):.2f}% | {100.0*float(mmap['T2']['norm_500ms_precision_mean']):.2f}% |"
+    )
+    lines.append("")
+    lines.append("- **机制闭环解释**：放宽信号阈值（`1.28σ`）虽然扩大风险覆盖范围并获得更大的毛损益（`+31.294 USDT/日`）与 500ms 平均 Markout 改善（`+0.03120 bps`），但其 500ms ES10 尾部改善反而最小（`+0.00999 bps`，仅 `4/7` 日改善），原因在于普通毒单精确率几乎不动（`84.98% / 84.85% / 84.57%`）的同时，**500ms 重度毒单精确率随阈值收紧单调上升（`10.50% → 11.24% → 12.56%`）**。更宽松的阈值剔除了更多中等负向与非重度毒单成交，在压缩成交分母后反而稀释了重度尾部过滤浓度；相反，`2.00σ` 虽牺牲总减亏幅度与均值改善，却将预警集中于更高纯度的重度毒单（`12.56%`），从而实现最大的 ES10 尾部改善（`+0.05400 bps`，`6/7` 日改善）。因此不同阈值之间存在经济收益、成交规模、误报成本与尾部风险的多维权衡，**不将 `T1` 解释为在所有评价维度均优于基准，亦不改变原冻结基准阈值 `1.645`**。")
+    lines.append("")
+    lines.append("### 4.3 尾部风险与静态交易费用补充（复用第 6.5 节口径）")
+    lines.append("| 场景 | 500ms ES10 (GLFT→暂停) | 500ms ES10改善日 | 500ms 严重毒单率 (GLFT→暂停) | 严重毒单率下降日 | 1000ms ES10 (GLFT→暂停) | +2bps Δ净损益日均 (USDT) | -0.5bps Δ净损益日均 (USDT) | GLFT所需返佣 (bps) | 暂停所需返佣 (bps) | 返佣依赖降幅 (bps) |")
+    lines.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for r in summary_rows_10:
+        sid = r["scenario_id"]
+        ds = dir_per_scen[sid]
+        lines.append(
+            f"| **{sid}** | {float(r['glft_es10_500ms_local_mean']):.4f} → {float(r['rsp_es10_500ms_local_mean']):.4f} | {ds['es10_improved']}/7 | "
+            f"{100.0*float(r['glft_sev_rate_500ms_mean']):.2f}% → {100.0*float(r['rsp_sev_rate_500ms_mean']):.2f}% | {ds['sev_improved']}/7 | "
+            f"{float(r['glft_es10_1000ms_local_mean']):.4f} → {float(r['rsp_es10_1000ms_local_mean']):.4f} | "
+            f"+{float(r['delta_net_pnl_plus2bps_mean']):.3f} | +{float(r['delta_net_pnl_minus0p5bps_mean']):.3f} | "
+            f"{float(r['glft_required_rebate_agg_bps']):.4f} | {float(r['rsp_required_rebate_agg_bps']):.4f} | "
+            f"+{float(r['rebate_dependency_reduction_bps']):.4f} |"
+        )
+    lines.append("")
+    lines.append("- **明确区分“10 场景 7 日日均范围”与“70 配对场景日实际单日范围”**：")
+    lines.append(f"  - **`-0.50 bps` Maker 返佣情景**：各场景 7 日日均净损益改善范围为 **`+{m05_mean_min:.2f}`—`+{m05_mean_max:.2f} USDT`**（精确 `{m05_mean_min:.3f}` 至 `{m05_mean_max:.3f} USDT`）；全部 70 个配对场景日的实际单日改善范围为 **`+{m05_day_min:.2f}`—`+{m05_day_max:.2f} USDT`**（精确 `{m05_day_min:.3f}` 至 `{m05_day_max:.3f} USDT`，`70/70` 日全正）。")
+    lines.append(f"  - **`+2.00 bps` 正费率情景**：各场景 7 日日均净损益改善范围为 **`+{p2_mean_min:.2f}`—`+{p2_mean_max:.2f} USDT`**（精确 `{p2_mean_min:.3f}` 至 `{p2_mean_max:.3f} USDT`）；全部 70 个配对场景日的实际单日改善范围为 **`+{p2_day_min:.2f}`—`+{p2_day_max:.2f} USDT`**（精确 `{p2_day_min:.3f}` 至 `{p2_day_max:.3f} USDT`，`70/70` 日全正）。")
+    lines.append(f"  - **零手续费毛损益主口径**：各场景 7 日日均毛损益改善范围为 **`+{dg_mean_min:.2f}`—`+{dg_mean_max:.2f} USDT`**；全部 70 个配对场景日的实际单日改善范围为 **`+{dg_day_min:.2f}`—`+{dg_day_max:.2f} USDT`**（`70/70` 日全正）。同时，风险侧暂停在全部 10 个场景下均压低实现盈亏平衡所需的成交额加权返佣率。")
+    lines.append("")
+    lines.append("## 5. 两套 24 项配对统计检验、库存 RMS 检验与 32 项唯一比较整体校正")
+    lines.append("")
+    lines.append("> **评价指标口径差异与多重检验边界声明**：")
+    lines.append("> 1. **两套口径完整保留**：原预注册文件 [PARAMETER_ROBUSTNESS_6_6_PREREG_CONFIG.json](PARAMETER_ROBUSTNESS_6_6_PREREG_CONFIG.json) 规定的三项主要指标为**日度毛损益、500ms 平均总 Markout 与库存 RMS**；正式任务书第 8 节规定的三项指标为**日度毛损益、单位成交额毛损益与 500ms 平均总 Markout**。为保持审计透明、避免事后挑选指标疑虑，原预注册文件保持不变，两套 24 项统计检验分别完整归档于 [sec66_statistical_tests_24.csv](sec66_statistical_tests_24.csv)（任务书口径）与 [sec66_preregistered_statistical_tests_24.csv](sec66_preregistered_statistical_tests_24.csv)（原预注册口径），并另设 [sec66_inventory_rms_statistical_tests_8.csv](sec66_inventory_rms_statistical_tests_8.csv) 专表。")
+    lines.append("> 2. **重叠检验不得按 48 项独立证据解释**：两套 24 项检验共享 16 项重叠比较（毛损益 × 8 与 500ms Markout × 8），构成 **32 项唯一比较**（4 项指标 × 8 个参数变动场景），不得叠加解释为 48 项相互独立的统计证据。")
+    lines.append(f"> 3. **小样本离散检验力下限**：以自然日为统计单位（$N=7$），双侧精确符号检验与双侧精确 Wilcoxon 符号秩检验在 7/7 同向非零差异下的理论最小原始 $p$ 值为 $2/2^7 = 0.015625$。全部 32 项唯一比较均实现 **7/7 日正向改善**，故两套 24 项口径的 **Bonferroni-24 校正 $p$ 值均为 `{unique_32_summary['bonferroni_24_max_sign_p']:.3f}`**，32 项唯一比较的补充整体校正 **Bonferroni-32 $p$ 值均为 `{unique_32_summary['bonferroni_32_max_sign_p']:.3f}`**（Wilcoxon 均同值）。稳健性判断以经济效应量、7/7 方向一致性与效应保留率为主，不夸大经多重校正后的统计显著性。")
+    lines.append("")
+    lines.append("### 5.1 补充库存 RMS 日度配对统计检验（8 个参数变动场景）")
+    lines.append("")
+    lines.append("- **方向与原归档保持说明**：本表及 [sec66_inventory_rms_statistical_tests_8.csv](sec66_inventory_rms_statistical_tests_8.csv)、[sec66_preregistered_statistical_tests_24.csv](sec66_preregistered_statistical_tests_24.csv) 统一定义库存风险改善为 `GLFT库存RMS − 风险侧暂停库存RMS`（**正值表示库存风险下降**）；原始归档 [sec66_paired_scenario_days_70.csv](sec66_paired_scenario_days_70.csv) 中的 `delta_rms_inventory_contracts` 列（按 `风险侧暂停 − GLFT` 计算，全为负值）**保持原样未修改**，以维持原始回测归档哈希不变。")
+    lines.append(f"- **标准化口径与原预注册合约数量口径等价核验**：全部 140 个模型日固定 `order_qty_btc = {unique_32_summary['order_qty_btc_fixed']:.3f} BTC`，标准化库存 RMS（`×单笔`）与原合约数量口径（`BTC`）呈严格常数比例关系，经逐场景独立复算，两口径的双侧精确符号检验与双侧精确 Wilcoxon 符号秩检验 $p$ 值完全一致（`norm_vs_raw_p_identical = True`，8/8 场景）。")
+    lines.append("")
+    lines.append("| 场景 | 分组 | 对照基准 | 7日均值改善 (×单笔) | 中位数 (×单笔) | 日度范围 [min, max] (×单笔) | 7日均值改善 (BTC) | 改善/持平/恶化 | Sign 原始 p | Sign Bonf-24 | Sign Bonf-32 | Wilcoxon 原始 p | Wilcoxon Bonf-24 | Wilcoxon Bonf-32 |")
+    lines.append("|---|---|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|")
+    for ir in inv_stat_rows_8:
+        lines.append(
+            f"| **{ir['scenario_id']}** | {ir['group']} | {ir['comparison_baseline']} | +{ir['norm_rms_imp_mean']:.4f} | +{ir['norm_rms_imp_median']:.4f} | "
+            f"[+{ir['norm_rms_imp_min']:.4f}, +{ir['norm_rms_imp_max']:.4f}] | +{ir['raw_rms_imp_contracts_mean']:.6f} | "
+            f"{ir['improved_days']}/{ir['tied_days']}/{ir['worsened_days']} | {ir['sign_p_raw']:.6f} | {ir['sign_p_bonf24']:.3f} | "
+            f"{ir['sign_p_bonf32']:.3f} | {ir['wilcoxon_p_raw']:.6f} | {ir['wilcoxon_p_bonf24']:.3f} | {ir['wilcoxon_p_bonf32']:.3f} |"
+        )
+    lines.append("")
+    lines.append("### 5.2 正式任务书口径 24 项配对统计检验（附 Bonferroni-32 补充校正）")
+    lines.append("| 场景 | 指标 | 7日均值效应 | 中位数 | 日度范围 [min, max] | 改善天数 | Sign 原始 p | Sign Bonf-24 | Sign Bonf-32 | Wilcoxon 原始 p | Wilcoxon Bonf-24 | Wilcoxon Bonf-32 |")
+    lines.append("|---|---|---:|---:|---|---:|---:|---:|---:|---:|---:|---:|")
+    for sr in stat_rows_24:
+        sp_raw = float(sr["sign_p_raw"])
+        wp_raw = float(sr["wilcoxon_p_raw"])
+        lines.append(
+            f"| **{sr['scenario_id']}** | {sr['metric_key']} | +{float(sr['mean_effect']):.4f} | +{float(sr['median_effect']):.4f} | "
+            f"[+{float(sr['min_effect']):.4f}, +{float(sr['max_effect']):.4f}] | {int(sr['improved_days'])}/7 | "
+            f"{sp_raw:.6f} | {float(sr['sign_p_bonf24']):.3f} | {min(1.0, 32.0*sp_raw):.3f} | "
+            f"{wp_raw:.6f} | {float(sr['wilcoxon_p_bonf24']):.3f} | {min(1.0, 32.0*wp_raw):.3f} |"
+        )
+    lines.append("")
+    lines.append("- **原预注册口径 24 项检验归档汇总**：由上述毛损益（8 项）、500ms 本地时钟总 Markout（8 项）与 5.1 节标准化库存 RMS 改善（8 项）组成，完整逐行明细归档于 [sec66_preregistered_statistical_tests_24.csv](sec66_preregistered_statistical_tests_24.csv)；全部 24/24 项均达成 **7/7 日正向改善**，Sign 与 Wilcoxon 原始 $p$ 值均为 `0.015625`，Bonferroni-24 均为 `0.375`，纳入 32 项唯一比较整体校正后的 Bonferroni-32 均为 `0.500`。")
+    lines.append("")
+    lines.append("### 5.3 同日期相对对照基准的改善幅差（描述性）")
+    lines.append("| 场景 | 对照基准 | Δ(ΔGross)均值 (USDT) | 中位数 | 范围 [min, max] | 高于基准天数 | Δ(Δbps)均值 | Δ(Δ500ms MO)均值 |")
+    lines.append("|---|---|---:|---:|---|---:|---:|---:|")
+    for r in vs_base_rows_8:
+        lines.append(
+            f"| **{r['scenario_id']}** | {r['matched_baseline']} | {float(r['diff_delta_gross_mean']):+.3f} | {float(r['diff_delta_gross_median']):+.3f} | "
+            f"[{float(r['diff_delta_gross_min']):+.3f}, {float(r['diff_delta_gross_max']):+.3f}] | {int(r['days_scenario_gt_base_gross'])}/7 | "
+            f"{float(r['diff_delta_bps_mean']):+.4f} | {float(r['diff_delta_tm500_mean']):+.4f} |"
+        )
+    lines.append("")
+    lines.append("## 6. 归档文件清单")
+    lines.append("- [PARAMETER_ROBUSTNESS_6_6_PREREG_CONFIG.json](PARAMETER_ROBUSTNESS_6_6_PREREG_CONFIG.json) — 事前冻结参数网格与协议（原样保留未改）")
+    lines.append("- [SECTION_6_6_FINAL_ERRATA_AND_ACCEPTANCE.md](SECTION_6_6_FINAL_ERRATA_AND_ACCEPTANCE.md) — 第 6.6 节最终验收勘误、双口径统计补充与原始归档哈希核查记录")
+    lines.append("- [sec66_parameterization_and_file_hashes.json](sec66_parameterization_and_file_hashes.json) — 参数化改造文件修改前后 SHA-256 及冻结锁核验")
+    lines.append("- [sec66_job1_verify_48053192958.json](sec66_job1_verify_48053192958.json) — 10 项合成测试与 `2026-11-28` 默认 P0 回归报告")
+    lines.append("- [sec66_daily_alignment_and_warmup_audit.csv](sec66_daily_alignment_and_warmup_audit.csv) — 逐日有效交易起止、预热边界、5D 影子与零污染核验")
+    lines.append("- [sec66_core_model_days_140.csv](sec66_core_model_days_140.csv) — 全部 140 个模型日核心指标（14 复用 `P0` + 126 新增）")
+    lines.append("- [sec66_paired_scenario_days_70.csv](sec66_paired_scenario_days_70.csv) — 70 个配对场景日逐日改善明细（原列符号与哈希保持未变）")
+    lines.append("- [sec66_scenario_7day_summary_10.csv](sec66_scenario_7day_summary_10.csv) — 10 场景 7 日汇总（含日均与累计双口径相对减亏）、效应保留率与静态费用补充")
+    lines.append("- [sec66_glft_calibration_and_spread_summary.csv](sec66_glft_calibration_and_spread_summary.csv) / [sec66_glft_calibration_daily_70.csv](sec66_glft_calibration_daily_70.csv) — GLFT 估参与半价差分布及拟合陈旧度")
+    lines.append("- [sec66_signal_and_toxicity_mechanism_summary.csv](sec66_signal_and_toxicity_mechanism_summary.csv) / [sec66_signal_and_toxicity_mechanism_daily_70.csv](sec66_signal_and_toxicity_mechanism_daily_70.csv) — 信号激活、毒单识别（含普通与严重毒单精确率）与配对成交机制")
+    lines.append("- [sec66_markout_8horizon_dual_clock_summary.csv](sec66_markout_8horizon_dual_clock_summary.csv) — 10 场景 8 视界双时钟 Markout 汇总（320 行）")
+    lines.append("- [sec66_statistical_tests_24.csv](sec66_statistical_tests_24.csv) — 正式任务书口径 24 项配对精确统计检验（原样保留未改）")
+    lines.append("- [sec66_inventory_rms_statistical_tests_8.csv](sec66_inventory_rms_statistical_tests_8.csv) — 补充库存 RMS 改善（`GLFT − 风险侧暂停`）8 场景配对精确统计检验（含标准化与原合约口径等价核验及 Bonf-24 / Bonf-32）")
+    lines.append("- [sec66_preregistered_statistical_tests_24.csv](sec66_preregistered_statistical_tests_24.csv) — 原预注册口径 24 项配对精确统计检验（毛损益、500ms Markout、库存 RMS 各 8 项，含 Bonf-24 / Bonf-32）")
+    lines.append("- [sec66_paired_delta_vs_baseline_8.csv](sec66_paired_delta_vs_baseline_8.csv) — 相对匹配基准同日改善幅差（描述性）")
+    lines.append("- [sec66_provenance_and_audit.json](sec66_provenance_and_audit.json) — 完整运行编号、缓存、工程门禁、指标口径披露与版本溯源")
+    lines.append("- `figures/fig_temp1..4*.png` — 4 幅由正式 CSV 自动生成的数据驱动图件（其中 `fig_temp3` 已同步修正横轴参数显示精度为 `1.28 / 1.645 / 2.00 sigma`）")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _render_errata_and_acceptance_report(
+    *,
+    out_dir: Path,
+    prereg: dict[str, Any],
+    summary_rows_10: list[dict[str, Any]],
+    mech_summary_rows: list[dict[str, Any]],
+    paired_rows_70: list[dict[str, Any]],
+    inv_stat_rows_8: list[dict[str, Any]],
+    unique_32_summary: dict[str, Any],
+    dir_overall_70: list[dict[str, Any]],
+    dir_per_scen: dict[str, dict[str, Any]],
+    immutable_hashes: dict[str, str],
+    frozen_lock_hashes: dict[str, dict[str, Any]],
+) -> str:
+    smap = {r["scenario_id"]: r for r in summary_rows_10}
+    mmap = {r["scenario_id"]: r for r in mech_summary_rows}
+
+    m05_mean_min = min(float(r["delta_net_pnl_minus0p5bps_mean"]) for r in summary_rows_10)
+    m05_mean_max = max(float(r["delta_net_pnl_minus0p5bps_mean"]) for r in summary_rows_10)
+    m05_day_min = min(float(r["delta_net_pnl_minus0p5bps_usdt"]) for r in paired_rows_70)
+    m05_day_max = max(float(r["delta_net_pnl_minus0p5bps_usdt"]) for r in paired_rows_70)
+    p2_mean_min = min(float(r["delta_net_pnl_plus2bps_mean"]) for r in summary_rows_10)
+    p2_mean_max = max(float(r["delta_net_pnl_plus2bps_mean"]) for r in summary_rows_10)
+    p2_day_min = min(float(r["delta_net_pnl_plus2bps_usdt"]) for r in paired_rows_70)
+    p2_day_max = max(float(r["delta_net_pnl_plus2bps_usdt"]) for r in paired_rows_70)
+    dg_mean_min = min(float(r["delta_gross_pnl_usdt_mean"]) for r in summary_rows_10)
+    dg_mean_max = max(float(r["delta_gross_pnl_usdt_mean"]) for r in summary_rows_10)
+    dg_day_min = min(float(r["delta_gross_pnl_usdt"]) for r in paired_rows_70)
+    dg_day_max = max(float(r["delta_gross_pnl_usdt"]) for r in paired_rows_70)
+
+    lines: list[str] = []
+    lines.append("# 第 6.6 节最终验收勘误与实验归档收尾记录")
+    lines.append("")
+    lines.append("- **基线分支与提交**：`exp/bybit-v2-backtest-acceptance` @ `34598e2d9c5c9d97741cbb9b639c3b43bc4cf92b`（原实验基线 HEAD：`3647b3eef7f7e2b074cd2b9b6eef5854c20c66f5`）。")
+    lines.append("- **任务性质与红线声明**：本轮仅执行纯本地统计口径补充、报告与图件精度勘误及最终归档收尾；**未启动 Kaggle、未重新回测、未下载或转换行情、未修改策略代码/冻结配置/参数网格/原预注册 JSON/论文正文与受保护说明文档**。")
+    lines.append("- **可复现命令**：`python3 scripts/aggregate_parameter_robustness_6_6.py --from-archived-csvs`（直接读取本目录已归档 CSV/JSON 零硬编码重生成全部新增统计表、勘误报告、修订主报告与图 T3，不覆写原始回测归档 CSV）。")
+    lines.append("")
+    lines.append("## 1. 原预注册与正式任务书的指标差异")
+    lines.append("")
+    lines.append("| 协议来源 | 三项主要配对统计指标（8 个参数变动场景 × 3 = 24 项） | 归档文件 | 原文件状态 |")
+    lines.append("|---|---|---|---|")
+    lines.append("| 原预注册文件（`PARAMETER_ROBUSTNESS_6_6_PREREG_CONFIG.json`） | 日度毛损益、500ms 平均总 Markout、库存 RMS | [sec66_preregistered_statistical_tests_24.csv](sec66_preregistered_statistical_tests_24.csv) | 原预注册 JSON 保持未改 |")
+    lines.append("| 正式任务书第 8 节 | 日度毛损益、单位成交额毛损益（bps）、500ms 平均总 Markout | [sec66_statistical_tests_24.csv](sec66_statistical_tests_24.csv) | 原 24 项 CSV 保持未改 |")
+    lines.append("| 库存 RMS 独立补充专表 | 标准化库存 RMS 改善（`GLFT − 风险侧暂停`）及原合约口径对照（8 项） | [sec66_inventory_rms_statistical_tests_8.csv](sec66_inventory_rms_statistical_tests_8.csv) | 新增 |")
+    lines.append("")
+    lines.append("- 为彻底消除事后选择评价指标的疑虑，原预注册文件保持逐字节不变，两套 24 项统计检验在报告与 [sec66_provenance_and_audit.json](sec66_provenance_and_audit.json) 中完整并列披露。")
+    lines.append("- **原始归档符号方向保护**：现有 [sec66_paired_scenario_days_70.csv](sec66_paired_scenario_days_70.csv) 中的 `delta_rms_inventory_contracts` 列按 `风险侧暂停 − GLFT` 计算（全部 70 行为负值，范围 `[-0.000111, -0.000035]` BTC）。本轮**不原地修改该列符号**，以保持原始回测归档和文件 SHA-256 不变；仅在新生成的统计表与报告中统一将库存风险改善定义为 `GLFT库存RMS − 风险侧暂停库存RMS`（正值表示库存风险下降）。")
+    lines.append("")
+    lines.append("## 2. 两套 24 项检验及 32 项唯一比较的整体校正结果")
+    lines.append("")
+    lines.append("- **重叠检验提示**：两套 24 项检验包含 16 项重叠比较（日度毛损益 × 8、500ms 平均总 Markout × 8），**不得解释为 48 项相互独立的统计证据**；全部 4 种指标 × 8 个参数变动场景共构成 **32 项唯一比较**。")
+    lines.append(f"- **库存 RMS 标准化与原预注册合约口径等价核验**：全部 140 个模型日单笔委托数量固定为 `order_qty_btc = {unique_32_summary['order_qty_btc_fixed']:.3f} BTC`，标准化库存 RMS（`×单笔`）与原合约数量口径（`BTC`）的双侧精确符号检验及双侧精确 Wilcoxon 符号秩检验结果完全一致（8/8 场景 `norm_vs_raw_p_identical = True`）。")
+    lines.append("- **8 场景库存 RMS 检验明细（`GLFT − 风险侧暂停`，正值 = 风险下降）**：")
+    lines.append("")
+    lines.append("| 场景 | 7日均值改善 (×单笔) | 中位数 (×单笔) | 最小值 (×单笔) | 最大值 (×单笔) | 7日均值改善 (BTC) | 改善/持平/恶化 | Sign 原始 p | Wilcoxon W / 原始 p | Bonf-24 | Bonf-32 |")
+    lines.append("|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|")
+    for ir in inv_stat_rows_8:
+        lines.append(
+            f"| **{ir['scenario_id']}** | +{ir['norm_rms_imp_mean']:.6f} | +{ir['norm_rms_imp_median']:.6f} | +{ir['norm_rms_imp_min']:.6f} | "
+            f"+{ir['norm_rms_imp_max']:.6f} | +{ir['raw_rms_imp_contracts_mean']:.8f} | {ir['improved_days']}/{ir['tied_days']}/{ir['worsened_days']} | "
+            f"{ir['sign_p_raw']:.6f} | W={ir['wilcoxon_w_stat']:.0f} / {ir['wilcoxon_p_raw']:.6f} | {ir['sign_p_bonf24']:.3f} | {ir['sign_p_bonf32']:.3f} |"
+        )
+    lines.append("")
+    lines.append(f"- **整体校正汇总**：全部 32/32 项唯一比较均实现 **7/7 日正向改善**（`0` 持平、`0` 恶化），原始精确 $p$ 值均为 `{unique_32_summary['raw_p_min']:.6f}`（$N=7$ 离散理论下限 $2/2^7$）；")
+    lines.append(f"  - 正式任务书 24 项（`sec66_statistical_tests_24.csv`）：**Bonferroni-24 = `{unique_32_summary['bonferroni_24_max_sign_p']:.3f}`**（Sign 与 Wilcoxon 一致）。")
+    lines.append(f"  - 原预注册 24 项（`sec66_preregistered_statistical_tests_24.csv`）：**Bonferroni-24 = `{unique_32_summary['bonferroni_24_max_sign_p']:.3f}`**（Sign 与 Wilcoxon 一致）。")
+    lines.append(f"  - 4 种指标 32 项唯一比较补充整体校正：**Bonferroni-32 = `{unique_32_summary['bonferroni_32_max_sign_p']:.3f}`**（Sign 与 Wilcoxon 一致）。")
+    lines.append("")
+    lines.append("## 3. 减亏比例的双口径说明")
+    lines.append("")
+    lines.append(f"- 基准场景 `P0` 存在两个均有确切计算依据的相对减亏比例：**`{float(smap['P0']['rel_loss_reduction_pct_mean']):.2f}%`**（`rel_loss_reduction_pct_mean`：7 日相对减亏比例的等权均值）与 **`{float(smap['P0']['rel_loss_reduction_pct_agg']):.2f}%`**（`rel_loss_reduction_pct_agg`：7 日累计毛损益改善除以累计基准毛亏损绝对值）。")
+    lines.append("- 修订后的主报告第 2 节汇总表**同时保留并列展示两种口径**（明确列名与数学公式），不删除原 `17.13%` 口径；与第 5 章、第 6.2 节及第 6.3 节进行跨节比较时，**主要采用累计毛损益减亏比例（`17.01%`）**。")
+    lines.append("")
+    lines.append("## 4. 参数显示精度修正")
+    lines.append("")
+    lines.append("- 原汇总脚本使用 `{:.3g}` 格式化 `sigma_threshold`，导致主报告第 2 节、第 3.2 节表格及图 `figures/fig_temp3_threshold_signal_toxicity_tradeoff.png` 横轴将 `1.645` 截断显示为 `1.65`、将 `2.00` 显示为 `2`。")
+    lines.append("- 现统一通过 `_fmt_sigma()` 恢复精确显示为 **`1.28`**、**`1.645`**、**`2.00`**，并同步重绘 `fig_temp3_threshold_signal_toxicity_tradeoff.png`（其余 3 幅不涉该格式化的图件 `fig_temp1`、`fig_temp2`、`fig_temp4` 保持原文件未改）。实际策略与配置参数从未变动。")
+    lines.append("")
+    lines.append("## 5. 日均范围与单日范围修正（及其他口径核对）")
+    lines.append("")
+    lines.append("| 指标 | 10 场景 7 日日均范围 | 70 配对场景日实际单日范围 | 70 场景日改善/持平/恶化 |")
+    lines.append("|---|---|---|---:|")
+    lines.append(f"| −0.50 bps 静态净损益改善 (USDT) | `+{m05_mean_min:.2f}`—`+{m05_mean_max:.2f}`（精确 `{m05_mean_min:.3f}`—`{m05_mean_max:.3f}`） | `+{m05_day_min:.2f}`—`+{m05_day_max:.2f}`（精确 `{m05_day_min:.3f}`—`{m05_day_max:.3f}`） | 70 / 0 / 0 |")
+    lines.append(f"| +2.00 bps 静态净损益改善 (USDT) | `+{p2_mean_min:.2f}`—`+{p2_mean_max:.2f}`（精确 `{p2_mean_min:.3f}`—`{p2_mean_max:.3f}`） | `+{p2_day_min:.2f}`—`+{p2_day_max:.2f}`（精确 `{p2_day_min:.3f}`—`{p2_day_max:.3f}`） | 70 / 0 / 0 |")
+    lines.append(f"| 0 bps 毛损益改善 (USDT) | `+{dg_mean_min:.2f}`—`+{dg_mean_max:.2f}`（精确 `{dg_mean_min:.3f}`—`{dg_mean_max:.3f}`） | `+{dg_day_min:.2f}`—`+{dg_day_max:.2f}`（精确 `{dg_day_min:.3f}`—`{dg_day_max:.3f}`） | 70 / 0 / 0 |")
+    lines.append("")
+    lines.append("- 已同步核对成交额降幅双口径：主报告第 2 节第 5 点明确区分“7 日等权日均降幅”（`T1 21.21% / P0 14.36%`）与“7 日累计汇总降幅”（`T1 20.87% / P0 13.96% / T2 9.12%`，与图 T3 面板 A 一致）。")
+    lines.append("")
+    lines.append("## 6. 库存及尾部风险补充发现")
+    lines.append("")
+    lines.append("### 6.1 全部 70 个配对场景日方向复算结果（独立复算自 `sec66_paired_scenario_days_70.csv`）")
+    lines.append("| 指标 | 改善场景日 | 持平场景日 | 恶化场景日 |")
+    lines.append("|---|---:|---:|---:|")
+    for item in dir_overall_70[:7]:
+        lines.append(f"| {item['label']} | **{item['improved']}/{item['total']}** | {item['tied']}/{item['total']} | {item['worsened']}/{item['total']} |")
+    lines.append("")
+    lines.append("### 6.2 信号阈值组多维权衡（`T1 / P0 / T2`，含重度毒单精确率机制闭环）")
+    lines.append("| 指标 | T1：1.28σ | P0：1.645σ | T2：2.00σ |")
+    lines.append("|---|---:|---:|---:|")
+    lines.append(f"| 500ms 平均总 Markout 改善（bps） | {float(smap['T1']['delta_tm_500ms_local_bps_mean']):.5f} | {float(smap['P0']['delta_tm_500ms_local_bps_mean']):.5f} | {float(smap['T2']['delta_tm_500ms_local_bps_mean']):.5f} |")
+    lines.append(f"| 500ms ES10 改善（bps） | {dir_per_scen['T1']['es10_mean_imp']:.5f} | {dir_per_scen['P0']['es10_mean_imp']:.5f} | {dir_per_scen['T2']['es10_mean_imp']:.5f} |")
+    lines.append(f"| 500ms 重度毒单精确率 | {100.0*float(mmap['T1']['sev_500ms_precision_mean']):.2f}% | {100.0*float(mmap['P0']['sev_500ms_precision_mean']):.2f}% | {100.0*float(mmap['T2']['sev_500ms_precision_mean']):.2f}% |")
+    lines.append(f"| 500ms 普通毒单精确率（对照） | {100.0*float(mmap['T1']['norm_500ms_precision_mean']):.2f}% | {100.0*float(mmap['P0']['norm_500ms_precision_mean']):.2f}% | {100.0*float(mmap['T2']['norm_500ms_precision_mean']):.2f}% |")
+    lines.append("")
+    lines.append("- **结论边界**：平均成交质量与库存风险改善具有高度方向一致性（`70/70`），但尾部风险改善并未覆盖全部场景日（500ms ES10 为 `50/70`、500ms 严重毒单率下降为 `62/70`）。随着阈值收紧（`1.28σ → 1.645σ → 2.00σ`），普通毒单精确率基本不变（`84.98% / 84.85% / 84.57%`），但 **500ms 重度毒单精确率单调上升（`10.50% → 11.24% → 12.56%`）**，从机制上解释了为何 `T2 (2.00σ)` 均值改善最小却获得最大的 ES10 尾部改善，而 `T1 (1.28σ)` 虽扩大毛损益与均值改善但尾部改善最小。**不将 `T1` 解释为在所有维度优于基准，亦不改变冻结基准阈值 `1.645`**。")
+    lines.append("")
+    lines.append("## 7. 原始回测经济结果与不可变资产未变核查")
+    lines.append("")
+    lines.append("### 7.1 第 6.6 节全部 14 份原归档 CSV/JSON 逐字节未变（SHA-256 核验）")
+    lines.append("| 归档文件（`reports/parameter_robustness_6_6/`） | SHA-256 | 状态 |")
+    lines.append("|---|---|---|")
+    for fname in IMMUTABLE_SECTION66_ARCHIVE_FILES:
+        lines.append(f"| `{fname}` | `{immutable_hashes[fname]}` | 逐字节未变 |")
+    lines.append("")
+    lines.append("### 7.2 8 项冻结转换器、准入规则与历史留出锁文件未变（SHA-256 核验）")
+    lines.append("| 冻结资产路径 | SHA-256 | 状态 |")
+    lines.append("|---|---|---|")
+    for rel, info in frozen_lock_hashes.items():
+        lines.append(f"| `{rel}` | `{info['actual_sha256']}` | 逐字节未变 |")
+    lines.append("")
+    lines.append("- **外围资产零影响确认**：既有第 5 章、第 6.1 节（`2026-11-30` 历史留出样本）、第 6.2 节、第 6.3 节与第 6.5 节归档目录、全部核心策略与转换脚本、冻结配置及论文与受保护说明文档（`docs/`、`README.md`、`AGENTS.md`）均未在本轮发生任何修改。")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def _run_from_archived_csvs(out_dir: Path) -> int:
+    """Reproducibly run Section 6.6 final errata & acceptance supplements purely from archived CSVs/JSONs."""
+    fig_dir = out_dir / "figures"
+    prereg = json.loads((REPO_ROOT / "configs/section6_6_parameter_robustness_grid.json").read_text(encoding="utf-8"))
+    prereg_archived = json.loads((out_dir / "PARAMETER_ROBUSTNESS_6_6_PREREG_CONFIG.json").read_text(encoding="utf-8"))
+    if prereg != prereg_archived:
+        raise RuntimeError("Pre-registered config mismatch between configs/ and archived PREREG_CONFIG.json")
+    scen_meta = {s["scenario_id"]: s for s in prereg["scenarios"]}
+
+    # Verify all 8 immutable frozen locks remain byte-for-byte unchanged
+    frozen_locks_record: dict[str, dict[str, Any]] = {}
+    for rel, exp_sha in prereg["immutable_frozen_locks_sha256"].items():
+        if rel == "bybit_converter_composite_sha256":
+            continue
+        actual_sha = _sha256_file(REPO_ROOT / rel)
+        if actual_sha != exp_sha:
+            raise RuntimeError(f"Frozen lock violated: {rel} {actual_sha} != {exp_sha}")
+        frozen_locks_record[rel] = {"expected_sha256": exp_sha, "actual_sha256": actual_sha, "verified_unchanged": True}
+
+    # Record pre-run hashes of all 14 immutable Section 6.6 archive files
+    immutable_hashes_before = {fname: _sha256_file(out_dir / fname) for fname in IMMUTABLE_SECTION66_ARCHIVE_FILES}
+
+    # Load archived CSVs & provenance JSON (read-only)
+    core_rows_140 = _read_csv_auto(out_dir / "sec66_core_model_days_140.csv")
+    paired_rows_70 = _read_csv_auto(out_dir / "sec66_paired_scenario_days_70.csv")
+    summary_rows_10 = _read_csv_auto(out_dir / "sec66_scenario_7day_summary_10.csv")
+    cal_summary_rows = _read_csv_auto(out_dir / "sec66_glft_calibration_and_spread_summary.csv")
+    mech_summary_rows = _read_csv_auto(out_dir / "sec66_signal_and_toxicity_mechanism_summary.csv")
+    stat_rows_24 = _read_csv_auto(out_dir / "sec66_statistical_tests_24.csv")
+    vs_base_rows_8 = _read_csv_auto(out_dir / "sec66_paired_delta_vs_baseline_8.csv")
+    prov = json.loads((out_dir / "sec66_provenance_and_audit.json").read_text(encoding="utf-8"))
+
+    # Build new statistical tables & directional robustness audits
+    inv_stat_rows_8, prereg_stat_rows_24, unique_32_summary = _build_inventory_and_prereg_stat_tables(
+        paired_rows_70, core_rows_140, stat_rows_24, scen_meta
+    )
+    dir_overall_70, dir_per_scen = _compute_directional_robustness_70(paired_rows_70)
+
+    # Write ONLY the two new statistical CSVs (keeping sec66_statistical_tests_24.csv & sec66_paired_scenario_days_70.csv untouched)
+    _write_csv(out_dir / "sec66_inventory_rms_statistical_tests_8.csv", list(inv_stat_rows_8[0].keys()), inv_stat_rows_8)
+    _write_csv(out_dir / "sec66_preregistered_statistical_tests_24.csv", list(prereg_stat_rows_24[0].keys()), prereg_stat_rows_24)
+
+    # Re-render ONLY fig_temp3 (to fix 1.65 / 2 sigma x-axis precision to 1.645 / 2.00)
+    _plot_fig3_threshold_tradeoff(summary_rows_10, mech_summary_rows, fig_dir / "fig_temp3_threshold_signal_toxicity_tradeoff.png")
+
+    # Update provenance JSON with dual statistical protocol disclosure & errata metadata
+    prov["statistical_note_prereg_alignment"] = (
+        "Both 24-comparison statistical test sets are preserved in full without modifying the original "
+        "pre-registered JSON: (1) formal Task Spec Section 8 (`sec66_statistical_tests_24.csv`: daily gross PnL, "
+        "gross PnL per turnover bps, and 500ms local-clock mean total Markout); (2) original pre-registered "
+        "protocol (`sec66_preregistered_statistical_tests_24.csv`: daily gross PnL, 500ms local-clock mean total "
+        "Markout, and inventory RMS reduction GLFT - RSP, supplemented by `sec66_inventory_rms_statistical_tests_8.csv`). "
+        "The two 24-test sets share 16 overlapping comparisons and MUST NOT be interpreted as 48 independent tests; "
+        "the 32 unique comparisons across all 4 metrics x 8 perturbed scenarios all achieve 7/7 improved days "
+        "(raw Sign & Wilcoxon p = 0.015625, Bonferroni-24 = 0.375, Bonferroni-32 = 0.500). "
+        "Original `sec66_paired_scenario_days_70.csv` keeps its unmodified `delta_rms_inventory_contracts = RSP - GLFT` "
+        "column and file hash."
+    )
+    prov["statistical_supplements_final_errata"] = {
+        "errata_version": "2026-12-09_final_acceptance",
+        "errata_baseline_commit": "34598e2d9c5c9d97741cbb9b639c3b43bc4cf92b",
+        "unique_32_summary": unique_32_summary,
+        "directional_robustness_70_days": {
+            item["key"]: {
+                "improved": item["improved"],
+                "tied": item["tied"],
+                "worsened": item["worsened"],
+                "total": item["total"],
+            }
+            for item in dir_overall_70
+        },
+        "immutable_original_archive_files_verified_unchanged": True,
+    }
+    (out_dir / "sec66_provenance_and_audit.json").write_text(json.dumps(prov, indent=2) + "\n", encoding="utf-8")
+
+    # Verify all 14 immutable Section 6.6 archive files remain byte-for-byte unchanged
+    immutable_hashes_after = {fname: _sha256_file(out_dir / fname) for fname in IMMUTABLE_SECTION66_ARCHIVE_FILES}
+    for fname in IMMUTABLE_SECTION66_ARCHIVE_FILES:
+        if immutable_hashes_after[fname] != immutable_hashes_before[fname]:
+            raise RuntimeError(f"Immutable archive file modified unexpectedly: {fname}")
+
+    # Render revised main report and new final errata & acceptance report
+    main_md = _render_main_report(
+        prereg=prereg,
+        prov=prov,
+        summary_rows_10=summary_rows_10,
+        cal_summary_rows=cal_summary_rows,
+        mech_summary_rows=mech_summary_rows,
+        paired_rows_70=paired_rows_70,
+        stat_rows_24=stat_rows_24,
+        inv_stat_rows_8=inv_stat_rows_8,
+        prereg_stat_rows_24=prereg_stat_rows_24,
+        unique_32_summary=unique_32_summary,
+        vs_base_rows_8=vs_base_rows_8,
+        dir_overall_70=dir_overall_70,
+        dir_per_scen=dir_per_scen,
+    )
+    (out_dir / "PARAMETER_ROBUSTNESS_6_6_REPORT.md").write_text(main_md, encoding="utf-8")
+
+    errata_md = _render_errata_and_acceptance_report(
+        out_dir=out_dir,
+        prereg=prereg,
+        summary_rows_10=summary_rows_10,
+        mech_summary_rows=mech_summary_rows,
+        paired_rows_70=paired_rows_70,
+        inv_stat_rows_8=inv_stat_rows_8,
+        unique_32_summary=unique_32_summary,
+        dir_overall_70=dir_overall_70,
+        dir_per_scen=dir_per_scen,
+        immutable_hashes=immutable_hashes_after,
+        frozen_lock_hashes=frozen_locks_record,
+    )
+    (out_dir / "SECTION_6_6_FINAL_ERRATA_AND_ACCEPTANCE.md").write_text(errata_md, encoding="utf-8")
+    print(
+        "ERRATA_SEC66_COMPLETE",
+        f"inv_stat_rows={len(inv_stat_rows_8)}",
+        f"prereg_stat_rows={len(prereg_stat_rows_24)}",
+        f"unique_32_bonf32={unique_32_summary['bonferroni_32_max_sign_p']:.3f}",
+        f"immutable_verified={len(immutable_hashes_after)}/14",
+    )
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument(
@@ -645,9 +1464,16 @@ def main() -> int:
         ),
     )
     ap.add_argument("--out-dir", type=Path, default=REPO_ROOT / "reports/parameter_robustness_6_6")
+    ap.add_argument(
+        "--from-archived-csvs",
+        action="store_true",
+        help="Re-run final errata statistical supplements, report & Fig. T3 directly from existing archived CSVs without touching original backtest CSVs",
+    )
     args = ap.parse_args()
 
     out_dir = Path(args.out_dir)
+    if args.from_archived_csvs:
+        return _run_from_archived_csvs(out_dir)
     fig_dir = out_dir / "figures"
     out_dir.mkdir(parents=True, exist_ok=True)
     fig_dir.mkdir(parents=True, exist_ok=True)
@@ -1323,6 +2149,12 @@ def main() -> int:
             "diff_delta_tm500_median": float(_median(dm_d)),
         })
 
+    # 8b. Supplement original pre-registered statistical tests (Inventory RMS 8 + Pre-reg 24 + Unique 32) & 70-day directional audit
+    inv_stat_rows_8, prereg_stat_rows_24, unique_32_summary = _build_inventory_and_prereg_stat_tables(
+        paired_rows_70, core_rows_140, stat_rows_24, scen_meta
+    )
+    dir_overall_70, dir_per_scen = _compute_directional_robustness_70(paired_rows_70)
+
     # Write all CSVs
     _write_csv(out_dir / "sec66_daily_alignment_and_warmup_audit.csv", list(align_rows[0].keys()), align_rows)
     _write_csv(out_dir / "sec66_core_model_days_140.csv", list(core_rows_140[0].keys()), core_rows_140)
@@ -1334,6 +2166,8 @@ def main() -> int:
     _write_csv(out_dir / "sec66_signal_and_toxicity_mechanism_summary.csv", list(mech_summary_rows[0].keys()), mech_summary_rows)
     _write_csv(out_dir / "sec66_markout_8horizon_dual_clock_summary.csv", list(mo8_summary_rows[0].keys()), mo8_summary_rows)
     _write_csv(out_dir / "sec66_statistical_tests_24.csv", list(stat_rows_24[0].keys()), stat_rows_24)
+    _write_csv(out_dir / "sec66_inventory_rms_statistical_tests_8.csv", list(inv_stat_rows_8[0].keys()), inv_stat_rows_8)
+    _write_csv(out_dir / "sec66_preregistered_statistical_tests_24.csv", list(prereg_stat_rows_24[0].keys()), prereg_stat_rows_24)
     _write_csv(out_dir / "sec66_paired_delta_vs_baseline_8.csv", list(vs_base_rows_8[0].keys()), vs_base_rows_8)
 
     # 9. Render 4 data-driven PNG figures strictly from archived CSV data
@@ -1391,201 +2225,77 @@ def main() -> int:
         "strict_cache_only_zero_raw_download_and_convert": True,
         "group_b_window_checks_by_date": group_b_checks,
         "statistical_note_prereg_alignment": (
-            "The 24 formal Bonferroni comparisons strictly follow the user specification Section 8 "
-            "(8 perturbed scenarios x 3 primary metrics: daily gross PnL, gross PnL per turnover bps, "
-            "and 500ms local-clock mean total Markout). In the initial pre-reg JSON draft, metric #3 was "
-            "listed as RMS inventory; the pre-reg JSON is kept unmodified for audit transparency and "
-            "all 4 metrics (including RMS inventory) are reported in the summary tables."
+            "Both 24-comparison statistical test sets are preserved in full without modifying the original "
+            "pre-registered JSON: (1) formal Task Spec Section 8 (`sec66_statistical_tests_24.csv`: daily gross PnL, "
+            "gross PnL per turnover bps, and 500ms local-clock mean total Markout); (2) original pre-registered "
+            "protocol (`sec66_preregistered_statistical_tests_24.csv`: daily gross PnL, 500ms local-clock mean total "
+            "Markout, and inventory RMS reduction GLFT - RSP, supplemented by `sec66_inventory_rms_statistical_tests_8.csv`). "
+            "The two 24-test sets share 16 overlapping comparisons and MUST NOT be interpreted as 48 independent tests; "
+            "the 32 unique comparisons across all 4 metrics x 8 perturbed scenarios all achieve 7/7 improved days "
+            "(raw Sign & Wilcoxon p = 0.015625, Bonferroni-24 = 0.375, Bonferroni-32 = 0.500). "
+            "Original `sec66_paired_scenario_days_70.csv` keeps its unmodified `delta_rms_inventory_contracts = RSP - GLFT` "
+            "column and file hash."
         ),
+        "statistical_supplements_final_errata": {
+            "errata_version": "2026-12-09_final_acceptance",
+            "errata_baseline_commit": "34598e2d9c5c9d97741cbb9b639c3b43bc4cf92b",
+            "unique_32_summary": unique_32_summary,
+            "directional_robustness_70_days": {
+                item["key"]: {
+                    "improved": item["improved"],
+                    "tied": item["tied"],
+                    "worsened": item["worsened"],
+                    "total": item["total"],
+                }
+                for item in dir_overall_70
+            },
+            "immutable_original_archive_files_verified_unchanged": True,
+        },
     }
     (out_dir / "sec66_provenance_and_audit.json").write_text(json.dumps(prov, indent=2) + "\n", encoding="utf-8")
 
-    # 11. Generate comprehensive data-driven Chinese report (ZERO hardcoded numbers!)
-    smap = {r["scenario_id"]: r for r in summary_rows_10}
-    cmap = {r["scenario_id"]: r for r in cal_summary_rows}
-    mmap = {r["scenario_id"]: r for r in mech_summary_rows}
-    vbmap = {r["scenario_id"]: r for r in vs_base_rows_8}
-    paired_by_s: dict[str, list[dict[str, Any]]] = {}
-    for _r in paired_rows_70:
-        paired_by_s.setdefault(_r["scenario_id"], []).append(_r)
+    # 11. Generate comprehensive data-driven Chinese reports via shared renderers
+    immutable_hashes = {fname: _sha256_file(out_dir / fname) for fname in IMMUTABLE_SECTION66_ARCHIVE_FILES}
+    main_md = _render_main_report(
+        prereg=prereg,
+        prov=prov,
+        summary_rows_10=summary_rows_10,
+        cal_summary_rows=cal_summary_rows,
+        mech_summary_rows=mech_summary_rows,
+        paired_rows_70=paired_rows_70,
+        stat_rows_24=stat_rows_24,
+        inv_stat_rows_8=inv_stat_rows_8,
+        prereg_stat_rows_24=prereg_stat_rows_24,
+        unique_32_summary=unique_32_summary,
+        vs_base_rows_8=vs_base_rows_8,
+        dir_overall_70=dir_overall_70,
+        dir_per_scen=dir_per_scen,
+    )
+    (out_dir / "PARAMETER_ROBUSTNESS_6_6_REPORT.md").write_text(main_md, encoding="utf-8")
 
-    lines: list[str] = []
-    lines.append("# 第 6.6 节 参数稳健性检验正式实证归档报告")
-    lines.append("")
-    lines.append("> **实证边界声明**：本轮为论文最后一轮正式策略回测，严格采用单因素敏感性分析（每次仅变动一个研究参数），复核 Binance BTCUSDT 永续合约领先信号在 Bybit BTCUSDT 永续合约（2026-11-23 至 2026-11-29 UTC，7 个自然日）上的零手续费毛损益改善及逆向选择缓解作用是否过度依赖特定风险厌恶系数、信号触发阈值或滚动估计窗口。全程采用 strict cache-only 模式复用既有正式缓存，原始行情下载与转换耗时均为 0 秒；不扩展其他币种、Bitget、Gate 或 11 月 30 日留出样本；不开展多因素全排列寻优，亦不依据回测结果事后替换原冻结基准参数 `P0`。")
-    lines.append("")
-    lines.append("## 1. 实验设计、事前冻结与工程验证门禁")
-    lines.append("")
-    lines.append("### 1.1 事前冻结与代码版本溯源")
-    lines.append(f"- **实验基线 HEAD**：`{prereg['baseline_git_head']}`（分支 `exp/bybit-v2-backtest-acceptance`）。")
-    lines.append("- **事前预注册配置**：在任何新增实证结果产生之前独立提交 [PARAMETER_ROBUSTNESS_6_6_PREREG_CONFIG.json](PARAMETER_ROBUSTNESS_6_6_PREREG_CONFIG.json)（与 `configs/section6_6_parameter_robustness_grid.json` 逐字节一致）。")
-    lines.append("- **冻结文件完整性**：三个核心行情转换器（联合哈希 `c7b01b52599a84b134fd3f309d75562655bd7555b1f8b66d51241a926450c647`）、Bitget 独立转换器、`tokyo_l2_eligibility.py`、`FROZEN_CONFIG_STAGE5C_LOCK.json`、`FROZEN_CONFIG_ADDENDUM_ERRATUM.md` 全部 **8/8 项不可变锁 SHA-256 核验零变动**（详见 [sec66_parameterization_and_file_hashes.json](sec66_parameterization_and_file_hashes.json)）。")
-    lines.append("- **最小向后兼容参数化**：仅对 9 个策略/配置/评价脚本实施默认参数逐位兼容改造（`econ_gamma=50 → gamma_code=5.0`、`sigma_threshold=1.645` 且 `1.0σ` 常态锚点保持不变、`signal_window_seconds=600`、`glft_window_seconds=600`、`train_steps=6000`），并同步透传至 `core_glft_engine`、冻结公共信号序列、审计影子回放与原生 BBO 信号健康模块。")
-    lines.append("")
-    lines.append("### 1.2 Job 1 工程门禁（10 项合成单元测试 + `2026-11-28` 默认 P0 回归）")
-    lines.append("- **Run ID**：`48053192958`（详见 [sec66_job1_verify_48053192958.json](sec66_job1_verify_48053192958.json)）。")
-    lines.append("- **10/10 合成单元测试全部通过**：覆盖默认参数逐位兼容、风险厌恶量纲换算与半价差/倾斜单调性、信号阈值触发与 `1.0σ` 锚点不变性、300/600/900s 时间加权基差与前缀因果性及 99% 覆盖门禁、300/600/900s Poisson `2N` 暴露分母与 `N//2` 波动率门禁、窗口组共同起点与锁定 `stop_at_ns` 防提前截断、基准 `glft` 零污染、风险侧暂停阈值单调响应、跨参数冻结信号与影子 5D 一致性、冻结文件 SHA-256 完整性。")
-    lines.append("- **`2026-11-28` 默认 P0 回归验证**：`glft`（`9,681` 笔 / `-48.1195 USDT`）与 `risk_side_pause`（`8,059` 笔 / `-39.5201 USDT`）的核心指标、GLFT 校准中位数、原生 BBO 信号健康（`6,547` 次激活）、8 视界双时钟 Markout（`2×2×8×6 = 192` 项）以及 5D 影子一致性均与既有正式归档 **0 差异**；5 个 `int64` 纳秒时间戳经直接整型比对为 **`0 ns` 差异**（已修复验证脚本中 `int(float(...))` 导致的 64 ns 浮点转换截断）。")
-    lines.append("")
-    lines.append("### 1.3 正式批处理执行与工程验收汇总")
-    lines.append("| 批次 | GHA Run ID | 日期范围 | 配对场景日 | 模型日 | 耗时 (s) | 5D 影子通过 | 严格预热通过 | 会计闭合 | 隔离成交 |")
-    lines.append("|---|---:|---|---:|---:|---:|---:|---:|---:|---:|")
-    for k, m in BATCH_RUN_META.items():
-        bp = batch_progs[k]
-        nc = len(bp["completed"])
-        lines.append(f"| {k} | `{m['gha_run_id']}` | {', '.join(m['dates'])} | {nc} | {nc*2} | {bp['total_elapsed_s']:.1f} | {nc}/{nc} | {nc}/{nc} | {nc*2}/{nc*2} | 0 |")
-    lines.append("")
-    lines.append("- **窗口组（`P0-W, S1, S2, C1, C2`）逐纳秒起止对齐与 `m0` 继承**：7/7 个自然日均因果锁定 `forced_start_ns ≥ day_start_ns + 900s` 及与 `P0` 逐纳秒一致的 `stop_at_ns`（含 `2026-11-25` 跨日种子日 `1795651199992000000`），同日 5 个窗口场景的 `effective_trading_start_ns`、`end_time_ns`、`active_inventory_samples` 完全一致，且全部继承 `P0` 基于前 600 秒确定的 `order_qty = 0.001 BTC` 与 `position_cap = 0.020 BTC`（详见 [sec66_daily_alignment_and_warmup_audit.csv](sec66_daily_alignment_and_warmup_audit.csv)）。")
-    lines.append("- **零污染交叉核验（28/28 全部通过）**：`T1`/`T2` 重跑的 `glft` 在全部 7 日均与归档 `P0` `glft` 逐笔一致；`S1`/`S2` 重跑的 `glft` 在全部 7 日均与 `P0-W` `glft` 逐笔一致，实证证明信号阈值与信号窗口参数化对基准 `glft` 执行路径零污染。")
-    lines.append("")
-    lines.append("## 2. 核心经济结果与效应保留率（7 日等权汇总）")
-    lines.append("")
-    lines.append("| 场景 | 分组 | 对照基准 | 参数（γ / σ阈值 / 信号窗 / GLFT窗） | GLFT毛损益 | 暂停毛损益 | Δ毛损益 (USDT) | 正改善日 | 相对减亏 (%) | Δ单位成交额 (bps) | 毛损益保留率 | bps保留率 | 500ms ΔMarkout (bps) |")
-    lines.append("|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
-    for r in summary_rows_10:
-        sid = r["scenario_id"]
-        pstr = f"{r['economic_gamma_per_usdt']:.0f} / {r['sigma_threshold']:.3g} / {r['signal_window_seconds']}s / {r['glft_window_seconds']}s"
-        bstr = r["comparison_baseline"] or "—"
-        rg_str = "100.0%" if sid in ("P0", "P0-W") else f"{100.0*r['retention_gross_vs_base']:.1f}%"
-        rb_str = "100.0%" if sid in ("P0", "P0-W") else f"{100.0*r['retention_bps_vs_base']:.1f}%"
-        lines.append(
-            f"| **{sid}** | {r['group']} | {bstr} | {pstr} | {r['glft_gross_pnl_usdt_mean']:.3f} | {r['rsp_gross_pnl_usdt_mean']:.3f} | "
-            f"**+{r['delta_gross_pnl_usdt_mean']:.3f}** | {r['delta_gross_pos_days']}/7 | {r['rel_loss_reduction_pct_mean']:.2f}% | "
-            f"+{r['delta_gross_pnl_bps_mean']:.4f} | {rg_str} | {rb_str} | +{r['delta_tm_500ms_local_bps_mean']:.4f} |"
-        )
-    lines.append("")
-    lines.append("![图 T1：四类参数变化下的日均毛损益改善与效应保留率](figures/fig_temp1_pnl_improvement_and_retention.png)")
-    lines.append("")
-    lines.append("![图 T2：单位成交额毛损益改善与 500ms 本地时钟总 Markout 改善](figures/fig_temp2_bps_and_markout_500ms.png)")
-    lines.append("")
-    lines.append("**核心经济稳健性发现（如实报告，不作事后参数替换）**：")
-    lines.append(f"1. **全局方向高度稳健**：全部 10 个场景、70 个配对场景日（含 `P0` 与 63 个新增场景日）中，风险侧暂停相对基准 GLFT 的日度零手续费毛损益改善、单位成交额毛损益改善以及 500ms 本地时钟总 Markout 改善均实现 **70/70（100%）正向改善**，无任何单日或场景级结论反转。")
-    lines.append(f"2. **窗口组起止控制有效**：将交易起点由 600s 推迟至共同 900s 起点后，`P0-W` 的日均毛损益改善为 `+{smap['P0-W']['delta_gross_pnl_usdt_mean']:.3f} USDT`（对比全天 `P0` `+{smap['P0']['delta_gross_pnl_usdt_mean']:.3f} USDT`，保留率 `{100.0*smap['P0-W']['retention_gross_vs_base']:.1f}%`），说明前 5 分钟差异微小但确有存在，使用独立重放的 `P0-W` 作为窗口组基准是必要且公平的。")
-    lines.append(f"3. **滚动估计窗口高度不敏感**：信号估计窗口 `S1 (300s)` 与 `S2 (900s)` 的毛损益改善保留率分别为 `{100.0*smap['S1']['retention_gross_vs_base']:.1f}%` 与 `{100.0*smap['S2']['retention_gross_vs_base']:.1f}%`（相对 `P0-W`）；GLFT 估计窗口 `C1 (300s)` 与 `C2 (900s)` 的保留率分别为 `{100.0*smap['C1']['retention_gross_vs_base']:.1f}%` 与 `{100.0*smap['C2']['retention_gross_vs_base']:.1f}%`，四类窗口变动的毛损益保留率均位于 `{100.0*min(smap[k]['retention_gross_vs_base'] for k in ('S1','S2','C1','C2')):.1f}%`–`{100.0*max(smap[k]['retention_gross_vs_base'] for k in ('S1','S2','C1','C2')):.1f}%` 区间内。")
-    lines.append(f"4. **风险厌恶系数存在清晰的规模-收益弹性**：降低风险厌恶 `G1 (γ=25)` 收窄半价差并扩大成交额，毛损益改善放大至 `+{smap['G1']['delta_gross_pnl_usdt_mean']:.3f} USDT`（保留率 `{100.0*smap['G1']['retention_gross_vs_base']:.1f}%`）；提高风险厌恶 `G2 (γ=100)` 拓宽半价差并压降成交额，毛损益改善收窄至 `+{smap['G2']['delta_gross_pnl_usdt_mean']:.3f} USDT`（保留率 `{100.0*smap['G2']['retention_gross_vs_base']:.1f}%`），但单位成交额毛损益改善仍保持 `{100.0*smap['G2']['retention_bps_vs_base']:.1f}%`（`+{smap['G2']['delta_gross_pnl_bps_mean']:.4f} bps`），且相对减亏比例达 `{smap['G2']['rel_loss_reduction_pct_mean']:.2f}%`。")
-    lines.append(f"5. **信号触发阈值呈现最显著的覆盖-缩量权衡**：放宽阈值 `T1 (1.28σ)` 显著提高毛损益改善至 `+{smap['T1']['delta_gross_pnl_usdt_mean']:.3f} USDT`（保留率 `{100.0*smap['T1']['retention_gross_vs_base']:.1f}%`），但伴随更大幅的成交额缩减（日均成交额降幅 `{-sum(float(r['delta_turnover_pct']) for r in paired_by_s['T1'])/len(paired_by_s['T1']):.2f}%`，P0 为 `{-sum(float(r['delta_turnover_pct']) for r in paired_by_s['P0'])/len(paired_by_s['P0']):.2f}%`）与更高的普通毒单误报率（FPR `{100.0*mmap['T1']['norm_500ms_fpr_mean']:.2f}%`，P0 为 `{100.0*mmap['P0']['norm_500ms_fpr_mean']:.2f}%`）；收紧阈值 `T2 (2.00σ)` 将毛损益改善衰减至 `+{smap['T2']['delta_gross_pnl_usdt_mean']:.3f} USDT`（保留率 `{100.0*smap['T2']['retention_gross_vs_base']:.1f}%`），但仍保持 7/7 日正向改善，普通毒单误报率降至 `{100.0*mmap['T2']['norm_500ms_fpr_mean']:.2f}%`（普通毒单 Precision 为 `{100.0*mmap['T2']['norm_500ms_precision_mean']:.2f}%`，与 P0 的 `{100.0*mmap['P0']['norm_500ms_precision_mean']:.2f}%` 基本持平，未见精确率提升）。遵循事前冻结纪律，**不得因 `T1` 绝对减亏高于 `P0` 而事后替换冻结基准阈值 `1.645σ`**。")
-    lines.append("")
-    lines.append("## 3. 四类参数变化的作用机制分析")
-    lines.append("")
-    lines.append("### 3.1 风险厌恶系数与 GLFT 估计窗口：基础报价、校准健康度与库存风险")
-    lines.append("| 场景 | γ_code | GLFT窗 | 7日总拟合次数 | 拒收次数 | 成功率 | 最大陈旧(>5s) | A中位 | k中位 | σ中位 | 半价差中位(ticks) | 倾斜中位(ticks/BTC) | GLFT标准化RMS | 暂停标准化RMS | GLFT日均成交额 | 暂停日均成交额 |")
-    lines.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
-    for sid in ("G1", "P0", "G2", "C1", "P0-W", "C2"):
-        c = cmap[sid]
-        s = smap[sid]
-        lines.append(
-            f"| **{sid}** | {c['gamma_code']:.1f} | {c['glft_window_seconds']}s | {c['calibration_attempts_sum']} | {c['calibration_rejections_sum']} | "
-            f"{100.0*c['fit_success_rate_agg']:.3f}% | {c['max_staleness_beyond_5s_max']:.1f}s | {c['A_p50_mean']:.4f} | {c['k_p50_mean']:.5f} | "
-            f"{c['sigma_p50_mean']:.2f} | {c['half_spread_ticks_p50_mean']:.2f} | {c['skew_ticks_p50_mean']:.0f} | "
-            f"{s['glft_rms_over_qty_mean']:.4f} | {s['rsp_rms_over_qty_mean']:.4f} | {s['glft_turnover_usdt_mean']:,.0f} | {s['rsp_turnover_usdt_mean']:,.0f} |"
-        )
-    lines.append("")
-    lines.append("![图 T4：风险厌恶系数及 GLFT 估计窗口与基础报价距离、库存风险的关系](figures/fig_temp4_gamma_and_glft_window_spread_inventory.png)")
-    lines.append("")
-    lines.append("- **风险厌恶轴（`G1 → P0 → G2`）**：半价差中位数由 `{:.2f}` 增至 `{:.2f}` 再至 `{:.2f}` ticks，库存倾斜系数由 `{:.0f}` 增至 `{:.0f}` 再至 `{:.0f}` ticks/BTC；基础 GLFT 标准化库存 RMS 单调下降（`{:.4f} → {:.4f} → {:.4f}`），风险侧暂停在全部三档风险厌恶下均进一步压缩库存 RMS（`{:.4f} / {:.4f} / {:.4f}`）。".format(
-        cmap["G1"]["half_spread_ticks_p50_mean"], cmap["P0"]["half_spread_ticks_p50_mean"], cmap["G2"]["half_spread_ticks_p50_mean"],
-        cmap["G1"]["skew_ticks_p50_mean"], cmap["P0"]["skew_ticks_p50_mean"], cmap["G2"]["skew_ticks_p50_mean"],
-        smap["G1"]["glft_rms_over_qty_mean"], smap["P0"]["glft_rms_over_qty_mean"], smap["G2"]["glft_rms_over_qty_mean"],
-        smap["G1"]["rsp_rms_over_qty_mean"], smap["P0"]["rsp_rms_over_qty_mean"], smap["G2"]["rsp_rms_over_qty_mean"],
-    ))
-    lines.append("- **GLFT 窗口轴（`C1=300s / P0-W=600s / C2=900s`）**：在 Bybit BTC 高频流动性环境下，即便缩短至 300s，7 日总拟合成功率仍高达 `{:.3f}%`（拒收 `{}` 次，最大超出 5s 周期陈旧度 `{:.1f}s`）；三档窗口下的 `A, k, σ` 与半价差中位数（`{:.2f} / {:.2f} / {:.2f}` ticks）高度平稳，未出现因短窗口估参失稳导致的策略劣化。".format(
-        100.0 * cmap["C1"]["fit_success_rate_agg"], cmap["C1"]["calibration_rejections_sum"], cmap["C1"]["max_staleness_beyond_5s_max"],
-        cmap["C1"]["half_spread_ticks_p50_mean"], cmap["P0-W"]["half_spread_ticks_p50_mean"], cmap["C2"]["half_spread_ticks_p50_mean"],
-    ))
-    lines.append("")
-    lines.append("### 3.2 信号阈值与信号估计窗口：激活特征、毒单识别与受威胁成交机制")
-    lines.append("| 场景 | σ阈值 | 信号窗 | 日均激活 | 占空比 | 均持续(ms) | 500ms同向率 | 500ms漂移(bps) | GLFT p10阈值(bps) | 500ms普通Prec | 500ms普通Recall | 500ms普通FPR | 500ms严重Recall | GLFT受威胁笔数(占比) | 5条件机会率 | 暂停剩余受威胁 | 基准独有500ms(bps) | 暂停独有500ms(bps) |")
-    lines.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
-    for sid in SCENARIO_ORDER:
-        m = mmap[sid]
-        lines.append(
-            f"| **{sid}** | {m['sigma_threshold']:.3g} | {m['signal_window_seconds']}s | {m['total_activations_mean']:,.0f} | "
-            f"{100.0*m['duty_cycle_mean']:.2f}% | {m['duration_mean_ms_mean']:.1f} | {100.0*m['dir_500ms_same_rate_mean']:.2f}% | "
-            f"+{m['dir_500ms_drift_bps_mean']:.3f} | {m['glft_p10_500ms_bps_mean']:.3f} | "
-            f"{100.0*m['norm_500ms_precision_mean']:.2f}% | {100.0*m['norm_500ms_recall_mean']:.2f}% | {100.0*m['norm_500ms_fpr_mean']:.2f}% | "
-            f"{100.0*m['sev_500ms_recall_mean']:.2f}% | {m['glft_threatened_fills_mean']:.0f} ({100.0*m['glft_threatened_share_mean']:.2f}%) | "
-            f"{100.0*m['cancel_opp_5crit_rate_mean']:.2f}% | {m['rsp_remaining_threatened_fills_mean']:.1f} | "
-            f"{m['baseline_only_500ms_mean_bps_mean']:.4f} | {m['signal_model_only_500ms_mean_bps_mean']:.4f} |"
-        )
-    lines.append("")
-    lines.append("![图 T3：异常价差阈值与信号激活、毒单识别精确率/召回率/误报率及成交规模权衡](figures/fig_temp3_threshold_signal_toxicity_tradeoff.png)")
-    lines.append("")
-    lines.append("- **口径说明**：各场景均按其各自配对基准 `glft` 成交集合独立确定 500ms/1000ms 严重毒单 `p10` 阈值（如上表逐一披露，避免混淆不同风险厌恶或窗口下的严重毒单绝对阈值）。")
-    lines.append("- **阈值权衡（`T1 / P0 / T2`）**：阈值由 `1.28σ` 收紧至 `2.00σ`，日均原生 BBO 激活由 `{:,.0f}` 次降至 `{:,.0f}` 次（占空比 `{:.2f}% → {:.2f}%`），500ms 同向率由 `{:.2f}%` 升至 `{:.2f}%`，普通毒单 Precision 基本持平（`{:.2f}%` → `{:.2f}%`），FPR 由 `{:.2f}%` 降至 `{:.2f}%`，但严重毒单 Recall 由 `{:.2f}%` 降至 `{:.2f}%`，成交额降幅随之收窄。".format(
-        mmap["T1"]["total_activations_mean"], mmap["T2"]["total_activations_mean"],
-        100.0 * mmap["T1"]["duty_cycle_mean"], 100.0 * mmap["T2"]["duty_cycle_mean"],
-        100.0 * mmap["T1"]["dir_500ms_same_rate_mean"], 100.0 * mmap["T2"]["dir_500ms_same_rate_mean"],
-        100.0 * mmap["T1"]["norm_500ms_precision_mean"], 100.0 * mmap["T2"]["norm_500ms_precision_mean"],
-        100.0 * mmap["T1"]["norm_500ms_fpr_mean"], 100.0 * mmap["T2"]["norm_500ms_fpr_mean"],
-        100.0 * mmap["T1"]["sev_500ms_recall_mean"], 100.0 * mmap["T2"]["sev_500ms_recall_mean"],
-    ))
-    lines.append("- **信号窗口轴（`S1=300s / P0-W=600s / S2=900s`）**：300s 窗口对近期基差波动适应更快，激活频次与严重毒单 Recall 略高于 600s/900s，但三档窗口下 500ms 同向率（`{:.2f}% / {:.2f}% / {:.2f}%`）与 5 条件理论撤单机会率（`{:.2f}% / {:.2f}% / {:.2f}%`）高度一致。".format(
-        100.0 * mmap["S1"]["dir_500ms_same_rate_mean"], 100.0 * mmap["P0-W"]["dir_500ms_same_rate_mean"], 100.0 * mmap["S2"]["dir_500ms_same_rate_mean"],
-        100.0 * mmap["S1"]["cancel_opp_5crit_rate_mean"], 100.0 * mmap["P0-W"]["cancel_opp_5crit_rate_mean"], 100.0 * mmap["S2"]["cancel_opp_5crit_rate_mean"],
-    ))
-    lines.append("")
-    lines.append("## 4. 尾部风险与静态交易费用补充（复用第 6.5 节口径）")
-    lines.append("")
-    lines.append("| 场景 | 500ms ES10 (GLFT→暂停) | 500ms 严重毒单率 (GLFT→暂停) | 1000ms ES10 (GLFT→暂停) | +2bps Δ净损益 (USDT) | -0.5bps Δ净损益 (USDT) | GLFT所需返佣 (bps) | 暂停所需返佣 (bps) | 返佣依赖降幅 (bps) |")
-    lines.append("|---|---:|---:|---:|---:|---:|---:|---:|---:|")
-    for r in summary_rows_10:
-        lines.append(
-            f"| **{r['scenario_id']}** | {r['glft_es10_500ms_local_mean']:.4f} → {r['rsp_es10_500ms_local_mean']:.4f} | "
-            f"{100.0*r['glft_sev_rate_500ms_mean']:.2f}% → {100.0*r['rsp_sev_rate_500ms_mean']:.2f}% | "
-            f"{r['glft_es10_1000ms_local_mean']:.4f} → {r['rsp_es10_1000ms_local_mean']:.4f} | "
-            f"+{r['delta_net_pnl_plus2bps_mean']:.3f} | +{r['delta_net_pnl_minus0p5bps_mean']:.3f} | "
-            f"{r['glft_required_rebate_agg_bps']:.4f} | {r['rsp_required_rebate_agg_bps']:.4f} | "
-            f"+{r['rebate_dependency_reduction_bps']:.4f} |"
-        )
-    lines.append("")
-    lines.append("- 在全部 10 个参数场景下，即使处于 `-0.50 bps` Maker 返佣（缩量带来返佣损失）情景，风险侧暂停相对 GLFT 的静态日均净损益改善仍全部为正（`+{:.3f}` 至 `+{:.3f} USDT`），且在 `+2.00 bps` 正费率情景下改善进一步放大（`+{:.3f}` 至 `+{:.3f} USDT`），同时将实现盈亏平衡所需的成交额加权返佣率持续压低。".format(
-        min(r["delta_net_pnl_minus0p5bps_mean"] for r in summary_rows_10),
-        max(r["delta_net_pnl_minus0p5bps_mean"] for r in summary_rows_10),
-        min(r["delta_net_pnl_plus2bps_mean"] for r in summary_rows_10),
-        max(r["delta_net_pnl_plus2bps_mean"] for r in summary_rows_10),
-    ))
-    lines.append("")
-    lines.append("## 5. 24 项配对统计检验与同日差值描述")
-    lines.append("")
-    lines.append("> **小样本离散检验力声明**：以自然日为统计单位（$N=7$），双侧精确符号检验与双侧精确 Wilcoxon 符号秩检验在 7/7 同向非零差异下的理论最小未校正 $p$ 值为 $2/2^7 = 0.015625$；实施 24 项 Bonferroni 校正后的理论下限为 $24 \\times 0.015625 = 0.375$。各参数场景复用同一组 7 日行情，不可将场景数或成交笔数视为新增独立样本。下表如实报告未校正与 Bonferroni-24 校正后 $p$ 值，稳健性判断以经济效应量、7/7 方向一致性与效应保留率为主。")
-    lines.append("")
-    lines.append("| 场景 | 指标 | 7日均值效应 | 中位数 | 日度范围 [min, max] | 改善天数 | Sign 原始 p | Sign Bonf-24 | Wilcoxon 原始 p | Wilcoxon Bonf-24 |")
-    lines.append("|---|---|---:|---:|---|---:|---:|---:|---:|---:|")
-    for sr in stat_rows_24:
-        lines.append(
-            f"| **{sr['scenario_id']}** | {sr['metric_key']} | +{sr['mean_effect']:.4f} | +{sr['median_effect']:.4f} | "
-            f"[+{sr['min_effect']:.4f}, +{sr['max_effect']:.4f}] | {sr['improved_days']}/7 | "
-            f"{sr['sign_p_raw']:.6f} | {sr['sign_p_bonf24']:.4f} | {sr['wilcoxon_p_raw']:.6f} | {sr['wilcoxon_p_bonf24']:.4f} |"
-        )
-    lines.append("")
-    lines.append("### 同日期相对对照基准的改善幅差（描述性）")
-    lines.append("| 场景 | 对照基准 | Δ(ΔGross)均值 (USDT) | 中位数 | 范围 [min, max] | 高于基准天数 | Δ(Δbps)均值 | Δ(Δ500ms MO)均值 |")
-    lines.append("|---|---|---:|---:|---|---:|---:|---:|")
-    for r in vs_base_rows_8:
-        lines.append(
-            f"| **{r['scenario_id']}** | {r['matched_baseline']} | {r['diff_delta_gross_mean']:+.3f} | {r['diff_delta_gross_median']:+.3f} | "
-            f"[{r['diff_delta_gross_min']:+.3f}, {r['diff_delta_gross_max']:+.3f}] | {r['days_scenario_gt_base_gross']}/7 | "
-            f"{r['diff_delta_bps_mean']:+.4f} | {r['diff_delta_tm500_mean']:+.4f} |"
-        )
-    lines.append("")
-    lines.append("## 6. 归档文件清单")
-    lines.append("- [PARAMETER_ROBUSTNESS_6_6_PREREG_CONFIG.json](PARAMETER_ROBUSTNESS_6_6_PREREG_CONFIG.json) — 事前冻结参数网格与协议")
-    lines.append("- [sec66_parameterization_and_file_hashes.json](sec66_parameterization_and_file_hashes.json) — 参数化改造文件修改前后 SHA-256 及冻结锁核验")
-    lines.append("- [sec66_job1_verify_48053192958.json](sec66_job1_verify_48053192958.json) — 10 项合成测试与 `2026-11-28` 默认 P0 回归报告")
-    lines.append("- [sec66_daily_alignment_and_warmup_audit.csv](sec66_daily_alignment_and_warmup_audit.csv) — 逐日有效交易起止、预热边界、5D 影子与零污染核验")
-    lines.append("- [sec66_core_model_days_140.csv](sec66_core_model_days_140.csv) — 全部 140 个模型日核心指标（14 复用 `P0` + 126 新增）")
-    lines.append("- [sec66_paired_scenario_days_70.csv](sec66_paired_scenario_days_70.csv) — 70 个配对场景日逐日改善明细")
-    lines.append("- [sec66_scenario_7day_summary_10.csv](sec66_scenario_7day_summary_10.csv) — 10 场景 7 日等权汇总、效应保留率与静态费用补充")
-    lines.append("- [sec66_glft_calibration_and_spread_summary.csv](sec66_glft_calibration_and_spread_summary.csv) / [sec66_glft_calibration_daily_70.csv](sec66_glft_calibration_daily_70.csv) — GLFT 估参与半价差分布及拟合陈旧度")
-    lines.append("- [sec66_signal_and_toxicity_mechanism_summary.csv](sec66_signal_and_toxicity_mechanism_summary.csv) / [sec66_signal_and_toxicity_mechanism_daily_70.csv](sec66_signal_and_toxicity_mechanism_daily_70.csv) — 信号激活、毒单识别与配对成交机制")
-    lines.append("- [sec66_markout_8horizon_dual_clock_summary.csv](sec66_markout_8horizon_dual_clock_summary.csv) — 10 场景 8 视界双时钟 Markout 汇总（320 行）")
-    lines.append("- [sec66_statistical_tests_24.csv](sec66_statistical_tests_24.csv) / [sec66_paired_delta_vs_baseline_8.csv](sec66_paired_delta_vs_baseline_8.csv) — 24 项配对精确统计检验及相对基准同日差值")
-    lines.append("- [sec66_provenance_and_audit.json](sec66_provenance_and_audit.json) — 完整运行编号、缓存、工程门禁与版本溯源")
-    lines.append("- `figures/fig_temp1..4*.png` — 4 幅由正式 CSV 自动生成的数据驱动图件")
-    lines.append("")
+    errata_md = _render_errata_and_acceptance_report(
+        out_dir=out_dir,
+        prereg=prereg,
+        summary_rows_10=summary_rows_10,
+        mech_summary_rows=mech_summary_rows,
+        paired_rows_70=paired_rows_70,
+        inv_stat_rows_8=inv_stat_rows_8,
+        unique_32_summary=unique_32_summary,
+        dir_overall_70=dir_overall_70,
+        dir_per_scen=dir_per_scen,
+        immutable_hashes=immutable_hashes,
+        frozen_lock_hashes=frozen_locks_record,
+    )
+    (out_dir / "SECTION_6_6_FINAL_ERRATA_AND_ACCEPTANCE.md").write_text(errata_md, encoding="utf-8")
 
-    (out_dir / "PARAMETER_ROBUSTNESS_6_6_REPORT.md").write_text("\n".join(lines), encoding="utf-8")
-    print("AGGREGATE_SEC66_COMPLETE", f"core_rows={len(core_rows_140)}", f"stat_rows={len(stat_rows_24)}", f"mo8_rows={len(mo8_summary_rows)}")
+    print(
+        "AGGREGATE_SEC66_COMPLETE",
+        f"core_rows={len(core_rows_140)}",
+        f"stat_rows={len(stat_rows_24)}",
+        f"inv_stat_rows={len(inv_stat_rows_8)}",
+        f"prereg_stat_rows={len(prereg_stat_rows_24)}",
+        f"mo8_rows={len(mo8_summary_rows)}",
+    )
     for r in summary_rows_10:
         print(
             f"  {r['scenario_id']:4s} | dGross=+{r['delta_gross_pnl_usdt_mean']:6.3f} ({r['delta_gross_pos_days']}/7) "

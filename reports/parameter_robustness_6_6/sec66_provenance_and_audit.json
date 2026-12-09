@@ -114,5 +114,84 @@
       "active_inventory_samples": 854996
     }
   },
-  "statistical_note_prereg_alignment": "The 24 formal Bonferroni comparisons strictly follow the user specification Section 8 (8 perturbed scenarios x 3 primary metrics: daily gross PnL, gross PnL per turnover bps, and 500ms local-clock mean total Markout). In the initial pre-reg JSON draft, metric #3 was listed as RMS inventory; the pre-reg JSON is kept unmodified for audit transparency and all 4 metrics (including RMS inventory) are reported in the summary tables."
+  "statistical_note_prereg_alignment": "Both 24-comparison statistical test sets are preserved in full without modifying the original pre-registered JSON: (1) formal Task Spec Section 8 (`sec66_statistical_tests_24.csv`: daily gross PnL, gross PnL per turnover bps, and 500ms local-clock mean total Markout); (2) original pre-registered protocol (`sec66_preregistered_statistical_tests_24.csv`: daily gross PnL, 500ms local-clock mean total Markout, and inventory RMS reduction GLFT - RSP, supplemented by `sec66_inventory_rms_statistical_tests_8.csv`). The two 24-test sets share 16 overlapping comparisons and MUST NOT be interpreted as 48 independent tests; the 32 unique comparisons across all 4 metrics x 8 perturbed scenarios all achieve 7/7 improved days (raw Sign & Wilcoxon p = 0.015625, Bonferroni-24 = 0.375, Bonferroni-32 = 0.500). Original `sec66_paired_scenario_days_70.csv` keeps its unmodified `delta_rms_inventory_contracts = RSP - GLFT` column and file hash.",
+  "statistical_supplements_final_errata": {
+    "errata_version": "2026-12-09_final_acceptance",
+    "errata_baseline_commit": "34598e2d9c5c9d97741cbb9b639c3b43bc4cf92b",
+    "unique_32_summary": {
+      "total_unique_comparisons": 32,
+      "task_spec_24_metrics": [
+        "delta_gross_pnl_usdt",
+        "delta_gross_pnl_bps",
+        "delta_tm_500ms_local_bps"
+      ],
+      "prereg_24_metrics": [
+        "delta_gross_pnl_usdt",
+        "delta_tm_500ms_local_bps",
+        "inv_rms_improvement_over_qty"
+      ],
+      "overlapping_comparisons_count": 16,
+      "not_48_independent_tests": true,
+      "all_32_seven_of_seven_improved": true,
+      "raw_p_min": 0.015625,
+      "raw_p_max": 0.015625,
+      "bonferroni_24_max_sign_p": 0.375,
+      "bonferroni_24_max_wilcoxon_p": 0.375,
+      "bonferroni_32_max_sign_p": 0.5,
+      "bonferroni_32_max_wilcoxon_p": 0.5,
+      "order_qty_btc_fixed": 0.001,
+      "norm_vs_raw_inventory_p_all_identical": true
+    },
+    "directional_robustness_70_days": {
+      "gross_pnl_usdt": {
+        "improved": 70,
+        "tied": 0,
+        "worsened": 0,
+        "total": 70
+      },
+      "gross_pnl_bps": {
+        "improved": 70,
+        "tied": 0,
+        "worsened": 0,
+        "total": 70
+      },
+      "tm_500ms_local_bps": {
+        "improved": 70,
+        "tied": 0,
+        "worsened": 0,
+        "total": 70
+      },
+      "norm_inv_rms": {
+        "improved": 70,
+        "tied": 0,
+        "worsened": 0,
+        "total": 70
+      },
+      "es10_500ms_local_bps": {
+        "improved": 50,
+        "tied": 0,
+        "worsened": 20,
+        "total": 70
+      },
+      "sev_rate_500ms_dec": {
+        "improved": 62,
+        "tied": 0,
+        "worsened": 8,
+        "total": 70
+      },
+      "net_pnl_minus0p5bps": {
+        "improved": 70,
+        "tied": 0,
+        "worsened": 0,
+        "total": 70
+      },
+      "net_pnl_plus2bps": {
+        "improved": 70,
+        "tied": 0,
+        "worsened": 0,
+        "total": 70
+      }
+    },
+    "immutable_original_archive_files_verified_unchanged": true
+  }
 }
